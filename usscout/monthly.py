@@ -64,6 +64,7 @@ def run(cfg: dict, state: Path | None = None, init: bool = False, now=None, data
         c = copy.deepcopy(cfg)
         c["data"]["dir"] = root / rel
         c["data"]["dir"].mkdir(parents=True, exist_ok=True)
+        c["trading"]["live"] = False        # この実行はペーパー口座だけ（live: true の設定でも、実際のお金の発注の窓口は作らない）
         try:
             r = trader.rebalance(c, strategy=strat, broker="paper", execute=True, data=data, now=now)
         except Exception as e:

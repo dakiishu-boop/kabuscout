@@ -471,7 +471,8 @@ def test_monthly_late_first_run_does_not_use_a_past_open(cfg, tmp_path):
 def test_monthly_is_always_paper_and_a_shadow_failure_keeps_the_main_account(cfg, tmp_path):
     from usscout import monthly
     cfg = _monthly_cfg(cfg, tmp_path)
-    cfg["trading"]["broker"] = "alpaca"          # 設定が alpaca でも、毎月の自動実行はペーパー口座だけ
+    cfg["trading"]["broker"] = "alpaca"          # 設定が alpaca・live: true でも、毎月の自動実行はペーパー口座だけ
+    cfg["trading"]["live"] = True
     cfg["trading"]["shadow"] = ["no_such_strategy"]
     state = tmp_path / "state"
     state.mkdir()

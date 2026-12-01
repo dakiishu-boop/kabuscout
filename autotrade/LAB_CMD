@@ -1,4 +1,4 @@
-PROBE_UNTIL="2026-12-01T08:45:00Z" PROBE_EVERY=10 python - <<'EOF'
+PROBE_MINUTES=330 PROBE_EVERY=10 python - <<'EOF'
 # 2026-12-01 調査（ユーザーの依頼「kabuscout が 11/25 と 11/27 を飛ばした原因」）: 夜中の Yahoo が前の日の足を返さない理由。
 # Yahoo の生の応答（v8 chart）と、yfinance が加工した後の結果を、時刻を変えて記録する。読むだけ（保存・通知なし）
 import datetime as dt, os, time, warnings
@@ -8,7 +8,7 @@ from yfinance.data import YfData
 
 JST = dt.timezone(dt.timedelta(hours=9))
 T = ["^N225", "7203.T", "8306.T", "6758.T", "9984.T", "3923.T"]
-UNTIL = pd.Timestamp(os.environ["PROBE_UNTIL"])
+UNTIL = pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=int(os.environ.get("PROBE_MINUTES", "330")))  # ジョブの上限 340 分の中で
 EVERY = int(os.environ.get("PROBE_EVERY", "10"))
 print("YH yfinance", yf.__version__, flush=True)
 
@@ -68,6 +68,7 @@ while True:
             ("range5d", "https://query2.finance.yahoo.com", {"range": "5d", "interval": "1d", "includePrePost": False, "events": "div,splits,capitalGains"}),
             ("p1p2", "https://query2.finance.yahoo.com", {"period1": p2 - 20 * 86400, "period2": p2, "interval": "1d", "includePrePost": False, "events": "div,splits,capitalGains"}),
             ("q1", "https://query1.finance.yahoo.com", {"range": "5d", "interval": "1d", "includePrePost": False}),
+            ("prepost", "https://query2.finance.yahoo.com", {"range": "5d", "interval": "1d", "includePrePost": True}),
             ("1h", "https://query2.finance.yahoo.com", {"range": "5d", "interval": "1h", "includePrePost": False}),
         ):
             print(raw(t, name, host, params), flush=True)

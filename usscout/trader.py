@@ -144,6 +144,14 @@ def _now(now=None) -> pd.Timestamp:
     return pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="America/New_York").tz_localize(None)
 
 
+def opened(now=None) -> str:
+    """今の時点で、もう寄付（9:30 ニューヨーク時間）が過ぎた最後の日（米国の日付）。ペーパー口座はこの日より後の寄付で約定させる。
+    判定日の夜に出せば判定日になり（ふつう）、遅れて次の営業日の寄付の後に出した注文は、過ぎた寄付の値段では約定しない。"""
+    n = _now(now)
+    d = n.normalize() if n.time() >= time(9, 30) else n.normalize() - pd.Timedelta(days=1)
+    return str(d.date())
+
+
 def checks(cfg: dict, orders: list[Order], w: dict, equity: float, peak: float, p: D.Panel, s: pd.Timestamp,
            now=None) -> tuple[list[str], list[str], list[Order]]:
     """安全装置。(止める理由, 注意, 出してよい注文)"""
@@ -203,7 +211,7 @@ def rebalance(cfg: dict, strategy: str | None = None, broker: str | None = None,
         if not execute:
             out["note"] = "表示だけ（--execute で注文を出す）"
         return out
-    out["submitted"] = br.submit(orders, str(s.date()))
+    out["submitted"] = br.submit(orders, str(s.date()), after=opened(now))
     st[br.name] = str(s.date())
     _state_path(cfg).write_text(json.dumps(st))
     return out

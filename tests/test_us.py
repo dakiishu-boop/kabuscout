@@ -398,3 +398,85 @@ def test_goldlong_mix_extremes():
     gd = pd.Series(np.cumprod(1 + rng.normal(0.003, 0.05, 60)), index=idx)
     assert goldlong.mix(sp, gd, 1.0).iloc[-1] == pytest.approx(sp.iloc[-1] / sp.iloc[0], rel=1e-9)  # 初めを1とする
     assert goldlong.mix(sp, gd, 0.0).iloc[-1] == pytest.approx(gd.iloc[-1] / gd.iloc[0], rel=1e-9)
+
+
+def test_opened_is_the_last_open_already_past():
+    """ペーパー口座は「注文を出した時点で、まだ来ていない寄付」で約定させる（ニューヨーク時間 9:30 が境目）。"""
+    assert trader.opened(pd.Timestamp("2026-11-30 19:17")) == "2026-11-30"  # 判定日の夜（日本の朝）→ 次の営業日の寄付
+    assert trader.opened(pd.Timestamp("2026-12-01 08:00")) == "2026-11-30"  # 次の日の寄付の前ならまだ間に合う
+    assert trader.opened(pd.Timestamp("2026-12-01 10:00")) == "2026-12-01"  # 寄付の後 → その次の営業日
+
+
+def test_paper_late_order_fills_at_next_open_not_a_past_one(cfg):
+    p = make_panel()
+    br = B.make(cfg, "paper")
+    br.submit([trader.Order("AAA", "buy", 5, 100.0)], "2008-01-31", after="2008-02-01")
+    f = br.settle(p)
+    assert f[0]["fill_date"] == "2008-02-04" and f[0]["price"] == pytest.approx(p.open.at[pd.Timestamp("2008-02-04"), "AAA"], rel=1e-6)
+
+
+def _monthly_cfg(cfg, tmp_path):
+    cfg["data"]["dir"] = tmp_path / "us"
+    cfg["data"]["dir"].mkdir()
+    cfg["trading"]["shadow"] = ["trend_spy", "vol_managed_spy"]
+    return cfg
+
+
+def test_monthly_keeps_the_record_and_orders_once(cfg, tmp_path):
+    """毎月の自動実行: 控えが無ければ止まる・初回だけ作る・同じ判定日は1回だけ・約定は次の寄付・控えに書き戻す。"""
+    from usscout import monthly
+    cfg = _monthly_cfg(cfg, tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    p = D.with_cash(make_panel(end="2008-06-30"))
+    mem = members_all(p)
+    s = pd.Timestamp("2008-01-31")
+    at = lambda d: (p.upto(pd.Timestamp(d)), mem)  # noqa: E731
+    with pytest.raises(SystemExit):
+        monthly.run(cfg, state, data=at(s), now=s + pd.Timedelta(hours=20))   # 控えが無い → 止まる（勝手に作らない）
+    assert not list(state.rglob("*.json"))
+    (cfg["data"]["dir"] / "paper_account.json").write_text('{"junk": 1}')   # 手元の古い口座は使わない
+    r = monthly.run(cfg, state, init=True, data=at(s), now=s + pd.Timedelta(hours=20))
+    assert [x["account"] for x in r["results"]] == ["本番", "影 trend_spy", "影 vol_managed_spy"]
+    assert r["new_month"] and all(x["broker"] == "paper" and x["submitted"] for x in r["results"])
+    assert (state / "paper_account.json").exists() and (state / "shadow" / "vol_managed_spy" / "trader_state.json").exists()
+    assert monthly.should_notify(r) and monthly.exit_code(r) == 0 and "S&P500 を持ち続ける" in r["text"]
+    with pytest.raises(SystemExit):
+        monthly.run(cfg, state, init=True, data=at(s), now=s + pd.Timedelta(hours=21))  # もう口座がある → 上書きしない
+    # 次の日（1〜5日の残りの起動）: 新しい注文は出さず、判定日の次の営業日の寄付で約定する
+    r2 = monthly.run(cfg, state, data=at("2008-02-04"), now=pd.Timestamp("2008-02-04 20:00"))
+    assert not r2["new_month"] and all("submitted" not in x for x in r2["results"])
+    spy = [f for f in r2["results"][0]["fills"] if f["symbol"] == "SPY"][0]
+    assert spy["fill_date"] == "2008-02-01" and spy["price"] == pytest.approx(p.open.at[pd.Timestamp("2008-02-01"), "SPY"], rel=1e-6)
+    assert monthly.should_notify(r2)
+    r3 = monthly.run(cfg, state, data=at("2008-02-05"), now=pd.Timestamp("2008-02-05 20:00"))
+    assert not monthly.should_notify(r3)                                         # 何も起きない日は知らせない
+    r4 = monthly.run(cfg, state, data=at("2008-02-29"), now=pd.Timestamp("2008-02-29 20:00"))
+    assert r4["new_month"] and r4["results"][0]["signal_date"] == "2008-02-29"
+
+
+def test_monthly_late_first_run_does_not_use_a_past_open(cfg, tmp_path):
+    """判定日の次の営業日の寄付の後に初めて動いた（遅れた）ときは、その次の寄付で約定する。"""
+    from usscout import monthly
+    cfg = _monthly_cfg(cfg, tmp_path)
+    cfg["trading"]["shadow"] = []
+    p = D.with_cash(make_panel(end="2008-06-30"))
+    mem = members_all(p)
+    r = monthly.run(cfg, None, init=True, data=(p.upto(pd.Timestamp("2008-02-01")), mem), now=pd.Timestamp("2008-02-01 20:00"))
+    assert r["results"][0]["signal_date"] == "2008-01-31" and r["results"][0]["submitted"]
+    r2 = monthly.run(cfg, None, data=(p.upto(pd.Timestamp("2008-02-05")), mem), now=pd.Timestamp("2008-02-05 20:00"))
+    assert {f["fill_date"] for f in r2["results"][0]["fills"]} == {"2008-02-04"}
+
+
+def test_monthly_is_always_paper_and_a_shadow_failure_keeps_the_main_account(cfg, tmp_path):
+    from usscout import monthly
+    cfg = _monthly_cfg(cfg, tmp_path)
+    cfg["trading"]["broker"] = "alpaca"          # 設定が alpaca でも、毎月の自動実行はペーパー口座だけ
+    cfg["trading"]["shadow"] = ["no_such_strategy"]
+    state = tmp_path / "state"
+    state.mkdir()
+    p = D.with_cash(make_panel(end="2008-03-31"))
+    s = pd.Timestamp("2008-01-31")
+    r = monthly.run(cfg, state, init=True, data=(p.upto(s), members_all(p)), now=s + pd.Timedelta(hours=20))
+    assert r["results"][0]["broker"] == "paper" and len(r["results"]) == 1
+    assert r["errors"] and monthly.exit_code(r) == 1 and (state / "paper_account.json").exists()

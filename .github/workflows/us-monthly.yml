@@ -1,0 +1,70 @@
+# 米国株版（usscout）の毎月の自動実行（docs/US.md「自動売買」・ジャーナル §104）。
+# 手元の作り物の口座（ペーパー口座）だけで、月末の判定 → 次の営業日の寄付の注文 → 次の起動で約定・評価。
+# 実際の注文は出さない（python -m usscout monthly はいつもペーパー口座。USSCOUT_LIVE も証券会社の鍵も使わない）。
+# 口座の記録は private のリポジトリ kabuscout-backup の usscout-state ブランチに残す（GitHub のキャッシュは7日使わないと消えるため）。
+# 新しい月の判定・約定・停止・失敗があった実行だけ Discord / ntfy に知らせる。失敗した実行は赤く残る
+name: us-monthly
+
+on:
+  schedule:
+    # 毎月1〜5日の 9:17 JST（米国の月末の引けの後で、次の寄付 23:30 JST〔夏は 22:30〕の前）。
+    # GitHub の定時実行は10時間ほど遅れることがある。1日に注文、2〜5日は約定と評価・取りこぼしの予備（同じ判定日の注文は1回だけ）
+    - cron: "17 0 1-5 * *"
+  workflow_dispatch:
+    inputs:
+      init:
+        description: "初めての実行のときだけ: ペーパー口座を新しく作る（口座がもうあれば止まる）"
+        type: boolean
+        default: false
+
+concurrency: usscout-paper
+
+permissions:
+  contents: read
+
+jobs:
+  monthly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      # 口座の控え。ブランチが無い・鍵が無いときはここで止まる（新しい口座を勝手に作らない）
+      - name: Check out the paper account (private backup repository)
+        uses: actions/checkout@v5
+        with:
+          repository: dakiishu-boop/kabuscout-backup
+          ref: usscout-state
+          path: _state
+          ssh-key: ${{ secrets.BACKUP_DEPLOY_KEY }}
+          fetch-depth: 1
+
+      - name: Fetch prices and the S&P500 list
+        env:
+          PYTHONWARNINGS: ignore
+        run: python -m usscout fetch
+
+      - name: Monthly rebalance (paper account only)
+        id: monthly
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PYTHONWARNINGS: ignore
+        run: python -m usscout monthly --state _state --notify ${{ inputs.init && '--init' || '' }}
+
+      # 書き戻すのは、口座を読めた実行だけ（読めずに止まった実行は _state を変えないので、何も送らない）。
+      # 安全装置で止まった実行（終了コード 2）や影の口座の失敗（1）でも、済んだ分は残す
+      - name: Save the paper account
+        if: always() && steps.monthly.outcome != 'skipped'
+        working-directory: _state
+        run: |
+          git add -A
+          if git diff --cached --quiet; then echo "口座の控えに変わったところはありません"; exit 0; fi
+          git -c user.name=kabuscout-bot -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -qm "usscout paper account $(date -u +%F) run ${{ github.run_id }}"
+          git push -q origin HEAD:usscout-state

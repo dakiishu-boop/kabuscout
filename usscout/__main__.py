@@ -5,6 +5,8 @@
   screen       今月の目標の比率と、その理由（モメンタムの順位など）を表示
   rebalance    目標の比率に合わせる注文を作る。既定は「表示だけ」（--execute で口座に送る。既定の口座は手元のペーパー口座）
   status       ペーパー口座の状況
+  monthly      毎月の自動実行（クラウドの us-monthly.yml）: 本番と影のペーパー口座で rebalance --execute。いつもペーパー口座だけ。
+               --state で口座の控えのフォルダ（無ければ止まる。初回だけ --init）、--notify で Discord / ntfy に知らせる
   combo-live   前向きの記録: 日本株のAIのペーパー口座（--db、読むだけ）＋S&P500 の仮の組み合わせ → data/us_scout/combo_live.json
   replay       過去をたどる自動売買の試し運転（毎月 rebalance --execute → ペーパー口座で約定）。--start 2024-01-01
   combo        日本株のAI（kabuscout の data/backtest.json）＋米国株の組み合わせ（円建て・税引き後・NISA）
@@ -24,7 +26,7 @@ from . import config
 def main(argv=None):
     warnings.filterwarnings("ignore")
     ap = argparse.ArgumentParser(prog="usscout")
-    ap.add_argument("command", choices=["fetch", "backtest", "screen", "rebalance", "status", "combo", "replay", "combo-live"])
+    ap.add_argument("command", choices=["fetch", "backtest", "screen", "rebalance", "status", "combo", "replay", "combo-live", "monthly"])
     ap.add_argument("--config", help="設定ファイル（既定: usscout.yaml）")
     ap.add_argument("--strategy", help="戦略（既定: usscout.yaml の trading.strategy）")
     ap.add_argument("--broker", help="paper / alpaca（既定: usscout.yaml の trading.broker）")
@@ -38,6 +40,9 @@ def main(argv=None):
     ap.add_argument("--jp-yen", type=float, help="combo: 今の日本株の口座の額（円）")
     ap.add_argument("--us-usd", type=float, help="combo: 今の米国株の口座の額（ドル）")
     ap.add_argument("--share", type=float, help="combo: 米国株の割合（既定: usscout.yaml の combo.us_share）")
+    ap.add_argument("--state", help="monthly: ペーパー口座の控えのフォルダ（始めに写し、終わったら書き戻す）")
+    ap.add_argument("--init", action="store_true", help="monthly: 初回だけ、ペーパー口座を新しく作る（もうあれば止まる）")
+    ap.add_argument("--notify", action="store_true", help="monthly: 新しい月の判定・約定・停止があれば Discord / ntfy に知らせる")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     cfg = config.load(a.config)
@@ -85,6 +90,15 @@ def main(argv=None):
         from . import trader
         r = trader.replay(cfg, a.start, strategy=a.strategy)
         print(json.dumps({k: v for k, v in r.items() if k in ("months", "final_equity")} | {"last": r["log"][-3:]}, ensure_ascii=False, indent=1, default=str))
+
+    elif a.command == "monthly":
+        from . import monthly
+        rep = monthly.run(cfg, state=a.state, init=a.init)
+        print(rep["text"])
+        monthly.write_step_summary(rep)
+        if a.notify and monthly.should_notify(rep):
+            print("通知:", monthly.notify(rep) or "送れませんでした")
+        sys.exit(monthly.exit_code(rep))
 
     elif a.command == "status":
         from . import trader

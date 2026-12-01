@@ -76,6 +76,7 @@ S&P500 を「超える」のではなく、**年率を年1〜4ポイントあき
 | S&P500 の側 | 証券会社の NISA の積立（毎月の自動買付）で持つ。API の発注ではない |
 | 年1回の分け方の戻し | `python -m usscout combo --jp-yen 今の円 --us-usd 今のドル` で出た金額を手で動かす |
 | 前向きの記録 | `combo-live` を実行したとき。毎日の実行に足すなら下の1手順（まだ足していない） |
+| 米国版のペーパー口座（作り物のお金） | **自動**: 毎月1〜5日 9:17 JST の `us-monthly`（下の「自動売買」）。実際の注文は出さない |
 
 毎日の実行に足す場合（`.github/workflows/daily.yml` の screen ジョブの最後。失敗しても本番は止めない・通知しない・読むだけ）:
 ```yaml
@@ -126,6 +127,7 @@ Yahoo Finance（2005年〜の日足・配当・分割）     ─┴→ 月末の
 .venv/bin/python -m usscout rebalance    # 注文の案を表示するだけ
 .venv/bin/python -m usscout rebalance --execute   # 手元のペーパー口座に注文（次の営業日の寄付で約定）
 .venv/bin/python -m usscout status       # ペーパー口座の状況
+.venv/bin/python -m usscout monthly      # 毎月の自動実行と同じ処理（本番＋影の口座・いつもペーパー。手元に口座が無ければ止まる。初回だけ --init）
 ```
 
 パソコンを使わずに計算したいとき: GitHub の Actions タブ → `us-research` → Run workflow（手動の実行だけ。注文・通知はしない。
@@ -135,7 +137,17 @@ Yahoo Finance（2005年〜の日足・配当・分割）     ─┴→ 月末の
 ## 自動売買
 
 - 既定は **手元のペーパー口座**（作り物のお金、`data/us_scout/paper_account.json`）。実際のお金は動きません
-- 毎月の流れ: 月の最初の営業日（日本時間の朝〜夜）に `fetch` → `rebalance --execute`。翌月の実行のときに、前回の注文が寄付の値段で約定します
+- **毎月の自動実行**（`.github/workflows/us-monthly.yml` → `python -m usscout monthly`、ジャーナル §104）: 毎月1〜5日の 9:17 JST にクラウドで動きます
+  - 1日: 株価を取り直し、月末の終値で判定して、次の営業日の寄付（23:30 JST、夏は 22:30）の注文をペーパー口座に出す
+  - 2〜5日: 前の注文を寄付の値段で約定させて評価する。1日の起動が遅れた・飛んだときの予備も兼ねる（同じ判定日の注文は1回だけ）
+  - 口座: 本番は `trading.strategy`（S&P500 を持ち続ける）。並べて記録する影の口座は `trading.shadow`（trend_spy・vol_managed_spy・lev_trend_spy）。どれも $6,700
+  - **いつもペーパー口座**。設定が alpaca や live: true でも、この実行からは実際の注文を出しません
+  - 口座の記録は private のリポジトリ kabuscout-backup の `usscout-state` ブランチ（毎回1コミット足す。docs/RESTORE.md）。
+    記録が読めないときは新しい口座を作らずに止まります（初めての1回だけ Actions → us-monthly → Run workflow で `init` にチェック）
+  - 知らせ: 新しい月の判定・約定・安全装置での停止・失敗があった実行だけ、Discord / ntfy に送ります（残りの起動は静か）。実行ページの Summary にも同じ要約
+  - 遅れて動いたとき（判定日の次の営業日の寄付の後に注文した）は、その次の寄付で約定させます（もう過ぎた寄付の値段では約定しない）
+- 手元で動かすなら: 月の最初の営業日（日本時間の朝〜夜）に `fetch` → `rebalance --execute`。翌月の実行のときに、前回の注文が寄付の値段で約定します
+  （手元の口座 `data/us_scout/paper_account.json` はクラウドの口座とは別）
 - **過去をたどる試し運転** `python -m usscout replay --start 2024-01-01`: 毎月の判定日に「その日までの株価」だけで `rebalance --execute` を実行し、
   ペーパー口座で約定させる（本物のペーパー口座とは別の場所）。2024-01〜2026-10 の35か月で、過去の検証（backtest）との差は
   S&P500 を持ち続ける 0.00%、SPY＋10か月平均 0.5%、ETFローテーション 2%（資金20万ドルなら全戦略で 0.2〜3%）。

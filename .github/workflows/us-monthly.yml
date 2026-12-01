@@ -10,6 +10,8 @@ on:
     # 毎月1〜5日の 9:17 JST（米国の月末の引けの後で、次の寄付 23:30 JST〔夏は 22:30〕の前）。
     # GitHub の定時実行は10時間ほど遅れることがある。1日に注文、2〜5日は約定と評価・取りこぼしの予備（同じ判定日の注文は1回だけ）
     - cron: "17 0 1-5 * *"
+  push:                         # 一時的: 作業ブランチでの試し（PR の前に消す）
+    branches: [feat/us-monthly]
   workflow_dispatch:
     inputs:
       init:
@@ -39,7 +41,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: dakiishu-boop/kabuscout-backup
-          ref: usscout-state
+          ref: usscout-state-test   # 一時的: 試し用のブランチ
           path: _state
           ssh-key: ${{ secrets.BACKUP_DEPLOY_KEY }}
           fetch-depth: 1
@@ -55,7 +57,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PYTHONWARNINGS: ignore
-        run: python -m usscout monthly --state _state --notify ${{ inputs.init && '--init' || '' }}
+        run: python -m usscout monthly --state _state $([ -f _state/paper_account.json ] || echo --init)   # 一時的: 試しは通知しない
 
       # 書き戻すのは、口座を読めた実行だけ（読めずに止まった実行は _state を変えないので、何も送らない）。
       # 安全装置で止まった実行（終了コード 2）や影の口座の失敗（1）でも、済んだ分は残す
@@ -67,4 +69,4 @@ jobs:
           if git diff --cached --quiet; then echo "口座の控えに変わったところはありません"; exit 0; fi
           git -c user.name=kabuscout-bot -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
             commit -qm "usscout paper account $(date -u +%F) run ${{ github.run_id }}"
-          git push -q origin HEAD:usscout-state
+          git push -q origin HEAD:usscout-state-test   # 一時的

@@ -9,6 +9,8 @@
 name: upkeep
 
 on:
+  push:   # TEMP: 作業ブランチでの試し（dry-run・通知なし）。確認後に消す
+    branches: [claude/focused-maxwell-quavo0]
   schedule:
     - cron: "37 1 * * 3"   # 毎週水曜 10:37 JST（毎日の実行・週末の研究と重ならない時刻）
   workflow_run:
@@ -61,10 +63,11 @@ jobs:
         run: python -m kabuscout.upkeep triage --run-id "$RUN_ID"
 
   weekly:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_id == '')
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_id == '')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
+      actions: read          # TEMP
       contents: write        # 検証が通ったライブラリの更新のブランチを push する
       issues: write
       pull-requests: write
@@ -84,8 +87,15 @@ jobs:
       - name: Weekly upkeep
         env:
           GH_TOKEN: ${{ github.token }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PYTHONWARNINGS: ignore
-          UPKEEP_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+          UPKEEP_DRY_RUN: "1"   # TEMP
         run: python -m kabuscout.upkeep weekly
+      - name: TEMP triage of two past failures (dry-run)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONWARNINGS: ignore
+          UPKEEP_DRY_RUN: "1"
+        run: |
+          python -m kabuscout.upkeep triage --run-id 45399498099 --no-verify
+          python -m kabuscout.upkeep triage --run-id 45824517230 --no-verify

@@ -136,6 +136,11 @@ for j, nm in enumerate(["open", "high", "low", "close", "volume"]):
     cmp(f"{nm} <- 1h bars", lambda x, j=j: x["h"][j] if x["h"] else None, j)
 for j, nm in enumerate(["open", "high", "low", "volume"]):
     cmp(f"{nm} kept at A (daily row)", lambda x, j=j: x["a_ohlcv"][j], j)
+ok = [x for x in ok_all if x["a_ohlcv"] and x["a_ohlcv"][3] is not None]  # 較正: A で値があった行で、1時間足・meta が日足と合うか
+print(f"VC calibration rows (value at A and B): {len(ok)}", flush=True)
+cmp("CAL close <- meta.regularMarketPrice (rmt on day d)", lambda x: x["rmp"] if x["rmt_day"] == d else None, 3)
+for j, nm in enumerate(["open", "high", "low", "close", "volume"]):
+    cmp(f"CAL {nm} <- 1h bars", lambda x, j=j: x["h"][j] if x["h"] else None, j)
 ok = ok_all
 print("VC done", flush=True)
 EOF

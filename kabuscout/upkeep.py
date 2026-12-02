@@ -155,6 +155,12 @@ def canary(cfg: dict, today: date | None = None) -> dict:
         codes = ["7203", "6758", "8306", "9984", proxy]
         start = (pd.Timestamp(today) - pd.Timedelta(days=40)).strftime("%Y-%m-%d")
         out = data._download(codes, 10, start=start)
+        retried = [x for x in codes if x not in out["close"].columns]
+        if retried:   # 新しいマシンの最初の取得で yfinance の内部のキャッシュ（SQLite）が競合することがある（2026-12-02 の試し）。1回だけ取り直す
+            time.sleep(3)
+            again = data._download(retried, 10, start=start)
+            if not again["close"].empty:
+                out = {f: pd.concat([out[f], again[f]], axis=1) if not out[f].empty else again[f] for f in out}
         c = out["close"]
         missing = [x for x in codes if x not in c.columns]
         newest = c.index.max() if len(c) else None
@@ -169,6 +175,8 @@ def canary(cfg: dict, today: date | None = None) -> dict:
                   f"配当/分割の列 {'あり' if acts else '無し'}" if newest is not None else "株価が1本も取れない")
         if missing:
             detail += f"・取れない: {', '.join(missing)}"
+        elif retried:
+            detail += f"・1回目は取れず取り直しで取れた: {', '.join(retried)}"
         return ok, detail, {"closes": closes}
 
     def macro_():
@@ -589,7 +597,7 @@ TRIAGE_RULES = [
     ("backup", "バックアップ（private リポジトリへの控え）の失敗", "データはキャッシュに保存済み。BACKUP_DEPLOY_KEY とバックアップ用リポジトリを確かめる（docs/RESTORE.md）",
      r"Back up|backup", r"", False),
     ("cache", "データのキャッシュが無い", "キャッシュが消えた。restore_from_backup=true で手動実行してバックアップから戻す（docs/RESTORE.md）",
-     r"cache", r"fail-on-cache-miss|Cache not found|Failed to restore cache", False),
+     r"cache", r"fail-on-cache-miss|Failed to restore cache entry", False),
     ("install", "ライブラリのインストールの失敗", "PyPI 側の変更・版の取り下げの可能性。自己保守がライブラリの更新を試す",
      r"pip install|Install|Set up Python", r"No matching distribution|ResolutionImpossible|Could not find a version|error: subprocess-exited-with-error", True),
     ("yahoo", "Yahoo（yfinance）からの取得の失敗", "Yahoo の仕様変更なら yfinance の新しい版で直ることが多い。自己保守が新しい版を試し、通れば PR を作る",
@@ -616,10 +624,14 @@ def classify_failure(failed_steps: list[str], log_tail: str) -> dict:
 
 
 def error_excerpt(text: str, n: int = 60) -> str:
-    """ジョブのログから、最初のエラー（##[error]）の手前 n 行を切り出す（後片付けの手順のログで埋もれないように）。"""
+    """ジョブのログから、最初のエラー（##[error]）が出た手順の部分（その手順の「##[group]Run」からエラーまで）の末尾 n 行。
+    前の手順の出力（キャッシュの復元の「Cache not found」など）で分類を誤らないように、手順の外は入れない（2026-11-26 の autotrade-lab の誤分類）。"""
     lines = [TS_RE.sub("", x) for x in text.splitlines() if x.strip()]
     i = next((k for k, x in enumerate(lines) if "##[error]" in x), None)
-    return "\n".join(lines[-n:] if i is None else lines[max(0, i - n):i + 3])
+    if i is None:
+        return "\n".join(lines[-n:])
+    j = max((k for k in range(i) if lines[k].startswith("##[group]Run ")), default=max(0, i - n))
+    return "\n".join(lines[max(j, i - n):i + 1])
 
 
 def triage(gh: GitHub, run_id: int, tail_lines: int = 60) -> dict:

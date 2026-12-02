@@ -102,6 +102,17 @@ def test_classify_failure(steps, tail, kind, repair):
     assert c["kind"] == kind and c["repair"] == repair
 
 
+def test_classification_uses_only_the_failing_step():
+    """2026-11-26 の autotrade-lab: 前の手順のキャッシュの出力で「キャッシュが無い」と誤分類していた。本当はプログラムのエラー。"""
+    log = "\n".join(["##[group]Run actions/cache/restore@v4", "Cache not found for input keys: kabuscout-data-none",
+                     "Cache restored from key: kabuscout-data-1", "##[group]Run python -m autotrade.lab", "Traceback (most recent call last):",
+                     "AttributeError: 'str' object has no attribute 'read_text'", "##[error]Process completed with exit code 1.",
+                     "##[group]Run post", "Cleaning up"])
+    ex = u.error_excerpt(log)
+    assert ex.startswith("##[group]Run python -m autotrade.lab") and "Cleaning up" not in ex
+    assert u.classify_failure(["lab: Lab"], ex)["kind"] == "code"
+
+
 def test_error_excerpt_keeps_the_lines_before_the_error():
     log = "\n".join([f"2026-12-01T06:53:00.0000000Z line {i}" for i in range(200)] + ["2026-12-01T06:53:00.0000000Z ##[error]boom"]
                     + [f"post {i}" for i in range(100)])

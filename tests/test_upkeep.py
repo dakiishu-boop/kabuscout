@@ -1,5 +1,6 @@
 """自己保守（upkeep、ジャーナル §105）のテスト。ネットにつながらない（PyPI・GitHub・取得元はすべて作り物）。"""
 import json
+import re
 import subprocess
 from datetime import date
 
@@ -24,6 +25,7 @@ def _rel(day, rp=None):
     return dict(uploaded=pd.Timestamp(day), requires_python=rp)
 
 
+OK = lambda req, py: (True, "")
 FAKE_PYPI = {
     "yfinance": dict(name="yfinance", latest="1.9.0", releases={
         "1.2.0": _rel("2026-01-01"), "1.8.0": _rel("2026-11-03"), "1.9.0": _rel("2026-11-30"), "2.0.0b1": _rel("2026-11-01")}),
@@ -43,9 +45,9 @@ def test_parse_and_apply_requirements_keep_other_lines():
 
 
 def test_deps_proposes_only_fetch_libraries_old_enough_for_both_pythons():
-    d = u.deps_check(REQ, ["3.11"], "3.9", fetch=lambda n: FAKE_PYPI[n], now=NOW)
+    d = u.deps_check(REQ, ["3.11"], "3.9", fetch=lambda n: FAKE_PYPI[n], now=NOW, resolve=OK)
     # yfinance: 1.9.0 は出て2日なので待つ。試験版（2.0.0b1）は選ばない
-    assert d["candidates"] == [dict(name="yfinance", line=1, frm="1.2.0", to="1.8.0")]
+    assert d["candidates"] == [dict(name="yfinance", line=1, frm="1.2.0", to="1.8.0", cloud_only=False)]
     text = "\n".join(d["notices"])
     assert "yfinance の最新 1.9.0 は出てから7日たっていない" in text
     assert "pandas の最新 3.1.2 は手元の Mac の Python 3.9 では入らない" in text
@@ -53,15 +55,34 @@ def test_deps_proposes_only_fetch_libraries_old_enough_for_both_pythons():
     assert all(c["name"] != "numpy" for c in d["candidates"])   # 数値計算系は自動では上げない
 
 
+def test_deps_checks_that_dependencies_install_on_the_macs_python():
+    """2026-12-02: yfinance 1.3.0 以降は curl_cffi>=0.14（Python 3.10 以上）が要り、Mac の 3.9 に入らない。yfinance 自身は対応する Python を書いていない。"""
+    tried = []
+
+    def resolve(req, py):
+        tried.append((re.search(r"yfinance==(\S+)", req).group(1), py))
+        return (py != "3.9", "curl_cffi>=0.17 (from yfinance)")
+    d = u.deps_check(REQ, ["3.11"], "3.9", fetch=lambda n: FAKE_PYPI[n], now=NOW, resolve=resolve)
+    assert d["candidates"] == [] and tried[0] == ("1.8.0", "3.9")          # 厳しい手元から先に試す（1.9.0 は出て7日たっていない）
+    assert any("依存まで含めると手元の Mac の Python 3.9 では入らない: curl_cffi>=0.17" in x for x in d["notices"])
+    # 取得が壊れたとき（repair）だけ: クラウドで入る版を「手元には入らない」印つきで候補にする
+    d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW, resolve=resolve)
+    assert d["candidates"] == [dict(name="yfinance", line=1, frm="1.2.0", to="1.9.0", cloud_only=True)]
+    # 新しい版がだめでも、入る版があればそれを候補にする
+    d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW,
+                     resolve=lambda req, py: ("yfinance==1.8.0" in req, "x"))
+    assert d["candidates"][0]["to"] == "1.8.0"
+
+
 def test_deps_repair_mode_takes_the_newest_release_at_once():
-    d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW)
+    d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW, resolve=OK)
     assert d["candidates"][0]["to"] == "1.9.0"
 
 
 def test_numeric_library_update_is_only_a_notice():
     req = "numpy==2.0.2\n"
     pypi = {"numpy": dict(name="numpy", latest="2.0.3", releases={"2.0.2": _rel("2024-01-01"), "2.0.3": _rel("2026-01-01", ">=3.9")})}
-    d = u.deps_check(req, ["3.11"], "3.9", fetch=lambda n: pypi[n], now=NOW)
+    d = u.deps_check(req, ["3.11"], "3.9", fetch=lambda n: pypi[n], now=NOW, resolve=OK)
     assert d["candidates"] == [] and "numpy 2.0.2 → 2.0.3（数値・モデルに関わる" in d["notices"][0]
     assert u.deps_item(d)["status"] == "info"
 
@@ -143,11 +164,20 @@ def test_edge_report_follows_the_preregistered_rule():
 def test_should_notify_rules():
     items = [u.item("canary", "a", "alert", ""), u.item("runtime", "b", "caution", ""), u.item("edge", "c", "caution", ""),
              u.item("deps", "d", "caution", "", new_proposal=False)]
-    keys = lambda prev: [i["key"] for i in u.should_notify(items, prev)]
+    keys = lambda prev, streak=1: [i["key"] for i in u.should_notify(items, prev, streak)]
     assert keys({}) == ["canary", "runtime"]                                     # 🟡 の AI の効きは1回では知らせない
-    assert keys({"statuses": {"runtime": "caution"}, "edge_streak": 3}) == ["canary", "edge"]   # 4週続いたら知らせる
+    assert keys({"statuses": {"runtime": "caution"}, "edge_streak": 3}, 4) == ["canary", "edge"]   # 4週続いたら知らせる
+    assert keys({"statuses": {"runtime": "caution"}, "edge_streak": 4}, 5) == ["canary"]           # その後は毎週は知らせない
     items[3]["new_proposal"] = True
     assert "deps" in keys({"statuses": {"deps": "caution"}})
+
+
+def test_edge_streak_counts_weeks_not_runs():
+    e = lambda st, end: u.item("edge", "c", st, "", end=end)
+    assert u.edge_streak({}, e("caution", "2026-11-27")) == 1
+    assert u.edge_streak({"edge_streak": 1, "edge_end": "2026-11-27"}, e("caution", "2026-11-27")) == 1   # 同じ週の手動の実行
+    assert u.edge_streak({"edge_streak": 1, "edge_end": "2026-11-27"}, e("caution", "2026-12-04")) == 2
+    assert u.edge_streak({"edge_streak": 3, "edge_end": "2026-12-11"}, e("ok", "2026-12-18")) == 0
 
 
 def test_state_roundtrip():
@@ -214,6 +244,54 @@ def test_triage_reads_failed_steps_and_logs(cfg, monkeypatch):
     assert t["kind"] == "network" and t["failed_steps"] == ["screen: Run screening"]
     assert gh.writes[0]["method"] == "POST" and gh.writes[0]["body"]["title"] == u.FAILURE_TITLE
     assert "ReadTimeout" in gh.writes[0]["body"]["body"] and sent and "daily-screening" in sent[0][0]
+
+
+def test_triage_reports_before_repair_and_survives_a_failing_repair(cfg, monkeypatch):
+    gh = FakeGH({
+        "repos/o/r/actions/runs/8": dict(name="daily-screening", html_url="https://x/8", conclusion="failure", created_at="t"),
+        "repos/o/r/actions/runs/8/jobs": dict(jobs=[dict(id=3, name="screen", conclusion="failure", steps=[dict(name="Run screening", conclusion="failure")])]),
+        # 他人が同じ題名で作った Issue は使わない
+        "repos/o/r/issues": [dict(number=1, title=u.FAILURE_TITLE, user=dict(login="stranger"), html_url="https://x/i/1")],
+    }, texts={"repos/o/r/actions/jobs/3/logs": "##[group]Run python -m kabuscout daily\nyfinance.exceptions.YFRateLimitError: Too Many Requests\n##[error]exit 1"})
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    order = []
+    monkeypatch.setattr(u, "_notify", lambda c, t, x, d: order.append("notify"))
+    def boom(c):
+        order.append("repair")
+        raise RuntimeError("network down")
+    monkeypatch.setattr(u, "canary", boom)
+    res = u.triage_cmd(cfg, 8, dry_run=True)
+    assert res["triage"]["kind"] == "yahoo" and order == ["notify", "repair"]
+    assert gh.writes[0]["path"] == "repos/o/r/issues" and gh.writes[0]["body"]["title"] == u.FAILURE_TITLE   # 新しく作る
+    assert "途中で失敗した" in gh.writes[-1]["body"]["body"]
+
+
+def test_cancelled_runs_count_only_when_they_hit_the_time_limit(cfg, monkeypatch):
+    def gh_for(log):
+        return FakeGH({"repos/o/r/actions/runs/9": dict(name="weekly-research", html_url="u", conclusion="cancelled", created_at="t"),
+                       "repos/o/r/actions/runs/9/jobs": dict(jobs=[dict(id=4, name="research", conclusion="cancelled",
+                                                                        steps=[dict(name="Research", conclusion="cancelled")])]),
+                       "repos/o/r/issues": []}, texts={"repos/o/r/actions/jobs/4/logs": log})
+    monkeypatch.setattr(u, "_notify", lambda *a: None)
+    gh = gh_for("##[error]The operation was canceled.")
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    assert u.triage_cmd(cfg, 9, dry_run=True)["triage"]["kind"] == "none" and gh.writes == []
+    gh = gh_for("##[error]The job running on runner X has exceeded the maximum execution time of 350 minutes.")
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    assert u.triage_cmd(cfg, 9, dry_run=True)["triage"]["kind"] == "timeout" and gh.writes
+
+
+def test_weekly_survives_a_crashing_check(cfg, monkeypatch):
+    gh = FakeGH({"repos/o/r/issues": []})
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    monkeypatch.setattr(u, "canary", lambda c: 1 / 0)
+    monkeypatch.setattr(u, "run_deps", lambda *a, **k: (u.item("deps", "ライブラリ", "ok", "最新"), None))
+    monkeypatch.setattr(u, "actions_item", lambda g: u.item("actions", "部品", "ok", ""))
+    monkeypatch.setattr(u, "python_eol", lambda v: (date(2099, 1, 1), "test"))
+    monkeypatch.setattr(u, "_notify", lambda *a: None)
+    res = u.weekly(cfg, dry_run=True, verify=False)
+    assert res["items"][0]["key"] == "canary" and res["items"][0]["status"] == "error" and len(res["items"]) == 6
+    assert gh.writes and gh.writes[0]["body"]["title"] == u.REPORT_TITLE
 
 
 def test_weekly_writes_one_report_issue_with_state(cfg, monkeypatch):

@@ -98,9 +98,12 @@ class GitHub:
         return r.json() if r.content else None
 
     def find_issue(self, title: str) -> dict | None:
+        """題名が同じで、Actions（github-actions[bot]）かリポジトリの持ち主が作った、開いている Issue。
+        公開リポジトリなので、誰かが同じ題名の Issue を作っても、それを読み書きしない。"""
+        trusted = {"github-actions[bot]", self.repo.split("/")[0]}
         try:
             for it in self.get(f"repos/{self.repo}/issues", state="open", per_page=100):
-                if it.get("title") == title and "pull_request" not in it:
+                if it.get("title") == title and "pull_request" not in it and (it.get("user") or {}).get("login") in trusted:
                     return it
         except Exception as e:
             log.warning("Issue の一覧を読めません: %s", e)
@@ -313,10 +316,43 @@ def newest(info: dict, pythons: list[str], min_age_days: int = 0, now: pd.Timest
     return best
 
 
+def resolves(req_text: str, python: str) -> tuple[bool, str]:
+    """requirements 一式が、その Python の版で依存まで含めて入るか（pip に解かせるだけで、入れはしない）。
+    ライブラリ自身が対応する Python を書いていなくても、依存するライブラリが古い Python を切ることがある
+    （yfinance 1.3.0 以降は curl_cffi>=0.14 が要り、それが Python 3.10 以上。2026-12-02 に Mac の 3.9 で確かめた）。"""
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "requirements.txt"
+        f.write_text(req_text)
+        cmds = [[sys.executable, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--only-binary=:all:",
+                 "--python-version", python, "--quiet", "--disable-pip-version-check", "-r", str(f)],
+                ["uv", "pip", "compile", "--quiet", "--python-version", python, str(f)]]   # pip が無い環境（uv で作った仮想環境）
+        last = "pip も uv も使えない"
+        for cmd in cmds:
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=scrubbed_env())
+            except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+                last = str(e)
+                continue
+            out = p.stdout + p.stderr
+            if p.returncode == 0:
+                return True, ""
+            if "No module named pip" in out:
+                last = "pip が無い"
+                continue
+            m = re.search(r"No matching distribution found for (\S+)", out) or re.search(r"(Because .*?unsatisfiable)", out, re.S)
+            why = m.group(1) if m else (out.strip().splitlines()[-1] if out.strip() else "入らない")
+            return False, re.sub(r"\s+", " ", why).strip()[:240]
+        return False, f"判定できない（{last}）"
+
+
+MAX_RESOLVE_TRIES = 6   # 新しい版から順に、依存まで含めて入るかを試す回数（1回 数秒〜十数秒）
+
+
 def deps_check(req_text: str, cloud_pythons: list[str], local_python: str, repair: bool = False,
-               fetch=pypi_info, now: pd.Timestamp | None = None) -> dict:
-    """固定している版（==）ごとに、更新の候補（自動で提案するもの）と、知らせるだけのものを分ける。"""
-    both = sorted(set(cloud_pythons) | {local_python})
+               fetch=pypi_info, now: pd.Timestamp | None = None, resolve=resolves) -> dict:
+    """固定している版（==）ごとに、更新の候補（自動で提案するもの）と、知らせるだけのものを分ける。
+    候補は「対応する Python の表示」で絞ったうえで、新しい版から順に、手元の Mac とクラウドの両方で依存まで含めて入るかを pip に解かせて決める。"""
+    both = sorted(set(cloud_pythons) | {local_python}, key=lambda v: (v != local_python, v))   # 厳しい手元から先に試す
     candidates, notices, errors, rows = [], [], [], []
     for r in parse_requirements(req_text):
         if r["op"] != "==":
@@ -327,24 +363,51 @@ def deps_check(req_text: str, cloud_pythons: list[str], local_python: str, repai
             errors.append(f"{r['name']}: PyPI を読めない（{e}）")
             continue
         cur = r["version"]
-        target = newest(info, both, 0 if repair else MIN_AGE_DAYS, now)
+        tier = "fetch" if r["norm"] in FETCH_TIER else "numeric" if r["norm"] in NUMERIC_TIER else "other"
         overall = newest(info, [], 0, now)
-        row = dict(name=r["name"], current=cur, target=target, latest=overall,
-                   tier="fetch" if r["norm"] in FETCH_TIER else "numeric" if r["norm"] in NUMERIC_TIER else "other")
-        rows.append(row)
-        newer = target and _ver(target) > _ver(cur)
-        if newer and row["tier"] == "fetch":
-            candidates.append(dict(name=r["name"], line=r["line"], frm=cur, to=target))
-        elif newer:
+        # 対応する Python の表示と、出てからの日数で絞った版（新しい順）
+        ok_meta = sorted((v for v in info["releases"]
+                          if newest(dict(releases={v: info["releases"][v]}), both, 0 if repair else MIN_AGE_DAYS, now) == v
+                          and _ver(v) > _ver(cur)), key=_ver, reverse=True)
+        target, blocked = None, []
+        if tier == "fetch":
+            for v in ok_meta[:MAX_RESOLVE_TRIES]:
+                trial = apply_candidates(req_text, [dict(name=r["name"], line=r["line"], frm=cur, to=v)])
+                bad = next(((py, why) for py in both for ok, why in [resolve(trial, py)] if not ok), None)
+                if bad is None:
+                    target = v
+                    break
+                blocked.append((v, *bad))
+        else:
+            target = ok_meta[0] if ok_meta else None
+        cloud_only = False
+        if tier == "fetch" and target is None and repair and blocked:
+            # 取得が壊れているときだけ: 手元の Mac では入らなくても、クラウドで入る版で直す案を出す（マージするかはユーザーが決める）
+            for v in [b[0] for b in blocked]:
+                trial = apply_candidates(req_text, [dict(name=r["name"], line=r["line"], frm=cur, to=v)])
+                if all(resolve(trial, py)[0] for py in cloud_pythons):
+                    target, cloud_only = v, True
+                    break
+        rows.append(dict(name=r["name"], current=cur, target=target or cur, latest=overall, tier=tier))
+        if target and tier == "fetch":
+            candidates.append(dict(name=r["name"], line=r["line"], frm=cur, to=target, cloud_only=cloud_only))
+        elif target:
             notices.append(f"{r['name']} {cur} → {target}（数値・モデルに関わるので自動では上げない。上げるならユーザーの判断で、AIの再学習と過去の検証の比較をしてから）")
-        if overall and _ver(overall) > _ver(target or cur) and _ver(overall) > _ver(cur):
+        if blocked:
+            v, py, why = blocked[0]
+            where = f"手元の Mac の Python {py}" if py == local_python else f"クラウドの Python {py}"
+            more = f"（{blocked[-1][0]}〜{v} の{len(blocked)}版を試した）" if len(blocked) > 1 else ""
+            notices.append(f"{r['name']} {v} は、依存まで含めると{where} では入らない: {why}{more}")
+        if overall and _ver(overall) > _ver(target or cur) and not (blocked and blocked[0][0] == overall):
             rp = info["releases"][overall]["requires_python"]
             if not all(_py_ok(rp, p) for p in cloud_pythons):
                 why = f"クラウドの Python {'/'.join(cloud_pythons)} でも入らない（{rp}）"
             elif not _py_ok(rp, local_python):
                 why = f"手元の Mac の Python {local_python} では入らない（{rp}）"
-            else:
+            elif (now if now is not None else pd.Timestamp.now(tz="UTC").tz_localize(None)) - info["releases"][overall]["uploaded"] < pd.Timedelta(days=MIN_AGE_DAYS) and not repair:
                 why = f"出てから{MIN_AGE_DAYS}日たっていないので、来週以降に試す"
+            else:
+                why = "試した版の範囲より新しいか、上の理由で入らない"
             notices.append(f"{r['name']} の最新 {overall} は{why}")
     return dict(candidates=candidates, notices=notices, errors=errors, rows=rows, pythons=both, repair=repair)
 
@@ -357,7 +420,7 @@ def apply_candidates(req_text: str, candidates: list[dict]) -> str:
 
 
 def deps_item(d: dict) -> dict:
-    details = [f"{r['name']}: {r['current']}（区分 {r['tier']}・両方で入る最新 {r['target']}・PyPI の最新 {r['latest']}）" for r in d["rows"]]
+    details = [f"{r['name']}: {r['current']}（区分 {r['tier']}・手元とクラウドの両方で入る最新 {r['target']}・PyPI の最新 {r['latest']}）" for r in d["rows"]]
     details += d["notices"] + d["errors"]
     if d["candidates"]:
         s = "、".join(f"{c['name']} {c['frm']} → {c['to']}" for c in d["candidates"])
@@ -368,6 +431,15 @@ def deps_item(d: dict) -> dict:
         return item("deps", "ライブラリ", "info", f"自動では上げないもの {len(d['notices'])}件", details,
                     "数値計算系の更新と Python の版上げは、まとめてユーザーと相談する")
     return item("deps", "ライブラリ", "ok", "固定している版はどれも最新", details)
+
+
+SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "DISCORD_WEBHOOK_URL", "NTFY_TOPIC", "EDINET_API_KEY", "JQUANTS_API_KEY",
+              "ANTHROPIC_API_KEY", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+
+
+def scrubbed_env() -> dict:
+    """新しい版のライブラリを試す子プロセスには、鍵・トークンを渡さない（出たばかりの版を入れることもあるため）。"""
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
 
 
 def canary_regressions(base: dict | None, new: dict | None) -> list[str]:
@@ -394,7 +466,7 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
 
     def run(name, cmd, cwd=None):
         try:
-            p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=scrubbed_env())
             ok, out = p.returncode == 0, (p.stdout + p.stderr)
         except subprocess.TimeoutExpired as e:
             ok, out = False, f"時間切れ: {e}"
@@ -420,15 +492,20 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
 def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict], verification: dict, compare: str, base: str = "main") -> dict:
     """検証済みの更新をブランチに載せて PR を作る。Actions に PR を作る権限が無ければ、ブランチの比較ページを返す。"""
     branch = "upkeep/deps-" + "-".join(f"{c['name']}-{c['to']}" for c in candidates)
-    title = "自己保守: " + "、".join(f"{c['name']} {c['frm']} → {c['to']}" for c in candidates)
+    title = "自己保守: " + "、".join(f"{c['name']} {c['frm']} → {c['to']}" for c in candidates) + \
+        ("（取得の修復・手元の Mac には入らない版）" if any(c.get("cloud_only") for c in candidates) else "")
     steps = "\n".join(f"- {'✅' if s['ok'] else '🔴'} {s['name']}" for s in verification["steps"])
     body = ("毎週の自己保守（`python -m kabuscout.upkeep`、ジャーナル §105）が作った更新の提案です。\n\n"
             "| ライブラリ | 今 | 新しい版 |\n|---|---|---|\n" + "".join(f"| {c['name']} | {c['frm']} | {c['to']} |\n" for c in candidates) +
             f"\n新しい版で確かめたこと（使い捨ての仮想環境・Python {sys.version_info.major}.{sys.version_info.minor}）:\n{steps}\n"
             f"- 株価の一致（今の版と新しい版で同じ日の終値）: {compare}\n\n"
-            f"確かめていないこと: 手元の Mac（Python {LOCAL_PYTHON}）での動作（PyPI の対応表で入ることだけ確認）。\n"
-            f"この PR は Actions が作ったので、PR のテスト（tests.yml）は自動では動きません（GitHub の仕様）。上の pytest が同じものです。\n\n"
-            f"売買の判断は変えていません（取得・読み取り系のライブラリだけ）。\n\n🤖 kabuscout upkeep")
+            + ("\n⚠️ **この版は手元の Mac（Python " + LOCAL_PYTHON + "）には入らない**（依存するライブラリが新しい Python を要る）。"
+               "Yahoo からの取得が壊れたので、クラウドを直すための案として出している。マージすると、Mac で requirements.txt を入れ直したときに失敗する"
+               "（今ある Mac の仮想環境はそのまま動く）。Mac の Python を上げるまで待つか、ユーザーが決める。\n\n"
+               if any(c.get("cloud_only") for c in candidates) else
+               f"手元の Mac（Python {LOCAL_PYTHON}）とクラウドの両方で、依存まで含めて入ることを pip で確かめた（入れて動かしてはいない）。\n") +
+            "この PR は Actions が作ったので、PR のテスト（tests.yml）は自動では動きません（GitHub の仕様）。上の pytest が同じものです。\n\n"
+            "売買の判断は変えていません（取得・読み取り系のライブラリだけ）。\n\n🤖 kabuscout upkeep")
     out = dict(branch=branch, title=title, url=None, compare=f"https://github.com/{gh.repo}/compare/{base}...{branch}")
     git = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, text=True)
     try:
@@ -447,7 +524,11 @@ def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict],
         (root / "requirements.txt").write_text(req_new)
         git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
             "commit", "-am", title + "\n\n自己保守（kabuscout.upkeep）の検証つきの提案。ジャーナル §105")
-        git("push", "origin", branch)
+        dest = f"https://x-access-token:{gh.token}@github.com/{gh.repo}.git" if gh.token else "origin"
+        try:
+            git("push", dest, f"HEAD:refs/heads/{branch}")
+        except subprocess.CalledProcessError as e:   # 鍵を記録に残さない
+            raise RuntimeError(f"ブランチを push できない: {(e.stderr or '').replace(gh.token or '@@', '***')[-300:]}") from None
         out["created"] = True
     finally:
         git("checkout", "--force", orig)   # 残りの点検は元のコードで続ける
@@ -611,6 +692,7 @@ TRIAGE_RULES = [
     ("code", "プログラムのエラー", "コードの不具合の可能性。この Issue（ログの末尾つき）を Claude Code に渡して直す",
      r"", r"Traceback \(most recent call last\)|Error:|Exception", False),
 ]
+TIMEOUT_RE = re.compile(r"exceeded the maximum execution time|has timed out")
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z ?")
 
 
@@ -637,15 +719,24 @@ def error_excerpt(text: str, n: int = 60) -> str:
 def triage(gh: GitHub, run_id: int, tail_lines: int = 60) -> dict:
     run = gh.get(f"repos/{gh.repo}/actions/runs/{run_id}")
     jobs = gh.get(f"repos/{gh.repo}/actions/runs/{run_id}/jobs", per_page=100).get("jobs", [])
-    failed = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
-    steps, tails = [], []
-    for j in failed:
-        steps += [f"{j['name']}: {s['name']}" for s in j.get("steps", []) if s.get("conclusion") in ("failure", "timed_out")]
+    steps, tails, failed = [], [], []
+    for j in jobs:
+        if j.get("conclusion") not in ("failure", "timed_out", "cancelled") or not j.get("steps"):
+            continue
         try:
-            tails.append(f"--- {j['name']} ---\n" + error_excerpt(gh.text(f"repos/{gh.repo}/actions/jobs/{j['id']}/logs"), tail_lines))
+            text = gh.text(f"repos/{gh.repo}/actions/jobs/{j['id']}/logs")
         except Exception as e:
-            tails.append(f"--- {j['name']} --- （ログを読めない: {e}）")
+            text = f"（ログを読めない: {e}）"
+        if j.get("conclusion") == "cancelled" and not TIMEOUT_RE.search(text):
+            continue   # 手動の取り消し・待ち行列での取り消しは失敗として扱わない
+        failed.append(j)
+        steps += [f"{j['name']}: {s['name']}" for s in j.get("steps", []) if s.get("conclusion") in ("failure", "timed_out", "cancelled")]
+        tails.append(f"--- {j['name']} ---\n" + (error_excerpt(text, tail_lines) if j.get("conclusion") != "cancelled" else
+                                                   "\n".join(TS_RE.sub("", x) for x in text.splitlines()[-tail_lines:])))
     tail = "\n".join(tails)
+    if not failed:
+        return dict(run_id=run_id, name=run.get("name"), url=run.get("html_url"), conclusion=run.get("conclusion"), kind="none",
+                    title="失敗ではない（手動・待ち行列での取り消し）", action="", repair=False, failed_steps=[], tail="")
     c = classify_failure(steps, tail)
     return dict(run_id=run_id, name=run.get("name"), url=run.get("html_url"), event=run.get("event"), branch=run.get("head_branch"),
                 attempt=run.get("run_attempt"), created=run.get("created_at"), conclusion=run.get("conclusion"),
@@ -676,7 +767,17 @@ def render(items: list[dict], extra: str = "") -> str:
     return "\n".join(out)
 
 
-def should_notify(items: list[dict], prev: dict) -> list[dict]:
+def edge_streak(prev: dict, edge: dict) -> int:
+    """AI の効きの 🟡/🔴 が何週続いたか。過去ペーパートレードの最終日（毎週の研究で進む）が変わったときだけ数える
+    （手動の実行で同じ週を2回数えないため。§105 の「4週」）。"""
+    if edge["status"] not in ("caution", "alert"):
+        return 0
+    if edge.get("end") and edge.get("end") == prev.get("edge_end"):
+        return max(prev.get("edge_streak", 0), 1)
+    return prev.get("edge_streak", 0) + 1
+
+
+def should_notify(items: list[dict], prev: dict, streak: int = 0) -> list[dict]:
     """知らせるもの: 🔴 は毎回、🟡 は前の週から状態が変わったときだけ（ライブラリは新しい提案を作ったときだけ）。
     AI の効きの 🟡 は4週続いたときだけ（§105）。"""
     out = []
@@ -686,7 +787,7 @@ def should_notify(items: list[dict], prev: dict) -> list[dict]:
             out.append(i)
         elif i["status"] == "caution":
             if i["key"] == "edge":
-                if prev.get("edge_streak", 0) + 1 >= 4:
+                if streak >= 4 > prev.get("edge_streak", 0):   # 4週目に入ったときに1回だけ
                     out.append(i)
             elif i["key"] == "deps":
                 if i.get("new_proposal"):   # 同じ提案を毎週は知らせない
@@ -748,23 +849,47 @@ def weekly(cfg: dict, dry_run: bool = False, verify: bool = True) -> dict:
     from . import backup
     gh = GitHub(dry_run=dry_run)
     up = cfg.get("upkeep") or {}
-    items = []
-    c = canary(cfg)
-    items.append(canary_item(c))
-    deps_it, prop = run_deps(cfg, gh, repair=not c["yahoo_ok"], verify=verify, base_canary=c)
-    items.append(deps_it)
-    items.append(runtime_item(workflow_pythons(ROOT), str(up.get("local_python", LOCAL_PYTHON))))
-    items.append(actions_item(gh))
+    items, prop = [], None
+
+    def guarded(key, title, fn):
+        """1つの点検が落ちても、残りの点検とレポートは続ける（落ちたこと自体を ⚠️ で出す）。"""
+        try:
+            return fn()
+        except Exception as e:
+            log.exception("点検 %s が途中で失敗", key)
+            return item(key, title, "error", f"点検そのものが失敗した（{type(e).__name__}: {str(e)[:200]}）",
+                        action="upkeep.py を直す（この Issue を Claude Code に渡せる）")
+
+    c = guarded("canary", "外部データ源", lambda: canary(cfg))
+    if c.get("key") == "canary":   # 点検そのものが落ちた
+        items.append(c)
+        c = None
+    else:
+        items.append(canary_item(c))
+
+    def _deps():
+        nonlocal prop
+        it, prop = run_deps(cfg, gh, repair=not (c or {}).get("yahoo_ok", True), verify=verify and c is not None, base_canary=c)
+        return it
+    items.append(guarded("deps", "ライブラリ", _deps))
+    items.append(guarded("runtime", "Python の版", lambda: runtime_item(workflow_pythons(ROOT), str(up.get("local_python", LOCAL_PYTHON)))))
+    items.append(guarded("actions", "GitHub Actions の部品", lambda: actions_item(gh)))
     bt_p = cfg["data"]["db_path"].parent / "backtest.json"
-    items.append(edge_report(json.loads(bt_p.read_text()) if bt_p.exists() else None))
-    items.append(keepalive_item(backup.days_since_push(ROOT)))
+    bt = None
+    try:
+        bt = json.loads(bt_p.read_text()) if bt_p.exists() else None
+    except Exception as e:
+        log.warning("backtest.json を読めません: %s", e)
+    items.append(guarded("edge", "AI の効き（選ぶ力）", lambda: edge_report(bt)))
+    items.append(guarded("keepalive", "定時実行の60日停止", lambda: keepalive_item(backup.days_since_push(ROOT))))
 
     issue = gh.find_issue(REPORT_TITLE)
     prev = read_state(issue)
-    notify_items = should_notify(items, prev)
-    edge_status = next(i["status"] for i in items if i["key"] == "edge")
+    edge = next(i for i in items if i["key"] == "edge")
+    streak = edge_streak(prev, edge)
+    notify_items = should_notify(items, prev, streak)
     state = dict(statuses={i["key"]: i["status"] for i in items}, updated=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                 edge_streak=(prev.get("edge_streak", 0) + 1) if edge_status in ("caution", "alert") else 0)
+                 edge_streak=streak, edge_end=edge.get("end") or prev.get("edge_end"))
     md = render(items)
     _summary_md(md)
     body = with_state(md, state)
@@ -784,17 +909,14 @@ def weekly(cfg: dict, dry_run: bool = False, verify: bool = True) -> dict:
     return dict(items=items, proposal=prop, notified=[i["key"] for i in notify_items], state=state, writes=gh.writes)
 
 
-def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = True) -> dict:
+def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = True, repair_allowed: bool = True) -> dict:
+    """失敗を先に Issue と通知で知らせ、そのあとで修復を試す（修復の途中で落ちても、失敗の知らせは届くように）。"""
     gh = GitHub(dry_run=dry_run)
     t = triage(gh, run_id)
+    if t["kind"] == "none":
+        log.info("実行 %s は失敗ではない（%s）。何もしない", run_id, t["conclusion"])
+        return dict(triage=t, proposal=None, writes=gh.writes)
     md = triage_markdown(t)
-    extra = ""
-    prop = None
-    if t["repair"]:
-        c = canary(cfg)
-        it, prop = run_deps(cfg, gh, repair=True, verify=verify, base_canary=c)
-        extra = "\n**自動の修復**: " + canary_item(c)["summary"] + " / " + it["summary"] + "\n" + "\n".join(f"- {d}" for d in it["details"][-3:])
-        md += extra
     _summary_md(md)
     issue = gh.find_issue(FAILURE_TITLE)
     try:
@@ -807,9 +929,31 @@ def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = Tru
     except Exception as e:
         log.warning("失敗の Issue を書けません: %s", e)
     link = (issue or {}).get("html_url") or t["url"]
+    repairing = t["repair"] and repair_allowed
     _notify(cfg, f"🔧 KabuScout: {t['name']} が失敗", f"分類: {t['title']}\n→ {t['action']}" +
-            (f"\n自動の修復: {prop.get('url') or prop.get('compare')}" if prop else "") + f"\n詳しく: {link}", dry_run)
+            ("\n自動の修復（新しい版のライブラリ）を試しています。結果は Issue に追記します" if repairing else "") + f"\n詳しく: {link}", dry_run)
     print(md)
+    prop = None
+    if repairing:
+        try:
+            c = canary(cfg)
+            it, prop = run_deps(cfg, gh, repair=True, verify=verify, base_canary=c)
+            note = ("**自動の修復**: " + canary_item(c)["summary"] + " / " + it["summary"] + "\n" + "\n".join(f"- {d}" for d in it["details"][-3:]))
+        except Exception as e:
+            note = f"**自動の修復**: 途中で失敗した（{type(e).__name__}: {str(e)[:300]}）。手で直す"
+        print(note)
+        _summary_md(note)
+        try:
+            if issue and issue.get("number"):
+                gh.write("POST", f"repos/{gh.repo}/issues/{issue['number']}/comments", dict(body=note))
+            else:
+                gh.writes.append(dict(method="NOTE", path="", body=dict(body=note))) if gh.dry_run else None
+        except Exception as e:
+            log.warning("修復の結果を Issue に書けません: %s", e)
+        if prop and (prop.get("url") or prop.get("created")):
+            _notify(cfg, "🔧 KabuScout: 修復の提案", f"{prop.get('title')}\n{prop.get('url') or prop.get('compare')}", dry_run)
+    elif t["repair"]:
+        print("ライブラリが全部は入らなかったので、自動の修復は試さない（requirements.txt を入れられる状態になってから）")
     return dict(triage=t, proposal=prop, writes=gh.writes)
 
 
@@ -819,6 +963,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="Issue・PR・通知を書かずに、書く内容だけ表示する")
     ap.add_argument("--no-verify", action="store_true", help="ライブラリの新しい版の検証（仮想環境・pytest・カナリア）をしない")
     ap.add_argument("--repair", action="store_true", help="deps: 出たばかりの版も候補にする（取得が壊れたとき）")
+    ap.add_argument("--no-repair", action="store_true", help="triage: 自動の修復を試さない（ライブラリが全部は入らなかったとき）")
     ap.add_argument("--run-id", type=int)
     ap.add_argument("--json", help="結果を JSON で保存する")
     a = ap.parse_args(argv)
@@ -837,7 +982,7 @@ def main(argv=None):
     elif a.command == "triage":
         if not a.run_id:
             sys.exit("--run-id が必要です")
-        res = triage_cmd(cfg, a.run_id, dry_run=dry, verify=not a.no_verify)
+        res = triage_cmd(cfg, a.run_id, dry_run=dry, verify=not a.no_verify, repair_allowed=not a.no_repair)
     else:
         res = weekly(cfg, dry_run=dry, verify=not a.no_verify)
     if a.json:

@@ -25,17 +25,19 @@ on:
         type: boolean
         default: false
 
-concurrency: upkeep
-
 permissions: {}
 
 jobs:
   triage:
-    # main の本番の実行が失敗したときだけ（作業ブランチの試しの実行・PR は見ない）
+    # main の本番の実行が失敗したときだけ（作業ブランチの試しの実行・PR は見ない）。
+    # 取り消し（cancelled）も見るのは、時間切れ（timeout-minutes）がこの扱いになることがあるため。手動・待ち行列での取り消しは何もせずに終わる
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'
+      (github.event_name == 'workflow_run'
+       && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
        && github.event.workflow_run.head_branch == github.event.repository.default_branch)
       || (github.event_name == 'workflow_dispatch' && inputs.run_id != '')
+    # 失敗ごとに別の待ち行列（同じ待ち行列だと、順番待ちの点検が次の点検で取り消される）
+    concurrency: upkeep-triage-${{ github.event.workflow_run.id || github.run_id }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -45,11 +47,22 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # 鍵は push のときだけ明示して使う（試しに入れる新しい版のライブラリから見えないように）
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt packaging
+      # 本番の失敗が「ライブラリが入らない」ときは同じところで落ちるので、そのときは知らせるのに要る分だけ入れる（修復は試さない）
+      - name: Install
+        id: install
+        run: |
+          if pip install -r requirements.txt packaging; then echo "full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::requirements.txt が入らないので、失敗を知らせるのに要る分だけ入れる"
+            pip install numpy pandas requests pyyaml jpholiday packaging
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Triage the failed run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,11 +70,15 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           PYTHONWARNINGS: ignore
           RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          FULL_INSTALL: ${{ steps.install.outputs.full }}
           UPKEEP_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
-        run: python -m kabuscout.upkeep triage --run-id "$RUN_ID"
+        run: |
+          if [ "$FULL_INSTALL" = "true" ]; then python -m kabuscout.upkeep triage --run-id "$RUN_ID"
+          else python -m kabuscout.upkeep triage --run-id "$RUN_ID" --no-repair; fi
 
   weekly:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_id == '')
+    concurrency: upkeep-weekly
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -70,6 +87,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # 鍵は push のときだけ明示して使う（試しに入れる新しい版のライブラリから見えないように）
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"

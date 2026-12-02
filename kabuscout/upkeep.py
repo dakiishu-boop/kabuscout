@@ -12,7 +12,8 @@ KabuScout は外のもの（Yahoo・JPX・TDnet・PyPI のライブラリ・GitH
 - 外部データ源（カナリア）: 本番と同じ取得関数で少しだけ取り、列・件数・日付まで確かめる（HTTP 200 だけでは見ない）
 - ライブラリ: 取得・読み取り系（yfinance など）は、新しい版で自動テストとカナリアと株価の一致が通ったときだけ更新の PR を作る。
   数値計算系（numpy・pandas・scikit-learn・joblib・pyarrow）はAIの数値と保存済みのモデルの読み込みに関わるので、知らせるだけ。
-  手元の Mac（Python 3.9）で入らない版は提案しない
+  手元の Mac（Python 3.9）で依存まで含めて入らない版は提案しない。例外は Yahoo からの取得が壊れたときで、クラウドだけ直す案を
+  「Mac には入らない」と明記して出す（マージはユーザーが決める）
 - GitHub Actions の部品・Python の版: 知らせるだけ（版上げで挙動が変わることがある。PR #31 の upload-pages-artifact の例）
 - AI の効きの衰え: 見張りだけ（§105 で先に決めた基準）。売買の設定は変えない
 - 本番の実行の失敗: 原因を分類して、1つの Issue に追記し、通知する。自動の再実行はしない
@@ -381,9 +382,13 @@ def deps_check(req_text: str, cloud_pythons: list[str], local_python: str, repai
         else:
             target = ok_meta[0] if ok_meta else None
         cloud_only = False
-        if tier == "fetch" and target is None and repair and blocked:
-            # 取得が壊れているときだけ: 手元の Mac では入らなくても、クラウドで入る版で直す案を出す（マージするかはユーザーが決める）
-            for v in [b[0] for b in blocked]:
+        if tier == "fetch" and target is None and repair:
+            # 取得が壊れているときだけ: 手元の Mac では入らなくても、クラウドで入る版で直す案を出す（マージするかはユーザーが決める）。
+            # 候補は「クラウドの Python だけ」で絞り直す（Mac の版を切ったと表示している版も含めるため）
+            cloud_meta = sorted((v for v in info["releases"]
+                                 if newest(dict(releases={v: info["releases"][v]}), cloud_pythons, 0, now) == v and _ver(v) > _ver(cur)),
+                                key=_ver, reverse=True)
+            for v in cloud_meta[:MAX_RESOLVE_TRIES]:
                 trial = apply_candidates(req_text, [dict(name=r["name"], line=r["line"], frm=cur, to=v)])
                 if all(resolve(trial, py)[0] for py in cloud_pythons):
                     target, cloud_only = v, True
@@ -495,13 +500,14 @@ def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict],
     title = "自己保守: " + "、".join(f"{c['name']} {c['frm']} → {c['to']}" for c in candidates) + \
         ("（取得の修復・手元の Mac には入らない版）" if any(c.get("cloud_only") for c in candidates) else "")
     steps = "\n".join(f"- {'✅' if s['ok'] else '🔴'} {s['name']}" for s in verification["steps"])
-    body = ("毎週の自己保守（`python -m kabuscout.upkeep`、ジャーナル §105）が作った更新の提案です。\n\n"
+    body = ("自己保守（`python -m kabuscout.upkeep`、ジャーナル §105）が作った更新の提案です。\n\n"
             "| ライブラリ | 今 | 新しい版 |\n|---|---|---|\n" + "".join(f"| {c['name']} | {c['frm']} | {c['to']} |\n" for c in candidates) +
             f"\n新しい版で確かめたこと（使い捨ての仮想環境・Python {sys.version_info.major}.{sys.version_info.minor}）:\n{steps}\n"
             f"- 株価の一致（今の版と新しい版で同じ日の終値）: {compare}\n\n"
             + ("\n⚠️ **この版は手元の Mac（Python " + LOCAL_PYTHON + "）には入らない**（依存するライブラリが新しい Python を要る）。"
-               "Yahoo からの取得が壊れたので、クラウドを直すための案として出している。マージすると、Mac で requirements.txt を入れ直したときに失敗する"
-               "（今ある Mac の仮想環境はそのまま動く）。Mac の Python を上げるまで待つか、ユーザーが決める。\n\n"
+               "取得（またはライブラリのインストール）が壊れたので、クラウドを直すための案として出している。マージすると、Mac で requirements.txt を入れ直したときに失敗する。"
+               "Mac の今の仮想環境は、入れ直さない限り古い版のまま（launchd のジョブは requirements.txt を入れ直さない）なので、Mac 側の取得は直らない。"
+               "Mac の Python を上げるまで待つか、ユーザーが決める。\n\n"
                if any(c.get("cloud_only") for c in candidates) else
                f"手元の Mac（Python {LOCAL_PYTHON}）とクラウドの両方で、依存まで含めて入ることを pip で確かめた（入れて動かしてはいない）。\n") +
             "この PR は Actions が作ったので、PR のテスト（tests.yml）は自動では動きません（GitHub の仕様）。上の pytest が同じものです。\n\n"
@@ -679,14 +685,15 @@ TRIAGE_RULES = [
      r"Back up|backup", r"", False),
     ("cache", "データのキャッシュが無い", "キャッシュが消えた。restore_from_backup=true で手動実行してバックアップから戻す（docs/RESTORE.md）",
      r"cache", r"fail-on-cache-miss|Failed to restore cache entry", False),
+    # 時間切れは、ログの最後に何が出ていても時間切れ（yfinance の行が残っていても修復を試さない）
+    ("timeout", "時間切れ", "処理が延びた。timeout-minutes とデータの量を確かめる",
+     r"", r"exceeded the maximum execution time|has timed out|The operation was canceled", False),
     ("install", "ライブラリのインストールの失敗", "PyPI 側の変更・版の取り下げの可能性。自己保守がライブラリの更新を試す",
      r"pip install|Install|Set up Python", r"No matching distribution|ResolutionImpossible|Could not find a version|error: subprocess-exited-with-error", True),
     ("yahoo", "Yahoo（yfinance）からの取得の失敗", "Yahoo の仕様変更なら yfinance の新しい版で直ることが多い。自己保守が新しい版を試し、通れば PR を作る",
      r"", r"YFRateLimitError|YFException|yfinance|finance\.yahoo|possibly delisted|No price data|No timezone found|Too Many Requests", True),
     ("source", "JPX・TDnet からの取得の失敗", "取得元のページ・API の形が変わった可能性。該当の取得関数（data.py・alerts.py・flows.py・tdnet.py）を直す",
      r"", r"jpx\.co\.jp|yanoshin|JPXの銘柄一覧ファイルが見つかりません", False),
-    ("timeout", "時間切れ", "処理が延びた。timeout-minutes とデータの量を確かめる",
-     r"", r"exceeded the maximum execution time|has timed out|The operation was canceled", False),
     ("network", "一時的な通信の失敗", "多くは一時的。daily は予備の起動（18:23・20:43・翌8:17 JST）が status.json を見て自動で取り直す。それ以外は手動で再実行する",
      r"", r"ConnectionError|ReadTimeout|ConnectTimeout|Temporary failure in name resolution|RemoteDisconnected|Connection reset|50[234] Server Error|Max retries exceeded", False),
     ("code", "プログラムのエラー", "コードの不具合の可能性。この Issue（ログの末尾つき）を Claude Code に渡して直す",
@@ -976,8 +983,9 @@ def main(argv=None):
         print(render([canary_item(res)]))
     elif a.command == "deps":
         c = canary(cfg) if not a.no_verify else None
-        it, prop = run_deps(cfg, GitHub(dry_run=dry), repair=a.repair, verify=not a.no_verify, base_canary=c)
-        res = dict(item=it, proposal=prop)
+        gh = GitHub(dry_run=dry)
+        it, prop = run_deps(cfg, gh, repair=a.repair, verify=not a.no_verify, base_canary=c)
+        res = dict(item=it, proposal=prop, writes=gh.writes)
         print(render([it]))
     elif a.command == "triage":
         if not a.run_id:

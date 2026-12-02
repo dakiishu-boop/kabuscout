@@ -68,6 +68,12 @@ def test_deps_checks_that_dependencies_install_on_the_macs_python():
     # 取得が壊れたとき（repair）だけ: クラウドで入る版を「手元には入らない」印つきで候補にする
     d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW, resolve=resolve)
     assert d["candidates"] == [dict(name="yfinance", line=1, frm="1.2.0", to="1.9.0", cloud_only=True)]
+    # yfinance が「3.10 以上」と表示するようになっても、取得が壊れたときはクラウドで入る版を出せる
+    pypi = {"yfinance": dict(name="yfinance", latest="1.9.0", releases={
+        "1.2.0": _rel("2026-01-01"), "1.8.0": _rel("2026-11-03", ">=3.10"), "1.9.0": _rel("2026-11-20", ">=3.10")})}
+    d = u.deps_check("yfinance==1.2.0\n", ["3.11"], "3.9", repair=True, fetch=lambda n: pypi[n], now=NOW, resolve=OK)
+    assert d["candidates"] == [dict(name="yfinance", line=0, frm="1.2.0", to="1.9.0", cloud_only=True)]
+    assert u.deps_check("yfinance==1.2.0\n", ["3.11"], "3.9", fetch=lambda n: pypi[n], now=NOW, resolve=OK)["candidates"] == []
     # 新しい版がだめでも、入る版があればそれを候補にする
     d = u.deps_check(REQ, ["3.11"], "3.9", repair=True, fetch=lambda n: FAKE_PYPI[n], now=NOW,
                      resolve=lambda req, py: ("yfinance==1.8.0" in req, "x"))
@@ -110,6 +116,7 @@ def test_canary_regressions_ignore_sources_already_down():
 
 
 @pytest.mark.parametrize("steps, tail, kind, repair", [
+    (["research: Research"], "yfinance: possibly delisted\n##[error]The job has exceeded the maximum execution time of 350 minutes.", "timeout", False),
     (["screen: Back up irreplaceable data"], "fatal: something", "backup", False),
     (["screen: Run actions/cache/restore@v4"], "", "cache", False),
     (["screen: Run screening"], "yfinance.exceptions.YFRateLimitError: Too Many Requests", "yahoo", True),

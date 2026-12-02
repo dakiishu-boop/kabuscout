@@ -90,3 +90,13 @@ python -m kabuscout restore --from /tmp/kabuscout-backup
   ```
 
   リリースの tar を全部取ってきて `data/tdnet_pdf/` に戻し、`index.json` の sha256 と照らします（`bad` が 0 なら全部合っています）。すでにある PDF は上書きしません。
+
+## 米国版のペーパー口座（usscout・毎月の自動実行）
+
+- `us-monthly` ワークフロー（毎月1〜5日）のペーパー口座（作り物のお金）は、**kabuscout-backup の `usscout-state` ブランチ**にあります。
+  - 中身: `paper_account.json`（本番の口座）、`trader_state.json`（どの判定日の注文を出したか）、`shadow/<戦略>/`（影の口座）、`last_run.json`（最後の実行の要約）
+  - 毎回ふつうのコミットを1つ足します（上書きしない）。前の月の状態は git の履歴に残っています。
+  - 毎日のバックアップ（backup.py）は `latest` などのブランチだけを上書きするので、このブランチには触りません。
+- 口座が読めない実行は、新しい口座を作らずに赤く止まります（記録を消さないため）。
+- ブランチが消えたとき: 前の状態が手元や別の写しにあれば、それを `usscout-state` ブランチとして戻すと続きから動きます。
+  どこにも無ければ、README だけのブランチを作り直して、Actions → us-monthly → Run workflow で `init` にチェックを入れて実行します（記録はそこから新しく始まります）。

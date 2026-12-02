@@ -46,7 +46,7 @@ class AlpacaBroker(Broker):
     def positions(self) -> dict[str, float]:
         return {p["symbol"]: float(p["qty"]) for p in self._req("GET", "/v2/positions")}
 
-    def submit(self, orders: list[Order], signal_date: str) -> list[dict]:
+    def submit(self, orders: list[Order], signal_date: str, after: str | None = None) -> list[dict]:
         out = []
         for o in orders:
             qty = int(o.qty)  # 寄付の成行（opg）は整数の株数だけ。売りの端数（あれば）は残る

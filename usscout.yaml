@@ -90,6 +90,9 @@ trading:
   # 入金などで増えた現金は、資金の5%（backtest.rebalance_band）を超えたら月末の組み直しで SPY に回す。
   # ほかの戦略（trend_spy・etf_rotation・stock_mom・blend・gem）も名前を書けば使える
   strategy: hold_spy
+  # 毎月の自動実行（.github/workflows/us-monthly.yml・python -m usscout monthly、ジャーナル §104）で、本番の口座と並べて記録する影のペーパー口座。
+  # 既定にしなかった戦略が、これから先（研究の後の期間）でも S&P500 に負けるかを見守るため。どれも同じ資金・いつもペーパー口座
+  shadow: [trend_spy, vol_managed_spy, lev_trend_spy]
   broker: paper               # paper（手元の作り物の口座） / alpaca（未検証のひな形）
   # 実際のお金で発注するには、ここを true にし、さらに環境変数 USSCOUT_LIVE=1 が必要（両方そろわないと拒否）
   live: false

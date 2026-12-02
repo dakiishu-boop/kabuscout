@@ -40,8 +40,8 @@ class Broker(ABC):
         """銘柄 → 株数"""
 
     @abstractmethod
-    def submit(self, orders: list[Order], signal_date: str) -> list[dict]:
-        """注文を出す。戻り値は証券会社の受付の記録。"""
+    def submit(self, orders: list[Order], signal_date: str, after: str | None = None) -> list[dict]:
+        """注文を出す。戻り値は証券会社の受付の記録。after はペーパー口座だけが使う（もう寄付が過ぎた最後の営業日）。"""
 
     def cancel_all(self) -> None:
         pass

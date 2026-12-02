@@ -18,6 +18,11 @@ from ..backtest import order_cost
 from .base import Broker, Order
 
 
+def _after(o: dict) -> str:
+    """この日より後の最初の営業日の寄付で約定する（ふつうは判定日。実行が遅れた注文は、出した時点で寄付が過ぎていた日）。"""
+    return o.get("fill_after") or o["signal_date"]
+
+
 class PaperBroker(Broker):
     name = "paper"
     live = False
@@ -45,10 +50,14 @@ class PaperBroker(Broker):
         """実際の株数（直近の評価の日の値段で換算）。"""
         return {k: u / self.s["last_ratio"].get(k, 1.0) for k, u in self.s["units"].items()}
 
-    def submit(self, orders: list[Order], signal_date: str) -> list[dict]:
+    def submit(self, orders: list[Order], signal_date: str, after: str | None = None) -> list[dict]:
+        """after: 注文を出した時点で、もう寄付が過ぎた最後の営業日（米国の日付）。判定日より後なら、その次の営業日の寄付で約定させる
+        （実行が遅れた日に、もう過ぎた寄付の値段で約定したことにしない）。"""
         out = []
         for o in orders:
             d = dict(o.to_dict(), signal_date=signal_date)
+            if after and after > signal_date:
+                d["fill_after"] = after
             self.s["pending"].append(d)
             out.append(dict(d, status="受付（次の営業日の寄付で約定）"))
         self.s["last_signal"] = signal_date
@@ -66,7 +75,7 @@ class PaperBroker(Broker):
         c_rate = self.costs.get("commission", 0) + self.costs.get("spread", 0)
         scale = self._buy_scale(p, cal, c_rate)
         for o in sorted(self.s["pending"], key=lambda o: o["side"] != "sell"):
-            later = cal[cal > pd.Timestamp(o["signal_date"])]
+            later = cal[cal > pd.Timestamp(_after(o))]
             sym = o["symbol"]
             if not len(later) or sym not in p.close:
                 keep.append(o)
@@ -90,7 +99,7 @@ class PaperBroker(Broker):
                 else:
                     self.s["units"].pop(sym, None)
             else:
-                q = min(math.floor(q * scale.get(o["signal_date"], 1.0)), math.floor(self.s["cash"] / (px * (1 + c_rate))))
+                q = min(math.floor(q * scale.get(_after(o), 1.0)), math.floor(self.s["cash"] / (px * (1 + c_rate))))
                 if q <= 0:
                     done.append(dict(o, status="現金不足で見送り", fill_date=str(d.date())))
                     continue
@@ -110,7 +119,7 @@ class PaperBroker(Broker):
     def _buy_scale(self, p, cal, c_rate) -> dict:
         """判定日ごとに、寄付の値段で売った後の現金が買いに足りなければ、買いを同じ割合で減らす（過去の検証と同じ）。"""
         out = {}
-        for sd in {o["signal_date"] for o in self.s["pending"]}:
+        for sd in {_after(o) for o in self.s["pending"]}:
             later = cal[cal > pd.Timestamp(sd)]
             if not len(later):
                 continue
@@ -118,7 +127,7 @@ class PaperBroker(Broker):
             cash, need = self.s["cash"], 0.0
             for o in self.s["pending"]:
                 sym = o["symbol"]
-                if o["signal_date"] != sd or sym not in p.close or pd.isna(p.close.at[d, sym]) or pd.isna(p.raw.at[d, sym]):
+                if _after(o) != sd or sym not in p.close or pd.isna(p.close.at[d, sym]) or pd.isna(p.raw.at[d, sym]):
                     continue
                 ratio = float(p.raw.at[d, sym] / p.close.at[d, sym])
                 po = p.open.at[d, sym]

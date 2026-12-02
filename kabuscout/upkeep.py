@@ -506,8 +506,9 @@ def python_eol(cycle: str) -> tuple[date, str]:
         return date(2016 + minor, 10, 31), "PEP 602 からの目安"
 
 
-def runtime_item(cloud: list[str], local: str, today: date | None = None, eol=python_eol) -> dict:
+def runtime_item(cloud: list[str], local: str, today: date | None = None, eol=None) -> dict:
     today = today or date.today()
+    eol = eol or python_eol
     details, worst = [], "ok"
     rank = {"ok": 0, "info": 1, "caution": 2, "alert": 3}
     for where, v in [("クラウド（GitHub Actions）", x) for x in cloud] + [("手元の Mac", local)]:

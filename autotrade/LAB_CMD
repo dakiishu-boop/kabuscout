@@ -1,4 +1,4 @@
-python - <<'EOF'
+DRY=1 python - <<'EOF'
 # 2026-12-02 検証（ユーザーの選択「3」: 案C）: Yahoo が 0:00〜6:40 JST に前の営業日の終値を空にする間、
 # meta.regularMarketPrice と1時間足で、その日の日足（始値・高値・安値・終値・出来高）を正しく作れるか。全銘柄で確かめる。
 # A: 空の時間帯に全銘柄を取る → 7:40 JST まで待つ → B: 戻った日足を取り直して比べる。読むだけ（保存・通知なし）
@@ -16,6 +16,10 @@ cfg = load_config(Path("config.yaml"))
 store = PriceStore(cfg["data"]["price_dir"])
 c = store.load(start=(pd.Timestamp.now() - pd.Timedelta(days=20)).strftime("%Y-%m-%d"), fields=["close"])["close"]
 codes = [x for x in c.columns if c[x].notna().any()]
+import os
+DRY = os.environ.get("DRY") == "1"
+if DRY:
+    codes = codes[:40] + ["^N225"]
 print(f"VC codes {len(codes)}", flush=True)
 H = "https://query2.finance.yahoo.com/v8/finance/chart/"
 
@@ -100,7 +104,7 @@ for j, nm in enumerate("OHLCV"):
 wake = min(pd.Timestamp(now_j.date().isoformat() + " 07:40", tz=JST), t0.tz_convert(JST) + pd.Timedelta(minutes=300))
 sl = (wake - pd.Timestamp.now(tz=JST)).total_seconds()
 print(f"VC sleep {sl / 60:.0f} min until {wake:%H:%M} JST", flush=True)
-time.sleep(max(0, sl))
+time.sleep(0 if DRY else max(0, sl))
 print(f"VC B start {pd.Timestamp.now(tz='UTC'):%H:%MZ}", flush=True)
 B = run_pool(lambda code: (code, get(ticker(code), {"range": "5d", "interval": "1d", "includePrePost": False})), codes)
 for code, r in B:

@@ -1,146 +1,39 @@
-python - <<'EOF'
-# 2026-12-02 検証（ユーザーの選択「3」: 案C）: Yahoo が 0:00〜6:40 JST に前の営業日の終値を空にする間、
-# meta.regularMarketPrice と1時間足で、その日の日足（始値・高値・安値・終値・出来高）を正しく作れるか。全銘柄で確かめる。
-# A: 空の時間帯に全銘柄を取る → 7:40 JST まで待つ → B: 戻った日足を取り直して比べる。読むだけ（保存・通知なし）
-import datetime as dt, time, warnings
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+pip install -q pytest==8.3.3
+python -m pytest -q
+python - <<'PY'
+# 2026-12-03 検証（ジャーナル §105 の続き）: kabuscout.data.fill_blank_close が本物の Yahoo で正しく埋めるか。読むだけ（保存・通知なし）
+# A: そのときの _download（埋める処理つき）→ 7:40 JST まで待つ（昼の試しでは待たない）→ B: もう一度 _download → 最新の営業日の終値を比べる
+import datetime as dt, logging, os, time, warnings
 warnings.filterwarnings("ignore")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+from pathlib import Path
 import numpy as np, pandas as pd
-from yfinance.data import YfData
+from kabuscout import data
 from kabuscout.config import load_config
-from kabuscout.data import PriceStore, ticker
-
 JST = dt.timezone(dt.timedelta(hours=9))
 cfg = load_config(Path("config.yaml"))
-store = PriceStore(cfg["data"]["price_dir"])
+store = data.PriceStore(cfg["data"]["price_dir"])
 c = store.load(start=(pd.Timestamp.now() - pd.Timedelta(days=20)).strftime("%Y-%m-%d"), fields=["close"])["close"]
-codes = [x for x in c.columns if c[x].notna().any()]
-import os
-DRY = os.environ.get("DRY") == "1"
-if DRY:
-    codes = codes[:40] + ["^N225"]
-print(f"VC codes {len(codes)}", flush=True)
-H = "https://query2.finance.yahoo.com/v8/finance/chart/"
-
-
-def get(t, params):
-    for k in range(3):
-        try:
-            r = YfData().get(url=H + t, params=params, timeout=30)
-            if r.status_code == 200:
-                return r.json()["chart"]["result"][0]
-            time.sleep(2 * (k + 1))
-        except Exception:
-            time.sleep(2 * (k + 1))
-    return None
-
-
-def day_rows(res, d):
-    """res の日足のうち、JST の日付が d の行 (O,H,L,C,V)"""
-    if not res or not res.get("timestamp"):
-        return None
-    q = res["indicators"]["quote"][0]
-    for i, s in enumerate(res["timestamp"]):
-        if pd.Timestamp(s, unit="s", tz="UTC").tz_convert(JST).date() == d:
-            return tuple(q[k][i] for k in ("open", "high", "low", "close", "volume"))
-    return None
-
-
-def snap_a(code):
-    t = ticker(code)
-    r1 = get(t, {"range": "5d", "interval": "1d", "includePrePost": False})
-    r2 = get(t, {"range": "5d", "interval": "1h", "includePrePost": False})
-    return code, r1, r2
-
-
-def run_pool(fn, xs):
-    out = []
-    with ThreadPoolExecutor(8) as ex:
-        for k, r in enumerate(ex.map(fn, xs)):
-            out.append(r)
-            if k % 500 == 0:
-                print(f"VC   {k}/{len(xs)} {pd.Timestamp.now(tz='UTC'):%H:%MZ}", flush=True)
-    return out
-
-
-t0 = pd.Timestamp.now(tz="UTC")
-now_j = t0.tz_convert(JST)
-d = (now_j - pd.Timedelta(days=1)).date()
-while d.weekday() >= 5:
-    d -= dt.timedelta(days=1)
-print(f"VC A start {t0:%Y-%m-%d %H:%MZ} = {now_j:%m-%d %H:%M} JST, target day {d}", flush=True)
-A = run_pool(snap_a, codes)
-rows = {}
-for code, r1, r2 in A:
-    x = dict(code=code)
-    dr = day_rows(r1, d)
-    x["a_ohlcv"] = dr
-    m = (r1 or {}).get("meta", {})
-    x["rmp"] = m.get("regularMarketPrice")
-    rmt = m.get("regularMarketTime")
-    x["rmt_day"] = pd.Timestamp(rmt, unit="s", tz="UTC").tz_convert(JST).date() if rmt else None
-    x["rmt"] = pd.Timestamp(rmt, unit="s", tz="UTC").tz_convert(JST).strftime("%H:%M") if rmt else None
-    # 1時間足から d の日足を作る
-    h = None
-    if r2 and r2.get("timestamp"):
-        q = r2["indicators"]["quote"][0]
-        df = pd.DataFrame({k: q[k] for k in ("open", "high", "low", "close", "volume")},
-                          index=pd.to_datetime(r2["timestamp"], unit="s", utc=True).tz_convert(JST)).astype(float)
-        df = df[df.index.date == d].dropna(subset=["close"])
-        if len(df):
-            h = (df["open"].iloc[0], df["high"].max(), df["low"].min(), df["close"].iloc[-1], df["volume"].sum())
-    x["h"] = h
-    rows[code] = x
-a_null = sum(1 for x in rows.values() if x["a_ohlcv"] and x["a_ohlcv"][3] is None)
-a_have = sum(1 for x in rows.values() if x["a_ohlcv"] and x["a_ohlcv"][3] is not None)
-a_none = sum(1 for x in rows.values() if not x["a_ohlcv"])
-print(f"VC A done {pd.Timestamp.now(tz='UTC'):%H:%MZ}: day {d} close null {a_null} / has value {a_have} / no row {a_none}", flush=True)
-nul = [x for x in rows.values() if x["a_ohlcv"] and x["a_ohlcv"][3] is None]
-for j, nm in enumerate("OHLCV"):
-    print(f"VC A   among close-null rows: {nm} null {sum(1 for x in nul if x['a_ohlcv'][j] is None)}", flush=True)
-
-# B: 7:40 JST まで待つ（株は 6:40 ごろに戻った）。ジョブの上限 340 分に収まるよう、最長でも開始から 300 分
-wake = min(pd.Timestamp(now_j.date().isoformat() + " 07:40", tz=JST), t0.tz_convert(JST) + pd.Timedelta(minutes=300))
-sl = (wake - pd.Timestamp.now(tz=JST)).total_seconds()
-print(f"VC sleep {sl / 60:.0f} min until {wake:%H:%M} JST", flush=True)
-time.sleep(0 if DRY else max(0, sl))
-print(f"VC B start {pd.Timestamp.now(tz='UTC'):%H:%MZ}", flush=True)
-B = run_pool(lambda code: (code, get(ticker(code), {"range": "5d", "interval": "1d", "includePrePost": False})), codes)
-for code, r in B:
-    rows[code]["b_ohlcv"] = day_rows(r, d)
-ok = [x for x in rows.values() if x.get("b_ohlcv") and x["b_ohlcv"][3] is not None]
-print(f"VC B done {pd.Timestamp.now(tz='UTC'):%H:%MZ}: day {d} close has value {len(ok)} / {len(rows)}", flush=True)
-
-
-def cmp(tag, pick, field):
-    xs = [(x, pick(x)) for x in ok if pick(x) is not None and x["b_ohlcv"][field] is not None]
-    if not xs:
-        print(f"VC CMP {tag}: no data", flush=True)
-        return
-    off = np.array([abs(v / x["b_ohlcv"][field] - 1) if x["b_ohlcv"][field] else (0 if v == 0 else 1) for x, v in xs])
-    print(f"VC CMP {tag}: n={len(xs)} exact {np.mean(off < 1e-9) * 100:.2f}% <=0.1% {np.mean(off <= 0.001) * 100:.2f}% "
-          f"<=1% {np.mean(off <= 0.01) * 100:.2f}% max {off.max() * 100:.2f}%", flush=True)
-    bad = sorted(((o, x["code"], v, x["b_ohlcv"][field]) for o, (x, v) in zip(off, xs)), reverse=True)[:8]
-    print("VC CMP   worst: " + " | ".join(f"{cd} {v} vs {b}" for o, cd, v, b in bad), flush=True)
-
-
-nulls = [x for x in ok if x["a_ohlcv"] and x["a_ohlcv"][3] is None]
-print(f"VC rows to fill (close null at A, value at B): {len(nulls)}", flush=True)
-ok_all = ok
-ok = nulls
-cmp("close <- meta.regularMarketPrice (rmt on day d)", lambda x: x["rmp"] if x["rmt_day"] == d else None, 3)
-print(f"VC   rmt on day d: {sum(1 for x in nulls if x['rmt_day'] == d)} / {len(nulls)}; rmt times: "
-      f"{pd.Series([x['rmt'] for x in nulls]).value_counts().head(5).to_dict()}", flush=True)
-for j, nm in enumerate(["open", "high", "low", "close", "volume"]):
-    cmp(f"{nm} <- 1h bars", lambda x, j=j: x["h"][j] if x["h"] else None, j)
-for j, nm in enumerate(["open", "high", "low", "volume"]):
-    cmp(f"{nm} kept at A (daily row)", lambda x, j=j: x["a_ohlcv"][j], j)
-ok = [x for x in ok_all if x["a_ohlcv"] and x["a_ohlcv"][3] is not None]  # 較正: A で値があった行で、1時間足・meta が日足と合うか
-print(f"VC calibration rows (value at A and B): {len(ok)}", flush=True)
-cmp("CAL close <- meta.regularMarketPrice (rmt on day d)", lambda x: x["rmp"] if x["rmt_day"] == d else None, 3)
-for j, nm in enumerate(["open", "high", "low", "close", "volume"]):
-    cmp(f"CAL {nm} <- 1h bars", lambda x, j=j: x["h"][j] if x["h"] else None, j)
-ok = ok_all
-print("VC done", flush=True)
-EOF
+codes = [x for x in c.columns if c[x].notna().any() and not x.startswith("^")][:600]
+start = (pd.Timestamp.now() - pd.Timedelta(days=12)).strftime("%Y-%m-%d")
+now = pd.Timestamp.now(tz=JST)
+day = pd.Timestamp((now - pd.Timedelta(days=1)).date())
+while day.weekday() >= 5:
+    day -= pd.Timedelta(days=1)
+print(f"FB A {now:%m-%d %H:%M} JST, {len(codes)} codes, day {day.date()}", flush=True)
+h = data._hourly_last_close(codes[:20], day, 50)
+print(f"FB hourly sample ({len(h)}/20): {dict(list(h.items())[:5])}", flush=True)
+A = data._download(codes, 50, start=start)
+a = A["close"].reindex(index=[day]).iloc[0] if len(A["close"]) else pd.Series(dtype=float)
+print(f"FB A close on {day.date()}: {int(a.notna().sum())}/{len(codes)}", flush=True)
+wake = pd.Timestamp(now.date().isoformat() + " 07:40", tz=JST)
+if os.environ.get("FB_WAIT", "1") == "1" and now.hour < 7:
+    time.sleep(max(0, (wake - pd.Timestamp.now(tz=JST)).total_seconds()))
+B = data._download(codes, 50, start=start)
+b = B["close"].reindex(index=[day]).iloc[0]
+both = a.notna() & b.reindex(a.index).notna()
+off = (a[both] / b.reindex(a.index)[both] - 1).abs()
+print(f"FB B {pd.Timestamp.now(tz=JST):%H:%M} JST close on {day.date()}: {int(b.notna().sum())}/{len(codes)}; "
+      f"compared {int(both.sum())}: exact {np.mean(off < 1e-6) * 100:.2f}% <=0.1% {np.mean(off <= 0.001) * 100:.2f}% max {off.max() * 100 if len(off) else 0:.3f}%", flush=True)
+print("FB worst: " + " | ".join(f"{k} {a[k]} vs {b[k]}" for k in off.sort_values(ascending=False).index[:8]), flush=True)
+PY

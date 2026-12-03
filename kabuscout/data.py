@@ -249,12 +249,71 @@ def _download(codes: list[str], batch: int, **kw) -> dict:
             out[f] = df
         else:
             out[f] = pd.DataFrame()
+    out = fill_blank_close(out, batch)  # 下の dropna で、終値だけ空の日を丸ごと落とす前に埋める
     if not out["close"].empty:
         keep = out["close"].dropna(how="all", axis=1).columns
         out = {f: v.reindex(columns=keep).dropna(how="all", axis=0) if f == "close" else v.reindex(columns=keep)
                for f, v in out.items()}
         idx = out["close"].index
         out = {f: v.reindex(idx) for f, v in out.items()}
+    return out
+
+
+def _hourly_last_close(codes: list[str], day: pd.Timestamp, batch: int) -> dict[str, float]:
+    """day の1時間足の最後の終値（銘柄 → 値）。取れなかった銘柄は入れない。"""
+    res: dict[str, float] = {}
+    for i in range(0, len(codes), batch):
+        chunk = codes[i:i + batch]
+        try:
+            raw = yf.download([ticker(c) for c in chunk], period="5d", interval="1h", group_by="ticker",
+                              auto_adjust=False, progress=False, threads=True)
+        except Exception as e:
+            log.warning("1時間足の取得失敗 (%d/%d): %s", i, len(codes), e)
+            continue
+        if raw is None or raw.empty:
+            continue
+        if not isinstance(raw.columns, pd.MultiIndex):
+            raw.columns = pd.MultiIndex.from_product([[ticker(chunk[0])], raw.columns])
+        # 東証の取引時間（9:00〜15:30 JST = 0:00〜6:30 UTC）は、日本時間でも UTC でも同じ日付になる
+        on_day = [pd.Timestamp(x).date() == day.date() for x in raw.index]
+        try:
+            cl = raw.xs("Close", axis=1, level=1)[on_day]
+        except KeyError:
+            continue
+        for col in cl.columns:
+            s = cl[col].dropna()
+            if len(s):
+                code = str(col)[: -len(SUFFIX)] if SUFFIX and str(col).endswith(SUFFIX) else str(col)
+                res[code] = float(s.iloc[-1])
+        time.sleep(0.5)
+    return res
+
+
+def fill_blank_close(out: dict, batch: int, hourly=None) -> dict:
+    """Yahoo は日本時間 0:00〜6:40 ごろ、前の営業日の日足の終値だけを空にする（始値・高値・安値・出来高は残る。ジャーナル §105）。
+    最新の日がその形（始値がある銘柄の半分以上で終値が空）のときだけ、空の終値を1時間足のその日の最後の値で埋める
+    （2026-12-02 夜の全銘柄の検証で 3,417 銘柄すべてが正式な終値と一致）。昼間の1時間足は大引けが入らず合わないので、
+    日足の終値があるときは使わない。埋めた値は、後の実行の差分取得で Yahoo の正式な値に置き換わる（upsert は新しい値を優先）。"""
+    o, c = out.get("open", pd.DataFrame()), out.get("close", pd.DataFrame())
+    if o.empty or c.empty or o.dropna(how="all").empty:
+        return out
+    day = o.dropna(how="all").index.max()
+    has_open = o.loc[day].notna()
+    cl = c.reindex(index=[day], columns=o.columns).iloc[0]
+    blank = has_open & cl.isna()
+    n_open = int(has_open.sum())
+    if not n_open or int(blank.sum()) < max(3, 0.5 * n_open):
+        return out
+    codes = [str(x) for x in blank[blank].index]
+    got = (hourly or _hourly_last_close)(codes, day, batch)
+    fill = pd.Series(got, dtype="float64").reindex(codes).dropna()
+    c = c.reindex(index=c.index.union([day]), columns=c.columns.union(fill.index))
+    if len(fill):
+        c.loc[day, fill.index] = fill.astype("float32").to_numpy()
+    out = dict(out)
+    out["close"] = c
+    log.warning("%s の日足の終値が %d/%d 銘柄で空（Yahoo の夜中の切り替え・ジャーナル §105）。1時間足の最後の値で %d 銘柄を埋めました",
+                day.date(), int(blank.sum()), n_open, len(fill))
     return out
 
 

@@ -422,6 +422,7 @@ def gate_search(con, cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex) -> d
         res.update(adopted=True, candidate=best["gate"],
                    reason=f"採用「{best['name']}」: 年率 {inc_row['stats']['cagr']:+.1%}→{best['stats']['cagr']:+.1%}、"
                           f"最大下落 {inc_row['stats']['max_dd']:.0%}→{best['stats']['max_dd']:.0%}、金庫でも {inc_row['vault']:+.1%}→{best['vault']:+.1%}")
+    _as_proposal(cfg, res)
     log.info("  地合いによる買い控え: %d通り（累計%d）→ %s", len(variants), cum, res["reason"])
     con.execute("INSERT INTO research_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
         datetime.now().isoformat(timespec="seconds"), "_gate", len(variants), cum, json.dumps(inc),
@@ -487,6 +488,7 @@ def portfolio_search(con, cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex)
         res.update(adopted=True, candidate=best["v"],
                    reason=f"採用「{name(best['v'])}」: 年率 {inc_row['stats']['cagr']:+.1%}→{best['stats']['cagr']:+.1%}、最大下落 "
                           f"{inc_row['stats']['max_dd']:.0%}→{best['stats']['max_dd']:.0%}、金庫でも {inc_row['vault']:+.1%}→{best['vault']:+.1%}")
+    _as_proposal(cfg, res)
     log.info("  同時保有数・1日の新規数: %d通り（累計%d）→ %s", len(variants), cum, res["reason"])
     con.execute("INSERT INTO research_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
         datetime.now().isoformat(timespec="seconds"), "_portfolio", len(variants), cum, json.dumps(inc),
@@ -576,6 +578,17 @@ def _save_param(cfg: dict, key: str, value, label: str) -> None:
     saved[key] = value
     saved.setdefault("history", []).append(dict(at=datetime.now().isoformat(timespec="seconds"), adopted={label: value}))
     p.write_text(json.dumps(saved, ensure_ascii=False, indent=1))
+
+def _as_proposal(cfg: dict, res: dict) -> dict:
+    """口座の形（買い控え・同時保有数・弱い相場の合意）は、合格しても本番を変えずに「提案」にする（ジャーナル §110）。
+    持つ数や投資量はユーザーのリスクの選択で、研究の採用ではない（docs/RESEARCH_RULES.md の 2）。
+    比べるのは種1つの予測の口座なので、反映するかはユーザーが決める。research.auto_apply_account_rules: true で前の動き。"""
+    if not res.get("adopted") or cfg["research"].get("auto_apply_account_rules", False):
+        return res
+    res.update(adopted=False, proposed=True,
+               reason="提案（本番は変えていない。反映はユーザーのOKの後）" + res["reason"].removeprefix("採用"))
+    return res
+
 
 
 def _to_shadow(cfg: dict, res: dict, kind: str, value, label: str) -> None:
@@ -706,6 +719,8 @@ def weak_consensus_search(con, cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeI
         res.update(adopted=True, candidate=best["v"],
                    reason=f"採用「{name(best)}」: 年率 {inc_row['stats']['cagr']:+.1%}→{best['stats']['cagr']:+.1%}、最大下落 "
                           f"{inc_row['stats']['max_dd']:.0%}→{best['stats']['max_dd']:.0%}")
+    _as_proposal(cfg, res)
+    if res["adopted"]:
         _save_param(cfg, "weak_consensus", best["v"], "弱い相場の合意モード")
     log.info("  弱い相場の合意モード: %d通り（累計%d）→ %s", len(others), cum, res["reason"])
     con.execute("INSERT INTO research_log VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (

@@ -17,6 +17,11 @@ STOP_REVIEW = "最高値からの下落が、過去ペーパートレードの�
 HEALTH_ICON = {"ok": "✅", "caution": "🟡", "alert": "🔴", "waiting": "⏳", "unknown": "・"}
 
 
+def _mark(r: dict) -> str:
+    """研究の結果の印。✅ 採用（本番に反映）・💡 提案（本番は変えていない、§110）・ その他。"""
+    return "✅" if r.get("adopted") else "💡" if r.get("proposed") else "・"
+
+
 def _health_text(h: dict) -> str:
     t = f"{HEALTH_ICON.get(h['status'], '')} {h['text']}"
     if h.get("k"):
@@ -411,10 +416,15 @@ def research_payload(summary: dict | None, bt: dict, url: str = "") -> dict:
         embeds[0]["description"] = (embeds[0]["description"] + f"\n{'✅' if P['adopted'] else '👥' if P.get('shadowed') else '・'} **専門モデル**（{P['trials']}通り／累計{P['cum_trials']}）: {P['reason']}")[:4000]
     W = (summary or {}).get("weak_consensus")
     if W and W.get("trials"):
-        embeds[0]["description"] = (embeds[0]["description"] + f"\n{'✅' if W['adopted'] else '・'} **弱い相場の合意モード**（{W['trials']}通り／累計{W['cum_trials']}）: {W['reason']}")[:4000]
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n{_mark(W)} **弱い相場の合意モード**（{W['trials']}通り／累計{W['cum_trials']}）: {W['reason']}")[:4000]
     G = (summary or {}).get("gate")
     if G:
-        embeds[0]["description"] = (embeds[0]["description"] + f"\n\n{'✅' if G['adopted'] else '・'} **地合いによる買い控え**（{G['trials']}通り／累計{G['cum_trials']}）: {G['reason']}")[:4000]
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n\n{_mark(G)} **地合いによる買い控え**（{G['trials']}通り／累計{G['cum_trials']}）: {G['reason']}")[:4000]
+    PF = (summary or {}).get("portfolio")
+    if PF and PF.get("trials"):
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n{_mark(PF)} **同時保有数・1日の新規数**（{PF['trials']}通り／累計{PF['cum_trials']}）: {PF['reason']}")[:4000]
+    if any((x or {}).get("proposed") for x in (W, G, PF)):
+        embeds[0]["description"] = (embeds[0]["description"] + "\n💡 提案は本番に反映していません。反映するかはユーザーが決めます（§110）")[:4000]
     embeds.append(dict(
         title=f"📜 過去でのペーパートレード（{bt['start'][:4]}〜{bt['end'][:4]}・ウォークフォワード）",
         url=(url + "#paper") if url else None, color=0x9467BD,

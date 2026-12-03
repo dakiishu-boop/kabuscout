@@ -1,0 +1,110 @@
+# 自己保守（upkeep）: 時代の変化に置いていかれないための点検と修復（kabuscout/upkeep.py・ジャーナル §105）
+# - 毎週水曜 10:37 JST: 外部データ源の実地の確認（カナリア）・ライブラリの更新（検証が通れば PR）・Python と Actions の部品の版・
+#   AI の効きの衰え（見張りだけ）・60日停止の見張り → 1つの Issue「🩺 自己保守（upkeep）の週次レポート」を書き換え、要るときだけ通知
+# - 本番の実行（daily・weekly-research・us-monthly・backup-drill）が main で失敗したとき: 原因を分類して Issue に追記・通知。
+#   Yahoo やインストールの失敗なら、新しい版の yfinance などを試し、通れば PR を作る。自動の再実行はしない（daily には予備の起動がある）
+# 売買の判断は変えない。データのキャッシュは読むだけ（保存しない。kabuscout-data の待ち行列にも入らない）
+# Secrets: DISCORD_WEBHOOK_URL / NTFY_TOPIC（無くても Issue には書く）
+# PR を作るには Settings → Actions → General の「Allow GitHub Actions to create and approve pull requests」が要る（無ければ比較ページを Issue に書く）
+name: upkeep
+
+on:
+  schedule:
+    - cron: "37 1 * * 3"   # 毎週水曜 10:37 JST（毎日の実行・週末の研究と重ならない時刻）
+  workflow_run:
+    workflows: [daily-screening, weekly-research, us-monthly, backup-drill]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "失敗した実行の番号（入れるとその実行の原因の分類。空なら毎週の点検）"
+        required: false
+        default: ""
+      dry_run:
+        description: "Issue・PR・通知を作らずに、作る内容だけ実行の記録に出す"
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  triage:
+    # main の本番の実行が失敗したときだけ（作業ブランチの試しの実行・PR は見ない）。
+    # 取り消し（cancelled）も見るのは、時間切れ（timeout-minutes）がこの扱いになることがあるため。手動・待ち行列での取り消しは何もせずに終わる
+    if: >-
+      (github.event_name == 'workflow_run'
+       && (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+       && github.event.workflow_run.head_branch == github.event.repository.default_branch)
+      || (github.event_name == 'workflow_dispatch' && inputs.run_id != '')
+    # 失敗ごとに別の待ち行列（同じ待ち行列だと、順番待ちの点検が次の点検で取り消される）
+    concurrency: upkeep-triage-${{ github.event.workflow_run.id || github.run_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read          # 失敗した実行の手順とログを読む
+      contents: write        # 修復の提案のブランチを push する
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # 鍵は push のときだけ明示して使う（試しに入れる新しい版のライブラリから見えないように）
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      # 本番の失敗が「ライブラリが入らない」ときは同じところで落ちるので、そのときは知らせるのに要る分だけ入れる（修復は試さない）
+      - name: Install
+        id: install
+        run: |
+          if pip install -r requirements.txt packaging; then echo "full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::requirements.txt が入らないので、失敗を知らせるのに要る分だけ入れる"
+            pip install numpy pandas requests pyyaml jpholiday packaging
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Triage the failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PYTHONWARNINGS: ignore
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          FULL_INSTALL: ${{ steps.install.outputs.full }}
+          UPKEEP_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          if [ "$FULL_INSTALL" = "true" ]; then python -m kabuscout.upkeep triage --run-id "$RUN_ID"
+          else python -m kabuscout.upkeep triage --run-id "$RUN_ID" --no-repair; fi
+
+  weekly:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_id == '')
+    concurrency: upkeep-weekly
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write        # 検証が通ったライブラリの更新のブランチを push する
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # 鍵は push のときだけ明示して使う（試しに入れる新しい版のライブラリから見えないように）
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt packaging
+      # AI の効きの見張りに過去ペーパートレード（backtest.json）を使う。読むだけで、保存はしない
+      - uses: actions/cache/restore@v5
+        with:
+          path: data
+          key: kabuscout-data-none
+          restore-keys: kabuscout-data-
+      - name: Weekly upkeep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PYTHONWARNINGS: ignore
+          UPKEEP_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: python -m kabuscout.upkeep weekly

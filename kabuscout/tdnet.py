@@ -74,6 +74,12 @@ def pending_buyouts(td: pd.DataFrame | None, today: pd.Timestamp, days: int = 36
     return {c: f"買収の発表あり（{d:%Y/%m/%d}）" for c, d in start.items() if not (c in end and end[c] > d)}
 
 
+def items(js: dict) -> list[dict]:
+    """1日分の API の応答から開示を取り出す（自己保守の点検 upkeep.py も同じ読み方で確かめる）。"""
+    # 件数が多い日は {"Tdnet": {...}} で包まれずに返ってくる
+    return [it.get("Tdnet", it) for it in js.get("items", [])]
+
+
 def _path(cfg):
     return cfg["data"]["db_path"].parent / "tdnet.parquet"
 
@@ -111,8 +117,7 @@ def update(cfg: dict, start: str = "2010-01-01", max_minutes: float | None = Non
         try:
             r = requests.get(API.format(d=key), headers=UA, timeout=30)
             r.raise_for_status()
-            for it in r.json().get("items", []):
-                t = it.get("Tdnet", it)  # 件数が多い日は {"Tdnet": {...}} で包まれずに返ってくる
+            for t in items(r.json()):
                 ev = classify(t["title"])
                 if ev:
                     rows.append(dict(pubdate=pd.Timestamp(t["pubdate"]), code=str(t["company_code"])[:4],

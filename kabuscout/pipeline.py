@@ -175,6 +175,10 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
             log.info("直近の業績修正の題名 %d件（比較用の口座だけが使う）", revnet.fetch_recent(cfg, cutoff - pd.Timedelta(days=4)))
     except Exception as e:
         log.warning("直近の業績修正の題名の取得に失敗（本番は続行）: %s", e)
+    try:  # その日の場中と前の営業日の夕方以降の適時開示を、スクリーニングの前に取る（過去の検証と同じ日に使うため、§109）
+        log.info("直近の適時開示: %d件を追加", tdnet.update_recent(cfg))
+    except Exception as e:
+        log.warning("直近の適時開示の取得に失敗（前回までの分で続行）: %s", e)
     log.info("指標とシグナルを計算中…（データ日付 %s）", data_date)
     ind, pl = pool.refresh(store, cfg, uni, cutoff)
     ds = dataset(cfg, pl)

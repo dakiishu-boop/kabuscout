@@ -18,8 +18,8 @@ def test_fills_blanked_close_from_hourly_bars():
     calls = []
     def hourly(cs, day, batch):
         calls.append((list(cs), day))
-        return {cd: 102.0 + i for i, cd in enumerate(cs) if cd != "1005"}  # 1銘柄は1時間足も取れない
-    res = data.fill_blank_close(out, 50, hourly=hourly)
+        return {cd: 102.0 + i for i, cd in enumerate(cs) if cd != "1005"}  # 1銘柄は最後の取引の値も取れない
+    res = data.fill_blank_close(out, 50, source=hourly)
     day = pd.Timestamp("2026-12-02")
     assert calls == [(codes, day)]
     assert res["close"].loc[day, "1000"] == 102.0 and res["close"].loc[day, "1004"] == 106.0
@@ -31,7 +31,7 @@ def test_leaves_normal_days_alone():
     # 終値がある日（昼・夕方の普通の取得）と、空が少しだけの日は1時間足を使わない
     for last in ([101.5] * 6, [101.5] * 5 + [np.nan]):
         out, _ = _out(last)
-        res = data.fill_blank_close(out, 50, hourly=lambda *a: (_ for _ in ()).throw(AssertionError("呼ばない")))
+        res = data.fill_blank_close(out, 50, source=lambda *a: (_ for _ in ()).throw(AssertionError("呼ばない")))
         assert res["close"].equals(out["close"])
 
 
@@ -42,7 +42,7 @@ def test_download_keeps_the_blanked_day(monkeypatch):
     raw = pd.DataFrame(1.0, index=idx, columns=cols)
     raw.loc[idx[1], (slice(None), "Close")] = np.nan
     monkeypatch.setattr(data.yf, "download", lambda *a, **k: raw.copy())
-    monkeypatch.setattr(data, "_hourly_last_close", lambda codes, day, batch: {c: 5.0 for c in codes})
+    monkeypatch.setattr(data, "_meta_last_price", lambda codes, day, batch: {c: 5.0 for c in codes})
     out = data._download(["7203", "6758", "8306"], 50, start="2026-11-30")
     assert list(out["close"].index) == list(idx)
     assert (out["close"].loc[idx[1]] == 5.0).all() and (out["open"].loc[idx[1]] == 1.0).all()

@@ -36,6 +36,14 @@ def test_closed_days_rule():
     assert list(got) == [idx[2], idx[4], idx[6]]
 
 
+def test_proxy_missing_but_prices_moved_is_kept():
+    """日経平均だけ取り漏れた取引日（銘柄の値は動いている）は外さない。"""
+    p, idx = _panel()
+    c = p["close"].copy()
+    c.loc[idx[7], "^N225"] = np.nan
+    assert idx[7] not in closed_days(c)
+
+
 def test_no_proxy_column_means_nothing_dropped():
     p, _ = _panel()
     assert len(closed_days(p["close"].drop(columns=["^N225"]))) == 0

@@ -75,11 +75,12 @@ def refresh_universe(con, cfg: dict, force: bool = False) -> pd.DataFrame:
 MARKET_PROXY = "^N225"
 STALE_SHARE = 0.9   # 前の日と終値が同じ銘柄がこの割合を超える日は、株価が取れていない日とみなす（ふだんの日の最大は約0.38、§111）
 STALE_MIN_CODES = 50
+PROXY_GAP_SHARE = 0.5  # 日経平均が空の日の祝日の行は 95/96 日で全銘柄が止まっている（残り1日はファイルの最初の行、§111）
 _CLOSED: dict = {}
 
 
 def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIndex:
-    """取引所が休みの日の行（日経平均が空で、銘柄には前の日の値が入っている）と、
+    """取引所が休みの日の行（日経平均が空で、銘柄にも前の日の値が入っている）と、
     ほとんどの銘柄の終値が前の日と同じ日（2018-07-16 の祝日や、株価が取れていない取引日）を返す。
     出来高は使わない（2002〜2003年は出来高が無い）。いちばん新しい日は外さない（日経平均の更新の遅れで今日を消さないため）。
     日経平均の列が無い保存データ（米国株の研究）では何も外さない。"""
@@ -89,7 +90,12 @@ def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIn
     both = s.notna() & s.shift(1).notna()
     n = both.sum(axis=1)
     same = (s.eq(s.shift(1)) & both).sum(axis=1) / n.clip(lower=1)
-    bad = ((same > STALE_SHARE) & (n >= STALE_MIN_CODES)) | (close[proxy].isna() & s.notna().any(axis=1))
+    stale = (same > STALE_SHARE) & (n >= STALE_MIN_CODES)
+    # 日経平均が空の日は、銘柄の値も止まっているとき（半分超）だけ外す。値が動いていれば取引日で、日経平均の取り漏れなので残す。
+    # ファイルの最初の行は前の日と比べられないので、日経平均が空なら外す（2002-01-01）
+    first = close.index == close.index.min()
+    proxy_gap = close[proxy].isna() & s.notna().any(axis=1) & (((same > PROXY_GAP_SHARE) & (n >= STALE_MIN_CODES)) | first)
+    bad = stale | proxy_gap
     bad &= close.index < close.index.max()
     return close.index[bad.to_numpy()]
 

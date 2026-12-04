@@ -27,7 +27,7 @@ class Universe:
 def load_panel(cfg: dict, start: str = "2002-01-01", end: str | None = None):
     from kabuscout.data import PriceStore
     store = PriceStore(cfg["data"]["price_dir"])
-    panel = store.load(start=start, end=end)
+    panel = store.load(start=start, end=end, drop_closed=False)  # autotrade は今の暦のまま（§111 の外）
     proxy = cfg["universe"]["market_proxy"]
     mkt = panel["close"][proxy].ffill()
     cal = mkt.dropna().index

@@ -72,6 +72,34 @@ def refresh_universe(con, cfg: dict, force: bool = False) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- prices
+MARKET_PROXY = "^N225"
+STALE_SHARE = 0.9   # 前の日と終値が同じ銘柄がこの割合を超える日は、株価が取れていない日とみなす（ふだんの日の最大は約0.38、§111）
+STALE_MIN_CODES = 50
+PROXY_GAP_SHARE = 0.5  # 日経平均が空の日の祝日の行は 95/96 日で全銘柄が止まっている（残り1日はファイルの最初の行、§111）
+_CLOSED: dict = {}
+
+
+def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIndex:
+    """取引所が休みの日の行（日経平均が空で、銘柄にも前の日の値が入っている）と、
+    ほとんどの銘柄の終値が前の日と同じ日（2018-07-16 の祝日や、株価が取れていない取引日）を返す。
+    出来高は使わない（2002〜2003年は出来高が無い）。いちばん新しい日は外さない（日経平均の更新の遅れで今日を消さないため）。
+    日経平均の列が無い保存データ（米国株の研究）では何も外さない。"""
+    if close.empty or proxy not in close.columns:
+        return pd.DatetimeIndex([])
+    s = close[[c for c in close.columns if not str(c).startswith("^")]]
+    both = s.notna() & s.shift(1).notna()
+    n = both.sum(axis=1)
+    same = (s.eq(s.shift(1)) & both).sum(axis=1) / n.clip(lower=1)
+    stale = (same > STALE_SHARE) & (n >= STALE_MIN_CODES)
+    # 日経平均が空の日は、銘柄の値も止まっているとき（半分超）だけ外す。値が動いていれば取引日で、日経平均の取り漏れなので残す。
+    # ファイルの最初の行は前の日と比べられないので、日経平均が空なら外す（2002-01-01）
+    first = close.index == close.index.min()
+    proxy_gap = close[proxy].isna() & s.notna().any(axis=1) & (((same > PROXY_GAP_SHARE) & (n >= STALE_MIN_CODES)) | first)
+    bad = stale | proxy_gap
+    bad &= close.index < close.index.max()
+    return close.index[bad.to_numpy()]
+
+
 class PriceStore:
     """株価を「日付×銘柄」のワイド行列として項目ごとに Parquet 保存する（25年×全銘柄でも数百MB）。"""
 
@@ -92,10 +120,26 @@ class PriceStore:
     def save_meta(self, meta: dict) -> None:
         self.meta_path.write_text(json.dumps(meta))
 
+    def closed_days(self) -> pd.DatetimeIndex:
+        """取引所が休みの日の行と、ほとんどの銘柄の株価が取れていない日（§111）。株価ファイル全体から決める。"""
+        p = self._path("close")
+        key = (str(p.resolve()), p.stat().st_mtime_ns)
+        if key not in _CLOSED:
+            c = pd.read_parquet(p)
+            c.index = pd.to_datetime(c.index)
+            _CLOSED.clear()
+            _CLOSED[key] = closed_days(c)
+            if len(_CLOSED[key]):
+                log.info("休場日・株価の欠けた日を除外: %d 日", len(_CLOSED[key]))
+        return _CLOSED[key]
+
     def load(self, start: str | None = None, end: str | None = None,
-             codes: list[str] | None = None, fields: list[str] | None = None, clean: bool = True) -> dict:
+             codes: list[str] | None = None, fields: list[str] | None = None, clean: bool = True,
+             drop_closed: bool | None = None) -> dict:
+        """drop_closed（既定は clean と同じ）: 休場日・株価の欠けた日の行を外す（§111）。保存し直す時は外さない。"""
         if not self.exists():
             return {f: pd.DataFrame() for f in (fields or FIELDS)}
+        closed = self.closed_days() if (clean if drop_closed is None else drop_closed) else None
         cols = None
         if codes is not None:
             have = set(pq.read_schema(self._path("close")).names)
@@ -108,6 +152,8 @@ class PriceStore:
                 df = df[df.index >= pd.Timestamp(start)]
             if end:
                 df = df[df.index <= pd.Timestamp(end)]
+            if closed is not None and len(closed):
+                df = df[~df.index.isin(closed)]
             out[f] = df
         return clean_panel(out) if clean and fields is None else out
 

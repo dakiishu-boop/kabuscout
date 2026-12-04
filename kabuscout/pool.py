@@ -21,7 +21,7 @@ from .indicators import CANDIDATE_FEATURES, FEATURES, RAW_FIELDS, compute
 from .strategies import detect_all, loose_params
 
 log = logging.getLogger(__name__)
-POOL_VERSION = 13   # 13: 修正好反応（比較用の口座、revnet）の列と行を足した
+POOL_VERSION = 14   # 14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
 FIELDS = list(dict.fromkeys(FEATURES + RAW_FIELDS + earnings.EARN_FEATURES + events.EVENT_FEATURES
                             + dividends.DIV_FEATURES + edinet.FIN_FEATURES + forecast.FC_FEATURES + macro.MACRO_FEATURES + jquants.JQ_FEATURES + CANDIDATE_FEATURES + revnet.REV_FEATURES))
 WARMUP_DAYS = 600   # 250日線などの計算に必要な助走（暦日）

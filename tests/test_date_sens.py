@@ -211,3 +211,68 @@ def test_report_renders():
     r = [dict(x, after_tax=0.11) for x in _res(10)]
     txt = dsn.report(dsn.judge(r, line=0.468, n_stage=50, base=base))
     assert "pass_early" in txt and "ρ" in txt and "基準" in txt
+
+
+# ---- 最後の見直しで見つかった点（§115）
+def test_index_cagr_refuses_end_past_index():
+    cal = pd.bdate_range("2019-01-01", "2021-01-01")
+    with pytest.raises(ValueError):  # 指数は 2020-12-28 まで。口座の最後の日 2021-01-01 は覆えない
+        dsn.index_cagr(_ix(end="2020-12-28"), cal, cal[0], cal[-1], tax=None)
+
+
+def test_index_end_is_first_jp_day_after_last_us_close():
+    cal = pd.bdate_range("2019-01-01", "2021-01-01")
+    assert dsn.index_end(_ix(end="2020-12-28"), cal) == pd.Timestamp("2020-12-29")
+    assert dsn.index_end(_ix(), cal) == cal[-1]
+
+
+def test_fingerprint_ignores_forecast(tmp_path):
+    import sqlite3
+    d = tmp_path / "data"
+    (d / "prices").mkdir(parents=True)
+    pd.DataFrame({"a": [1.0]}).to_parquet(d / "prices/close.parquet")
+    pd.DataFrame({"a": [1.0]}).to_parquet(d / "forecast.parquet")
+    (d / "strategy_params.json").write_text("{}")
+    (tmp_path / "config.yaml").write_text("x: 1")
+    with sqlite3.connect(d / "kabuscout.db") as con:
+        con.execute("CREATE TABLE universe (code TEXT, sector33 TEXT)")
+    a = dsn.fingerprint(tmp_path)
+    pd.DataFrame({"a": [2.0]}).to_parquet(d / "forecast.parquet")
+    assert dsn.fingerprint(tmp_path) == a
+    pd.DataFrame({"a": [2.0]}).to_parquet(d / "prices/close.parquet")
+    assert dsn.fingerprint(tmp_path) != a
+
+
+def test_add_frozen_never_changes_a_key(tmp_path):
+    out = tmp_path / "frozen.json"
+    dsn.freeze(out, dict(line=0.468, fp="old"))
+    dsn.add_frozen(out, "fp_data", "new")
+    assert json.loads(out.read_text()) == dict(line=0.468, fp="old", fp_data="new")
+    with pytest.raises(ValueError):
+        dsn.add_frozen(out, "line", 0.5)
+
+
+def test_judge_excludes_runs_off_reference_fingerprint():
+    r = _res(10)
+    r[3].update(fp="b", fp_end="b")
+    j = dsn.judge(r, line=0.468, n_stage=50, fp_ref="a")
+    assert j["excluded_fp"] == 1 and j["verdict"] == "continue"  # 50回そろわないので止めない
+
+
+def test_judge_incomplete_grid():
+    assert dsn.judge(_res(6), line=0.468, n_stage=50)["verdict"] == "incomplete"
+    assert dsn.judge(_res(15), line=0.468, n_stage=100)["verdict"] == "incomplete"
+
+
+def test_account_clears_close_cache(cfg, monkeypatch):
+    from kabuscout import backtest
+    backtest._CLOSE.update(key="old", close=None)
+    seen = {}
+
+    def fake_sim(p, cal, cfg, pick):
+        seen["cache"] = dict(backtest._CLOSE)
+        eq = pd.Series([1e6, 1.1e6], index=pd.to_datetime(["2019-01-04", "2019-12-30"]))
+        return dict(equity=eq, trades=pd.DataFrame(), exposure=pd.Series(dtype=float))
+    monkeypatch.setattr(backtest, "simulate", fake_sim)
+    dsn.account_2019(cfg, pd.DataFrame({"date": pd.to_datetime(["2019-01-04"])}), pd.bdate_range("2019-01-01", "2019-12-31"))
+    assert seen["cache"] == {}

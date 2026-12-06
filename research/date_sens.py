@@ -38,9 +38,10 @@ def write_json(path: Path, obj: dict) -> None:
 
 
 def fingerprint(snap: Path) -> str:
-    """データの写しの指紋（§111 の fp.py と同じ材料）。"""
+    """データの写しの指紋（§111 の fp.py と同じ材料）。forecast.parquet は除く: シグナル表を作るたびに
+    決算データから作り直される中間のファイルで、作り直しで指紋が変わってしまうため（§115、最後の見直し）。"""
     d = snap / "data"
-    files = sorted(list((d / "prices").glob("*.parquet")) + [p for p in d.glob("*.parquet") if p.name != "pool.parquet"]
+    files = sorted(list((d / "prices").glob("*.parquet")) + [p for p in d.glob("*.parquet") if p.name not in ("pool.parquet", "forecast.parquet")]
                    + [p for p in (d / "edinet").rglob("*") if p.is_file()] + [p for p in (d / "jquants").rglob("*") if p.is_file()]
                    + [d / "strategy_params.json", snap / "config.yaml"])
     h = hashlib.sha256()
@@ -61,6 +62,16 @@ def stop_line(backtest_json: Path, created: str, fixed_after: str = FIX_MERGED) 
     bt = json.loads(Path(backtest_json).read_text())
     review = -float(bt["stats"]["ai"]["max_dd"])
     return dict(line=review + STOP_MARGIN, review=review, created=created, data_end=bt.get("end"))
+
+
+def add_frozen(path: Path, key: str, value) -> dict:
+    """固定値に新しい欄を足す。ある欄は変えない（線などを結果のあとで動かさない）。"""
+    cur = json.loads(Path(path).read_text())
+    if key in cur and cur[key] != value:
+        raise ValueError(f"{key} はもう固定されています（{cur[key]}）")
+    cur[key] = value
+    write_json(Path(path), cur)
+    return cur
 
 
 def freeze(path: Path, values: dict) -> dict:
@@ -169,13 +180,20 @@ def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- 口座と指数
+def index_end(ix: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.Timestamp:
+    """指数で測れる最後の日本の営業日: 米国の最後の終値が反映される最初の日（core.index_returns_jpy の対応のさせ方）。"""
+    last = (ix["spx_tr"] * ix["usdjpy"]).dropna().index.max()
+    after = cal[cal > last]
+    return after[0] if len(after) else cal[-1]
+
+
 def index_cagr(ix: pd.DataFrame, cal: pd.DatetimeIndex, start, end, tax: float | None) -> float:
     """S&P500（円・配当込み・信託報酬0.1%、core.index_returns_jpy と同じ）を start から end まで持った年率。
     tax があれば、最後にまとめて売って利益に課税する。系列が期間を覆っていなければ止める（0で埋めない）。"""
     from kabuscout import core
     start, end = pd.Timestamp(start), pd.Timestamp(end)
     v = (ix["spx_tr"] * ix["usdjpy"]).dropna()
-    if v.empty or v.index.min() > start or v.index.max() < end - pd.Timedelta(days=7):
+    if v.empty or v.index.min() > start or end > index_end(ix, cal):
         raise ValueError(f"指数の系列（{v.index.min()}〜{v.index.max()}）が期間 {start.date()}〜{end.date()} を覆っていません")
     cal = cal[(cal >= start) & (cal <= end)]
     r = core.index_returns_jpy(ix, cal)["S&P500"].iloc[1:]
@@ -219,6 +237,7 @@ def account_2019(cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex, start: s
     """2019年の最初の営業日に100万円（本番の config）で始めた口座（2008年開始の口座の切り出しではない。§108）。"""
     from kabuscout import backtest
     p = preds[preds["date"] >= pd.Timestamp(start)]
+    backtest._CLOSE.clear()  # 終値の表の使い回しは銘柄の組で決まり、外す日の違いを見ないので、毎回読み直す
     sim = backtest.simulate(p, cal, cfg, "ai")
     eq = sim["equity"]
     st = backtest._stats(eq, sim["trades"], sim["exposure"])
@@ -248,12 +267,16 @@ def _anova(df: pd.DataFrame, col: str) -> dict:
                 rho=v_day / (v_day + v_res) if v_day + v_res > 0 else float("nan"), n_day=a, n_group=b)
 
 
-def judge(results: list[dict], line: float, n_stage: int, base: list[dict] | None = None) -> dict:
+def judge(results: list[dict], line: float, n_stage: int, base: list[dict] | None = None, fp_ref: str | None = None) -> dict:
     """n_stage=50: 全部同じ答え・z_gap ≥ 3・z_dd ≥ 3 なら pass_early、それ以外は continue。
     n_stage=100: 両方の問いで多数派が95回以上なら pass、それ以外は fail。指紋が途中で変わった回は数えない。"""
     import numpy as np
+    if len(results) < n_stage:  # 1回だけ見る決まりなので、格子が揃う前は判定しない
+        return dict(verdict="incomplete", n=len(results), n_stage=n_stage)
     df = pd.DataFrame(results)
     bad = df["fp"] != df["fp_end"]
+    if fp_ref is not None:
+        bad |= df["fp"] != fp_ref
     df = df[~bad].reset_index(drop=True)
     n = len(df)
     beats, within = int(df["beats"].sum()), int(df["within"].sum())
@@ -262,7 +285,7 @@ def judge(results: list[dict], line: float, n_stage: int, base: list[dict] | Non
     z_gap = abs(gap.mean()) / gap.std(ddof=1) if gap.std(ddof=1) > 0 else float("inf")
     z_dd = (line - dd.mean()) / dd.std(ddof=1) if dd.std(ddof=1) > 0 else float("inf")
     if n_stage == 50:
-        ok = maj_b == n and maj_w == n and z_gap >= 3 and z_dd >= 3
+        ok = n == n_stage and maj_b == n and maj_w == n and z_gap >= 3 and z_dd >= 3
         verdict = "pass_early" if ok else "continue"
     else:
         verdict = "pass" if maj_b >= 95 and maj_w >= 95 else "fail"
@@ -283,6 +306,8 @@ def judge(results: list[dict], line: float, n_stage: int, base: list[dict] | Non
 
 
 def report(j: dict) -> str:
+    if j["verdict"] == "incomplete":
+        return f"- まだ揃っていません（{j['n']}/{j['n_stage']}回）。判定しない"
     L = [f"- 判定: **{j['verdict']}**（{j['n']}回、指紋が変わって外した回 {j['excluded_fp']}）",
          f"- 指数に勝つ: {j['beats']}/{j['n']}（答え: {'勝つ' if j['answer_beats'] else '負ける'}）。2段目（{j['line']:.2%}）を超えない: {j['within']}/{j['n']}",
          f"- 指数との差（税引き後、年率）: 平均 {j['gap_mean']:+.2%}・σ {j['gap_sd']:.2%}・5%点 {j['gap_p05']:+.2%}・95%点 {j['gap_p95']:+.2%}・z {j['z_gap']:.1f}",
@@ -302,9 +327,11 @@ def judge_files(out: Path = OUT) -> dict:
     """ある分だけ集めて判定する（外す日の組が10組以下なら50回の段、それより多ければ100回の段）。"""
     res = [json.loads(p.read_text()) for p in sorted(out.glob("r_j*_g*.json"))]
     base = [json.loads(p.read_text()) for p in sorted(out.glob("r_base_g*.json"))]
-    line = json.loads((out / "frozen.json").read_text())["line"]
+    fr = json.loads((out / "frozen.json").read_text())
     n_day = len({r["j"] for r in res})
-    j = judge(res, line, 50 if n_day <= 10 else 100, base or None)
+    j = judge(res, fr["line"], 50 if n_day <= 10 else 100, base or None, fp_ref=fr.get("fp_data"))
+    if j["verdict"] == "incomplete":
+        return j
     write_json(out / f"judge_{j['n_stage']}.json", j)
     return j
 
@@ -348,6 +375,7 @@ def run_dayset(j: int | None, seeds=range(15), groups=GROUPS, out: Path = OUT, s
     with patch_closed_days(picks):
         store = data.PriceStore(cfg["data"]["price_dir"])
         cal = _lab.calendar(cfg, store)
+        cal = cal[cal <= index_end(ix, cal)]  # 口座と指数を同じ最後の日で終える（指数の取得が株価より遅れている分）
         pl = _lab.build_pool(cfg, store, _lab.universe(cfg), name)
         n_rows = len(pl)
         ds = _lab.dataset(cfg, pl)

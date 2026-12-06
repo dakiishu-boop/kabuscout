@@ -160,3 +160,54 @@ def test_atomic_write(tmp_path):
         dsn.write_json(p, {"x": object()})
     assert not p.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+def _res(n_day, n_grp=5, gap=-0.08, gap_sd=0.01, dd=-0.20, dd_sd=0.02, line=0.468, seed=0):
+    rng = np.random.default_rng(seed)
+    out = []
+    for j in range(n_day):
+        for g in range(n_grp):
+            gp, d = gap + rng.normal() * gap_sd, dd + rng.normal() * dd_sd
+            out.append(dict(j=j, g=g, fp="a", fp_end="a", gap=gp, max_dd=d, line=line, beats=gp > 0, within=-d < line))
+    return out
+
+
+def test_judge_early_pass():
+    assert dsn.judge(_res(10), line=0.468, n_stage=50)["verdict"] == "pass_early"
+
+
+def test_judge_early_continue_on_one_flip():
+    r = _res(10)
+    r[7].update(gap=0.01, beats=True)
+    assert dsn.judge(r, line=0.468, n_stage=50)["verdict"] == "continue"
+
+
+def test_judge_early_continue_on_thin_margin():
+    r = _res(10, gap=-0.025, gap_sd=0.01)  # 全部負けでも、平均が σ の3倍に届かない
+    for x in r:
+        x.update(gap=min(x["gap"], -1e-4), beats=False)
+    j = dsn.judge(r, line=0.468, n_stage=50)
+    assert j["z_gap"] < 3 and j["verdict"] == "continue"
+
+
+def test_judge_100():
+    r = _res(20)
+    for x in r[:6]:
+        x.update(gap=0.01, beats=True)
+    assert dsn.judge(r, line=0.468, n_stage=100)["verdict"] == "fail"  # 94/100
+    r[5].update(gap=-0.01, beats=False)
+    assert dsn.judge(r, line=0.468, n_stage=100)["verdict"] == "pass"  # 95/100
+
+
+def test_judge_drops_changed_fingerprint():
+    r = _res(10)
+    r[3]["fp_end"] = "b"
+    j = dsn.judge(r, line=0.468, n_stage=50)
+    assert j["excluded_fp"] == 1 and j["n"] == 49
+
+
+def test_report_renders():
+    base = [dict(g=g, gap=-0.07, max_dd=-0.19, after_tax=0.12) for g in range(5)]
+    r = [dict(x, after_tax=0.11) for x in _res(10)]
+    txt = dsn.report(dsn.judge(r, line=0.468, n_stage=50, base=base))
+    assert "pass_early" in txt and "ρ" in txt and "基準" in txt

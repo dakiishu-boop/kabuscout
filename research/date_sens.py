@@ -230,6 +230,85 @@ def account_2019(cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex, start: s
                 yearly={int(y): float(v) for y, v in zip(ends.index, yearly)})
 
 
+# ---------------------------------------------------------------- 判定（spec §4、結果を見る前に決めたとおり）
+def _anova(df: pd.DataFrame, col: str) -> dict:
+    """外す日の組 × 種の組（1組1回）の2元配置で、分散を「外す日」「種」「残り」に分ける。欠けのある外す日の組は除く。"""
+    import numpy as np
+    w = df.pivot_table(index="j", columns="g", values=col).dropna()
+    a, b = w.shape
+    if a < 2 or b < 2:
+        return {}
+    m = w.to_numpy()
+    gm, rm, cm = m.mean(), m.mean(axis=1), m.mean(axis=0)
+    ms_day = b * ((rm - gm) ** 2).sum() / (a - 1)
+    ms_grp = a * ((cm - gm) ** 2).sum() / (b - 1)
+    ms_res = ((m - rm[:, None] - cm[None, :] + gm) ** 2).sum() / ((a - 1) * (b - 1))
+    v_day, v_grp, v_res = max((ms_day - ms_res) / b, 0.0), max((ms_grp - ms_res) / a, 0.0), ms_res
+    return dict(var_day=v_day, var_seedgroup=v_grp, var_resid=v_res,
+                rho=v_day / (v_day + v_res) if v_day + v_res > 0 else float("nan"), n_day=a, n_group=b)
+
+
+def judge(results: list[dict], line: float, n_stage: int, base: list[dict] | None = None) -> dict:
+    """n_stage=50: 全部同じ答え・z_gap ≥ 3・z_dd ≥ 3 なら pass_early、それ以外は continue。
+    n_stage=100: 両方の問いで多数派が95回以上なら pass、それ以外は fail。指紋が途中で変わった回は数えない。"""
+    import numpy as np
+    df = pd.DataFrame(results)
+    bad = df["fp"] != df["fp_end"]
+    df = df[~bad].reset_index(drop=True)
+    n = len(df)
+    beats, within = int(df["beats"].sum()), int(df["within"].sum())
+    maj_b, maj_w = max(beats, n - beats), max(within, n - within)
+    gap, dd = df["gap"], -df["max_dd"]
+    z_gap = abs(gap.mean()) / gap.std(ddof=1) if gap.std(ddof=1) > 0 else float("inf")
+    z_dd = (line - dd.mean()) / dd.std(ddof=1) if dd.std(ddof=1) > 0 else float("inf")
+    if n_stage == 50:
+        ok = maj_b == n and maj_w == n and z_gap >= 3 and z_dd >= 3
+        verdict = "pass_early" if ok else "continue"
+    else:
+        verdict = "pass" if maj_b >= 95 and maj_w >= 95 else "fail"
+    q = lambda s, p: float(np.quantile(s, p))
+    out = dict(verdict=verdict, n=n, excluded_fp=int(bad.sum()), n_stage=n_stage, line=line,
+               beats=beats, within=within, answer_beats=beats * 2 > n, answer_within=within * 2 > n,
+               gap_mean=float(gap.mean()), gap_sd=float(gap.std(ddof=1)), gap_p05=q(gap, 0.05), gap_p95=q(gap, 0.95),
+               dd_mean=float(dd.mean()), dd_sd=float(dd.std(ddof=1)), dd_p95=q(dd, 0.95), dd_room=float(line - dd.mean()),
+               z_gap=float(z_gap), z_dd=float(z_dd), anova_gap=_anova(df, "gap"), anova_dd=_anova(df.assign(dd=dd), "dd"))
+    if base:
+        b = pd.DataFrame(base).set_index("g")
+        per = df.groupby("g")["gap"].mean()
+        out["base"] = dict(gap_mean=float(b["gap"].mean()), dd_mean=float(-b["max_dd"].mean()),
+                           shift_gap=float((per - b["gap"].reindex(per.index)).mean()),
+                           shift_after_tax=float((df.groupby("g")["after_tax"].mean() - b["after_tax"]).mean()) if "after_tax" in df else None,
+                           pct_of_base_gap=float((gap < b["gap"].mean()).mean()))
+    return out
+
+
+def report(j: dict) -> str:
+    L = [f"- 判定: **{j['verdict']}**（{j['n']}回、指紋が変わって外した回 {j['excluded_fp']}）",
+         f"- 指数に勝つ: {j['beats']}/{j['n']}（答え: {'勝つ' if j['answer_beats'] else '負ける'}）。2段目（{j['line']:.2%}）を超えない: {j['within']}/{j['n']}",
+         f"- 指数との差（税引き後、年率）: 平均 {j['gap_mean']:+.2%}・σ {j['gap_sd']:.2%}・5%点 {j['gap_p05']:+.2%}・95%点 {j['gap_p95']:+.2%}・z {j['z_gap']:.1f}",
+         f"- 最大下落: 平均 {j['dd_mean']:.2%}・σ {j['dd_sd']:.2%}・95%点 {j['dd_p95']:.2%}・2段目までの距離 {j['dd_room']:.2%}・z {j['z_dd']:.1f}"]
+    for k, lab in (("anova_gap", "指数との差"), ("anova_dd", "最大下落")):
+        a = j.get(k) or {}
+        if a:
+            L.append(f"- 分散の分け方（{lab}）: 外す日 {a['var_day'] ** .5:.2%}・種の組 {a['var_seedgroup'] ** .5:.2%}・残り {a['var_resid'] ** .5:.2%}（σ で表示）・ρ {a['rho']:.2f}")
+    if j.get("base"):
+        b = j["base"]
+        L.append(f"- 基準（外す日なし）: 指数との差 {b['gap_mean']:+.2%}・最大下落 {b['dd_mean']:.2%}。外したときの平均のずれ {b['shift_gap']:+.2%}（同じ種の組どうし）。"
+                 f"外した回のうち基準より下の割合 {b['pct_of_base_gap']:.0%}")
+    return "\n".join(L)
+
+
+def judge_files(out: Path = OUT) -> dict:
+    """ある分だけ集めて判定する（外す日の組が10組以下なら50回の段、それより多ければ100回の段）。"""
+    res = [json.loads(p.read_text()) for p in sorted(out.glob("r_j*_g*.json"))]
+    base = [json.loads(p.read_text()) for p in sorted(out.glob("r_base_g*.json"))]
+    line = json.loads((out / "frozen.json").read_text())["line"]
+    n_day = len({r["j"] for r in res})
+    j = judge(res, line, 50 if n_day <= 10 else 100, base or None)
+    write_json(out / f"judge_{j['n_stage']}.json", j)
+    return j
+
+
 # ---------------------------------------------------------------- 格子を回す（止まっても続きから）
 GROUPS = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10, 11), (12, 13, 14)]
 TAX = 0.20315
@@ -308,6 +387,7 @@ def main(argv=None) -> None:
     r.add_argument("--to", dest="hi", type=int, default=9)
     r.add_argument("--base", action="store_true")
     r.add_argument("--seeds", type=int, default=15)
+    sub.add_parser("judge")
     a = ap.parse_args(argv)
     import _lab
     _lab.setup_logging()
@@ -316,6 +396,8 @@ def main(argv=None) -> None:
             run_dayset(None, seeds=range(a.seeds))
         for j in range(a.lo, a.hi + 1):
             run_dayset(j, seeds=range(a.seeds))
+    elif a.cmd == "judge":
+        print(report(judge_files()))
 
 
 if __name__ == "__main__":

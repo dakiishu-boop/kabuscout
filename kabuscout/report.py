@@ -164,7 +164,7 @@ def _safe_answers(con, cfg: dict) -> dict | None:
         return None
 
 
-COVERAGE_WARN = 10  # 売買代金の基準を満たす銘柄で、これ以上欠けたら ⚠️（それ未満は ℹ️ で数だけ。ジャーナル §115）
+COVERAGE_WARN = 10  # 売買代金の基準を満たす銘柄で、これ以上欠けたら ⚠️（それ未満は ℹ️ で数だけ。ジャーナル §116）
 
 
 def coverage_line(rep: dict, warn_only: bool = False) -> str:

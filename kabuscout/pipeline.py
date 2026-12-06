@@ -91,7 +91,7 @@ def missing_on(store, codes: list[str], day: pd.Timestamp, min_turnover: float |
                lookback: int = 5, show: int = 20) -> dict:
     """day に株価が無いが、直前の lookback 営業日のどこかには株価があった銘柄（＝その日だけ欠けた銘柄）を数える。
     8割の線（_usable_date）を越えた日でも、欠けた銘柄は指標の計算で前の終値・出来高0に埋まり、
-    「動かなかった」ものとして判定に入る。判定は変えずに、数だけを通知と status.json に出す（ジャーナル §115、§108 の T-09）。
+    「動かなかった」ものとして判定に入る。判定は変えずに、数だけを通知と status.json に出す（ジャーナル §116、§108 の T-09）。
     min_turnover: 直前の20日の平均売買代金がこれ以上の銘柄（＝判定の対象になりうる銘柄）の内訳も数える。"""
     day = pd.Timestamp(day).normalize()
     p = store.load(start=(day - pd.Timedelta(days=45)).strftime("%Y-%m-%d"), end=day.strftime("%Y-%m-%d"),
@@ -205,7 +205,7 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
         log.info("直近の適時開示: %d件を追加", tdnet.update_recent(cfg))
     except Exception as e:
         log.warning("直近の適時開示の取得に失敗（前回までの分で続行）: %s", e)
-    try:  # 8割の線は越えたが、その日だけ株価が欠けた銘柄の数（判定は変えない。通知と status.json に出す、§115）
+    try:  # 8割の線は越えたが、その日だけ株価が欠けた銘柄の数（判定は変えない。通知と status.json に出す、§116）
         cov = missing_on(store, uni["code"].tolist(), cutoff, cfg["universe"]["min_turnover_jpy"])
         if cov["missing"]:
             log.warning("%s に株価が欠けた銘柄: %d/%d（売買代金の基準を満たす銘柄では %d）: %s", data_date, cov["missing"],

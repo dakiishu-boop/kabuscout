@@ -139,7 +139,15 @@ def write_status(con, out_dir: Path) -> Path:
         while not is_trading_day(d):
             d += pd.Timedelta(days=1)
         nxt = d.strftime("%Y-%m-%d")
+    cov = None
+    if last:  # その日だけ株価が欠けた銘柄の数（ジャーナル §115）。古い日の記録には無い
+        r = con.execute("SELECT json FROM summaries WHERE data_date=?", (last,)).fetchone()
+        try:
+            cov = (json.loads(r[0]).get("coverage") if r and r[0] else None)
+        except ValueError:
+            cov = None
     path = out_dir / "status.json"
-    path.write_text(json.dumps(dict(data_date=last, next_needed=nxt,
-                                    generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M"))))
+    path.write_text(json.dumps(dict(data_date=last, next_needed=nxt, coverage=cov,
+                                    generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M")),
+                               ensure_ascii=False))
     return path

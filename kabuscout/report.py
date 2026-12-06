@@ -164,6 +164,27 @@ def _safe_answers(con, cfg: dict) -> dict | None:
         return None
 
 
+COVERAGE_WARN = 10  # 売買代金の基準を満たす銘柄で、これ以上欠けたら ⚠️（それ未満は ℹ️ で数だけ。ジャーナル §115）
+
+
+def coverage_line(rep: dict, warn_only: bool = False) -> str:
+    """8割の線は越えたが、その日だけ株価が欠けた銘柄の数（pipeline.missing_on）。欠けた銘柄は前の日の終値・出来高0で判定に入る。"""
+    c = rep.get("coverage") or {}
+    if not c.get("missing"):
+        return ""
+    tgt = c.get("target_missing")
+    warn = (tgt if tgt is not None else c["missing"]) >= COVERAGE_WARN
+    if warn_only and not warn:
+        return ""
+    codes = c.get("target_codes") if tgt else c.get("codes")
+    s = f"{'⚠️' if warn else 'ℹ️'} 株価が欠けた銘柄 {c['missing']:,}/{c['expected']:,}"
+    if tgt is not None:
+        s += f"（売買代金の基準を満たす銘柄では {tgt}）"
+    if codes:
+        s += f": {', '.join(codes[:10])}{' ほか' if len(codes) > 10 or (tgt or c['missing']) > 10 else ''}"
+    return s + "。前の日の終値・出来高0のまま判定に入っています"
+
+
 def crisis_line(rep: dict) -> str:
     """特例（危機）局面のときの注意書き。"""
     rg = rep.get("regime") or {}
@@ -245,6 +266,8 @@ def to_markdown(rep: dict) -> str:
         L[2:2] = [crisis_line(rep)]
     if rep.get("stale"):
         L[2:2] = [f"⚠️ データの遅れ: {s}" for s in rep["stale"]] + [""]
+    if coverage_line(rep):
+        L[2:2] = [coverage_line(rep), ""]
     for p in rep["picks"]:
         L.append(f"{p['rank']}. **{p['code']} {p['name']}**【{'・'.join(p['strategies'])}】{_prob_text(rep, p)} {_earn(p)}")
         L.append(f"   終値 {p['close']:,.0f} → 利確 {p['tp']:,.0f} ({_pct(p['tp'], p['close']):+.1%}) / "
@@ -297,6 +320,7 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
         url=url, color=0x8B0000 if crisis_line(rep) else MOOD_COLOR[m["mood"]],
         description=(f"**{crisis_line(rep)}**\n\n" if crisis_line(rep) else "")
                     + "".join(f"⚠️ **データの遅れ**: {s}\n" for s in rep.get("stale") or [])
+                    + (f"{coverage_line(rep)}\n" if coverage_line(rep) else "")
                     + f"**{rep['n_scanned']:,}** 銘柄を走査 → シグナル **{rep['n_signals']}** 件"
                     + (f"\n{rep['prob_note']}" if rep.get("prob_note") else "")
                     + (f"\n🌐 [Webで詳しく見る（チャート・過去の結果）]({url})" if url else ""),
@@ -365,7 +389,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
 def ntfy_text(rep: dict, n: int = 5) -> str:
     m = rep["market"]
     L = [f"地合い {m['mood']} / シグナル{rep['n_signals']}件"] + ([crisis_line(rep)] if crisis_line(rep) else []) \
-        + [f"⚠️ データの遅れ: {s}" for s in rep.get("stale") or []]
+        + [f"⚠️ データの遅れ: {s}" for s in rep.get("stale") or []] \
+        + ([coverage_line(rep, warn_only=True)] if coverage_line(rep, warn_only=True) else [])
     for p in rep["picks"][:n]:
         prob = f" 先着{p['prob']:.0%}" if p["prob"] is not None else ""
         prob += f" 予想{p['exp_ret']:+.1%}" if p.get("exp_ret") is not None else ""

@@ -73,3 +73,21 @@ def test_signal_before_closed_day_buys_next_real_open(tmp_path):
     fp = learner.forward_paths(o, h, l, c, ti, np.array([0]), 3)
     assert np.isclose(fp["entry"][0], p["open"].iloc[3, 0])  # 翌営業日（4日目）の寄付で買う
     assert not np.isclose(fp["entry"][0], p["close"].iloc[1, 0])
+
+
+def test_autotrade_panel_drops_closed_days_and_keeps_dividends(tmp_path, monkeypatch):
+    """autotrade の暦からも休場日を外す。外した日の配当は次の営業日に寄せる（§112）。"""
+    from autotrade import data as AD
+    p, idx = _panel()
+    st = PriceStore(tmp_path)
+    st.save(p)
+    div = pd.DataFrame(np.nan, index=idx, columns=p["close"].columns.drop("^N225"))
+    div.iloc[2, 0] = 5.0   # 祝日の行に付いた配当
+    div.iloc[3, 0] = 1.0   # 次の営業日にもともとある配当
+    div.iloc[5, 1] = 2.0
+    monkeypatch.setattr(PriceStore, "load_dividends", lambda self, start=None, end=None: div)
+    cfg = {"data": {"price_dir": str(tmp_path)}, "universe": {"market_proxy": "^N225"}}
+    px, mkt, fac, splits, d = AD.load_panel(cfg, start=str(idx[0].date()))
+    assert list(px["close"].index) == [idx[i] for i in (0, 1, 3, 5, 7, 8, 9)]
+    assert d.loc[idx[3]].iloc[0] == 6.0 and d.loc[idx[5]].iloc[1] == 2.0
+    assert d.notna().sum().sum() == 2

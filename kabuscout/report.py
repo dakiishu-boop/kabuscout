@@ -11,8 +11,9 @@ MOOD_COLOR = {"強気": 0xD9534F, "中立": 0xF0AD4E, "弱気": 0x337AB7}  # 日
 MEDALS = ["🥇", "🥈", "🥉"]
 
 
-# 含み損込みの評価額が最高値から config の stop_review_dd 以上減ったときの表示（過去の最悪を大きく超える＝想定外）
-STOP_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪を大きく超えました。実際の資金なら売買を止めて見直す目安です"
+# 含み損込みの評価額の、最高値からの下落の2段の表示（§113。risk.stop_lines）
+DD_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪に達しました（1段目）。売買は続けたまま、見直す時期です"
+STOP_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪を10ポイント超えました（2段目）。実際の資金なら新規の買いを止める線です"
 
 HEALTH_ICON = {"ok": "✅", "caution": "🟡", "alert": "🔴", "waiting": "⏳", "unknown": "・"}
 
@@ -261,6 +262,8 @@ def to_markdown(rep: dict) -> str:
                  f"最高値から {pt.get('drawdown', 0):+.1%}）")
         if pt.get("stop_review"):
             L.append(f"  ⚠️ {STOP_REVIEW}")
+        elif pt.get("dd_review"):
+            L.append(f"  🟡 {DD_REVIEW}")
         if pt.get("health"):
             L.append(f"  健康診断: {_health_text(pt['health'])}")
         if pt.get("core"):
@@ -324,8 +327,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
         wr = f"{pt['win_rate']:.0%}" if pt["win_rate"] is not None else "-"
         embeds.append(dict(
             title=f"💼 ペーパートレード（仮想{pt.get('capital', 0) / 10000:,.0f}万円）",
-            color=0xD62728 if pt.get("stop_review") else 0x2CA02C,
-            description=((f"⚠️ **{STOP_REVIEW}**\n" if pt.get("stop_review") else "")
+            color=0xD62728 if pt.get("stop_review") else (0xF0AD4E if pt.get("dd_review") else 0x2CA02C),
+            description=((f"⚠️ **{STOP_REVIEW}**\n" if pt.get("stop_review") else (f"🟡 **{DD_REVIEW}**\n" if pt.get("dd_review") else ""))
                          + ("\n".join(f"• {e}" for e in pt["events"]) or "本日の売買なし")),
             fields=[
                 dict(name="評価額", value=f"{pt['equity']:,.0f}円", inline=True),

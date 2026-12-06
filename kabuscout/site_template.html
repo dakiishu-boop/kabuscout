@@ -78,7 +78,7 @@ h2:first-child { margin-top: 4px; }
 .levels div { background: var(--surface2); border-radius: 8px; padding: 4px 8px; }
 .levels .k { font-size: 11px; color: var(--muted); }
 .levels .v { font-weight: 650; }
-.up { color: var(--up); } .down { color: var(--down); }
+.up { color: var(--up); } .down { color: var(--down); } .warn { color: var(--warn); }
 .reasons { font-size: 12.5px; color: var(--muted); }
 svg.chart { width: 100%; height: auto; display: block; }
 .legend { display: flex; gap: 10px; font-size: 11px; color: var(--muted); margin-top: -2px; }
@@ -351,8 +351,9 @@ function renderLive(el) {
       (H.k ? `<div class="small muted">直近${H.k}回の取引の損益の合計 ${pct(H.live_sum)}（過去の同じ回数の連続取引の中で上位${pct0(1 - H.percentile)}）。ふつうは ${pct(H.typical)}、下位10%は ${pct(H.low10)}、下位2.5%は ${pct(H.low025)}。勝率 ${pct0(H.live_win)}（想定 ${pct0(H.exp_win)}）</div>` : "") + `</div>`;
   }
   const dd = DATA.paper_dd;
-  if (dd != null) h += `<p class="small ${DATA.config.stop_review_dd && dd <= -DATA.config.stop_review_dd ? "down" : "muted"}">最高値からの下落（含み損込み）: <b>${pct(dd)}</b>
-    ／ 実際の資金なら売買を止めて見直す目安: −${pct0(DATA.config.stop_review_dd)}（過去ペーパートレードの最悪 ${DATA.backtest ? pct0(DATA.backtest.stats.ai.max_dd) : "-"} を大きく超える下落）</p>`;
+  if (dd != null) h += `<p class="small ${DATA.config.stop_review_dd && dd <= -DATA.config.stop_review_dd ? "down" : (DATA.config.dd_review && dd <= -DATA.config.dd_review ? "warn" : "muted")}">最高値からの下落（含み損込み）: <b>${pct(dd)}</b>
+    ／ 1段目（過去ペーパートレードの最悪・見直す）: −${pct0(DATA.config.dd_review)}
+    ／ 2段目（最悪＋10ポイント・実際の資金なら新規の買いを止める）: −${pct0(DATA.config.stop_review_dd)}</p>`;
   const pts = [["開始", cap]]; let acc = cap;
   for (const p of closed) { acc += p.pnl; pts.push([p.exit_date.slice(5).replace("-", "/"), acc]); }
   if (open.length) pts.push(["現在", eq]);

@@ -376,6 +376,25 @@ def run_research(cfg: dict, research: bool = True, trials=None, budget_min=None,
         notify.send_research(cfg, summary, bt)
 
 
+def run_stop_seeds(cfg: dict, notify_on: bool = True) -> dict:
+    """止める線の1段目を、本番と同じ設定の過去ペーパートレードの複数の種の最悪で決める（§117）。
+    シグナル表の版が変わると結果は使われなくなる（risk.stop_lines）ので、そのときに手動で回し直す。"""
+    from . import backtest
+    from .risk import stop_lines
+    con = connect(cfg["data"]["db_path"])
+    pl = pool.load(cfg)
+    if pl is None:
+        pl = pool.build_full(store_of(cfg), cfg, data.refresh_universe(con, cfg))
+    res = backtest.seed_drawdowns(cfg, dataset(cfg, pl))
+    review, stop = stop_lines(cfg)
+    site.build(con, cfg)
+    if notify_on:
+        lines = [f"種 {r['seed']}: 年率 {r['cagr']:+.1%}・最大下落 {r['max_dd']:.1%}" for r in res["seeds"]]
+        notify.send_text(cfg, "🛑 KabuScout 止める線（複数の種の最悪）",
+                         "\n".join(lines) + f"\n→ 1段目（見直す）{review:.1%}・2段目（止める）{stop:.1%}")
+    return res
+
+
 def _research_ai(cfg: dict, con, ds: pd.DataFrame, pl: pd.DataFrame, cal: pd.DatetimeIndex, notify_on: bool) -> None:
     """日曜: AIの特徴量と専門モデルを、現行と同じ安全装置で判定する。採用があれば再学習・過去ペーパートレードもやり直す。"""
     from . import backtest, research as rs

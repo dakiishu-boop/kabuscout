@@ -89,8 +89,12 @@ def collect(con, cfg: dict) -> dict:
 
     base = cfg["data"]["db_path"].parent
     load_json = lambda name: json.loads((base / name).read_text()) if (base / name).exists() else None
+    from .pool import POOL_VERSION
+    seeds = load_json("stop_seeds.json")  # 乱数の種7つの過去ペーパートレード（§117）。運の幅としてページに出す（§119、§108 の A-07）
+    if not seeds or seeds.get("pool_version") != POOL_VERSION:  # シグナル表の版が変わったら古い値は出さない（risk.stop_lines と同じ）
+        seeds = None
     return dict(
-        backtest=_without(load_json("backtest.json"), "expect"), research=load_json("research.json"), events=regimes.events_table(),
+        backtest=_without(load_json("backtest.json"), "expect"), seeds=seeds, research=load_json("research.json"), events=regimes.events_table(),
         data_sources=_sources(cfg),
         generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M"),
         summaries=summaries, signals=_records(signals), answers=report._safe_answers(con, cfg),

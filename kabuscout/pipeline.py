@@ -87,6 +87,32 @@ def _usable_date(store, cutoff: pd.Timestamp) -> pd.Timestamp:
     return ok.index[-1]
 
 
+def missing_on(store, codes: list[str], day: pd.Timestamp, min_turnover: float | None = None,
+               lookback: int = 5, show: int = 20) -> dict:
+    """day に株価が無いが、直前の lookback 営業日のどこかには株価があった銘柄（＝その日だけ欠けた銘柄）を数える。
+    8割の線（_usable_date）を越えた日でも、欠けた銘柄は指標の計算で前の終値・出来高0に埋まり、
+    「動かなかった」ものとして判定に入る。判定は変えずに、数だけを通知と status.json に出す（ジャーナル §116、§108 の T-09）。
+    min_turnover: 直前の20日の平均売買代金がこれ以上の銘柄（＝判定の対象になりうる銘柄）の内訳も数える。"""
+    day = pd.Timestamp(day).normalize()
+    p = store.load(start=(day - pd.Timedelta(days=45)).strftime("%Y-%m-%d"), end=day.strftime("%Y-%m-%d"),
+                   codes=list(codes), fields=["close", "volume"])
+    c = p["close"]
+    if c.empty or day not in c.index:
+        return dict(day=day.strftime("%Y-%m-%d"), have=0, expected=0, missing=0, codes=[])
+    prior = c[c.index < day].tail(lookback)
+    now = c.loc[day].notna()
+    alive = prior.notna().any() | now
+    miss = alive & ~now
+    out = dict(day=day.strftime("%Y-%m-%d"), have=int(now.sum()), expected=int(alive.sum()), missing=int(miss.sum()),
+               codes=sorted(miss.index[miss])[:show])
+    if min_turnover is not None and len(prior):
+        tv = (c * p["volume"]).loc[c.index < day].tail(20).mean()
+        big = (tv >= min_turnover).reindex(miss.index, fill_value=False)
+        out.update(target_expected=int((alive & big).sum()), target_missing=int((miss & big).sum()),
+                   target_codes=sorted(miss.index[miss & big])[:show])
+    return out
+
+
 def expected_day(cutoff: pd.Timestamp) -> pd.Timestamp:
     """cutoff 以前で一番近い営業日（その日の株価が揃っているはずの日）。"""
     d = pd.Timestamp(cutoff).normalize()
@@ -179,6 +205,14 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
         log.info("直近の適時開示: %d件を追加", tdnet.update_recent(cfg))
     except Exception as e:
         log.warning("直近の適時開示の取得に失敗（前回までの分で続行）: %s", e)
+    try:  # 8割の線は越えたが、その日だけ株価が欠けた銘柄の数（判定は変えない。通知と status.json に出す、§116）
+        cov = missing_on(store, uni["code"].tolist(), cutoff, cfg["universe"]["min_turnover_jpy"])
+        if cov["missing"]:
+            log.warning("%s に株価が欠けた銘柄: %d/%d（売買代金の基準を満たす銘柄では %d）: %s", data_date, cov["missing"],
+                        cov["expected"], cov.get("target_missing", 0), ", ".join(cov["codes"]))
+    except Exception as e:
+        log.warning("株価が欠けた銘柄の数の確認に失敗（本番は続行）: %s", e)
+        cov = None
     log.info("指標とシグナルを計算中…（データ日付 %s）", data_date)
     ind, pl = pool.refresh(store, cfg, uni, cutoff)
     ds = dataset(cfg, pl)
@@ -273,6 +307,7 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
         except Exception as e:
             log.warning("比較用の口座（修正好反応）の更新に失敗（本番は続行）: %s", e)
     rep = report.build(cfg, con, ind, top, len(today), n_scanned, bundle, weights, pt, data_date, regime)
+    rep["coverage"] = cov
     try:  # 取得に失敗しても実行は成功扱いになるデータ（適時開示など）の遅れを、通知の先頭で知らせる
         from . import freshness
         rep["stale"] = freshness.check(cfg, ind["close"].index)

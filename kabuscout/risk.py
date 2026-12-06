@@ -54,14 +54,25 @@ def tick_size(price):
                      [1.0, 5.0, 10.0, 50.0, 100.0], default=500.0)
 
 
-def stop_review_threshold(cfg: dict) -> float:
-    """「実際の資金なら売買を止めて見直す」目安の下落率（正の数）。設定値と「過去ペーパートレードの最大下落＋10ポイント」の大きい方。
-    過去の検証の最悪の範囲で止めてしまわないよう、想定外（最悪を大きく超える）になったときだけ出す。"""
+STOP_MARGIN = 0.10   # 2段目は1段目（過去の最悪）からこれだけ深い所（§113）
+FALLBACK_REVIEW = 0.35  # 過去の検証がまだ無いときの1段目
+
+
+def stop_lines(cfg: dict) -> tuple[float, float]:
+    """止める線を2段で返す（正の数、ジャーナル §113。autotrade も同じルール）。
+    1段目 review: 過去ペーパートレードの最大下落（過去の最悪）。ここまで来たら通知して見直す。売買は続ける
+    2段目 stop: 1段目＋10ポイント。過去の最悪を大きく超えた想定外。実際の資金なら新規の買いを止める"""
     import json
-    base = float(cfg["paper_trading"].get("stop_review_dd") or 0.35)
     p = cfg["data"]["db_path"].parent / "backtest.json"
     try:
-        bt_dd = -float(json.loads(p.read_text())["stats"]["ai"]["max_dd"]) if p.exists() else 0.0
+        review = -float(json.loads(p.read_text())["stats"]["ai"]["max_dd"])
     except Exception:
-        bt_dd = 0.0
-    return max(base, bt_dd + 0.10)
+        review = 0.0
+    if not review > 0:
+        review = FALLBACK_REVIEW
+    return review, review + STOP_MARGIN
+
+
+def stop_review_threshold(cfg: dict) -> float:
+    """2段目（止める線）。前の名前のまま残す"""
+    return stop_lines(cfg)[1]

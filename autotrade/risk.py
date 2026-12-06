@@ -6,6 +6,8 @@
 - 判断に使った値段が前日の終値から max_price_move 以上離れている（データの誤り・分割の調整漏れの疑い）
 - 1日の注文数が max_orders_per_day を超える
 - 口座が最高値から kill_drawdown 以上下がった → 新規の買いを止める（売りは通す）。止めたら人が解除するまで止まったまま
+止める線は2段（ジャーナル §113、kabuscout も同じルール）: 1段目 review_drawdown = 過去の検証の最悪の最大下落（通知して見直す・売買は続ける）、
+2段目 kill_drawdown = 1段目＋10ポイント（新規の買いを止める）。review_drawdown を書かなければ kill_drawdown − 10ポイント
 """
 from __future__ import annotations
 
@@ -13,6 +15,8 @@ import math
 from dataclasses import dataclass, field
 
 from .broker import Order
+
+REVIEW_MARGIN = 0.10  # 1段目は2段目よりこれだけ浅い（§113）
 
 
 @dataclass
@@ -23,6 +27,11 @@ class RiskLimits:
     max_orders_per_day: int = 20
     kill_drawdown: float = 0.35
     data_max_age_days: int = 3
+    review_drawdown: float | None = None
+
+    @property
+    def review(self) -> float:
+        return self.review_drawdown if self.review_drawdown is not None else max(self.kill_drawdown - REVIEW_MARGIN, 0.0)
 
 
 @dataclass

@@ -12,7 +12,7 @@ import pandas as pd
 
 from . import regimes, report
 from .config import ROOT
-from .risk import stop_review_threshold
+from .risk import stop_lines
 from .strategies import STRATEGIES
 
 TEMPLATE = Path(__file__).with_name("site_template.html")
@@ -101,7 +101,7 @@ def collect(con, cfg: dict) -> dict:
                     tp_atr=cfg["labeling"]["tp_atr"], sl_atr=cfg["labeling"]["sl_atr"],
                     max_positions=cfg["paper_trading"]["max_positions"], picks_per_day=cfg["paper_trading"]["picks_per_day"],
                     risk_per_trade=cfg["paper_trading"].get("risk_per_trade"),
-                    stop_review_dd=stop_review_threshold(cfg),
+                    dd_review=stop_lines(cfg)[0], stop_review_dd=stop_lines(cfg)[1],
                     stop_mode=cfg["labeling"].get("stop_mode", "intraday"),
                     consensus=cfg["paper_trading"].get("consensus") or 0,
                     weak_consensus=cfg["paper_trading"].get("weak_consensus") or 0,

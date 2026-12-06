@@ -12,7 +12,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .risk import order_shares, size_mult, sized, stop_review_threshold, tick_size
+from .risk import order_shares, size_mult, sized, stop_lines, tick_size
 
 log = logging.getLogger(__name__)
 
@@ -321,5 +321,6 @@ def summary(con, cfg: dict, ind: dict | None = None, acct: str = "paper") -> dic
         open=int(len(opened)), pending=int((pos["status"] == "pending").sum()), closed=int(len(closed)),
         win_rate=float((closed["pnl"] > 0).mean()) if len(closed) else None,
         realized=realized, unrealized=unreal, cash=cash, equity=equity, capital=cap, drawdown=dd,
-        stop_review=bool(dd <= -stop_review_threshold(cfg)),
+        dd_review=bool(dd <= -stop_lines(cfg)[0]),
+        stop_review=bool(dd <= -stop_lines(cfg)[1]),
     )

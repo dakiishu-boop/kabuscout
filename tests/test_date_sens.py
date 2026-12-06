@@ -142,3 +142,21 @@ def test_index_cagr_refuses_short_series():
     cal = pd.bdate_range("2019-01-01", "2021-01-01")
     with pytest.raises(ValueError):
         dsn.index_cagr(_ix(start="2019-03-01"), cal, cal[0], cal[-1], tax=None)
+
+
+def test_run_dayset_skips_done(tmp_path, monkeypatch):
+    for g in range(len(dsn.GROUPS)):
+        (tmp_path / f"r_j0_g{g}.json").write_text("{}")
+    calls = []
+    monkeypatch.setattr(dsn, "seed_parts", lambda *a, **k: calls.append(1))
+    out = dsn.run_dayset(0, out=tmp_path)
+    assert calls == []
+    assert len(out) == len(dsn.GROUPS)
+
+
+def test_atomic_write(tmp_path):
+    p = tmp_path / "r_j0_g0.json"
+    with pytest.raises(TypeError):
+        dsn.write_json(p, {"x": object()})
+    assert not p.exists()
+    assert list(tmp_path.iterdir()) == []

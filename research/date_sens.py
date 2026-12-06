@@ -228,3 +228,95 @@ def account_2019(cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex, start: s
     return dict(after_tax=st["after_tax"], cagr=st["cagr"], max_dd=st["max_dd"], trades=st.get("trades"),
                 start=str(eq.index[0].date()), end=str(eq.index[-1].date()),
                 yearly={int(y): float(v) for y, v in zip(ends.index, yearly)})
+
+
+# ---------------------------------------------------------------- 格子を回す（止まっても続きから）
+GROUPS = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10, 11), (12, 13, 14)]
+TAX = 0.20315
+
+
+def _tag(j: int | None) -> str:
+    return "base" if j is None else f"j{j}"
+
+
+def _write_parquet(df: pd.DataFrame, path: Path) -> None:
+    tmp = path.with_suffix(".tmp.parquet")
+    df.to_parquet(tmp, compression="zstd")
+    os.replace(tmp, path)
+
+
+def run_dayset(j: int | None, seeds=range(15), groups=GROUPS, out: Path = OUT, snap: Path = SNAP) -> list[Path]:
+    """外す日の組 j（None は外さない基準）を回す。種ごとの予測と組ごとの結果を保存し、済んだものは飛ばす。"""
+    import time
+    tag = _tag(j)
+    res = [out / f"r_{tag}_g{g}.json" for g in range(len(groups))]
+    if all(p.exists() for p in res):
+        return res
+    import _lab
+    import kabuscout.config as C
+    from kabuscout import data
+    C.ROOT = snap
+    cfg = C.load_config(snap / "config.yaml")
+    frozen = json.loads((out / "frozen.json").read_text())
+    c = pd.read_parquet(snap / "data/prices/close.parquet")
+    c.index = pd.to_datetime(c.index)
+    picks = pd.DatetimeIndex([]) if j is None else pick_days(c.index, data.closed_days(c), 102, 2000 + j)
+    del c
+    ix = pd.read_parquet(snap / "data/core_indices.parquet")
+    ix.index = pd.to_datetime(ix.index)
+    fp0 = fingerprint(snap)
+    name = f"ds_{tag}"
+    with patch_closed_days(picks):
+        store = data.PriceStore(cfg["data"]["price_dir"])
+        cal = _lab.calendar(cfg, store)
+        pl = _lab.build_pool(cfg, store, _lab.universe(cfg), name)
+        n_rows = len(pl)
+        ds = _lab.dataset(cfg, pl)
+        del pl
+        for s in seeds:
+            p = out / f"parts_{tag}_s{s}.parquet"
+            if not p.exists():
+                t0 = time.time()
+                _write_parquet(seed_parts(cfg, ds, s), p)
+                _lab.log.info("%s 種%d: %.1f分", tag, s, (time.time() - t0) / 60)
+        del ds
+        for g, grp in enumerate(groups):
+            if res[g].exists():
+                continue
+            pr = ensemble([pd.read_parquet(out / f"parts_{tag}_s{s}.parquet") for s in grp])
+            a = account_2019(cfg, pr, cal)
+            s0, e0 = pd.Timestamp(a["start"]), pd.Timestamp(a["end"])
+            idx_t, idx_n = index_cagr(ix, cal, s0, e0, TAX), index_cagr(ix, cal, s0, e0, None)
+            write_json(res[g], dict(
+                j=j, g=g, seeds=list(grp), days=[d.strftime("%Y-%m-%d") for d in picks], fp=fp0, fp_end=fingerprint(snap),
+                pool_rows=n_rows, line=frozen["line"], **{k: a[k] for k in ("after_tax", "cagr", "max_dd", "start", "end", "trades", "yearly")},
+                idx_taxed=idx_t, idx_nisa=idx_n, gap=a["after_tax"] - idx_t, gap_nisa=a["after_tax"] - idx_n,
+                beats=bool(a["after_tax"] > idx_t), within=bool(-a["max_dd"] < frozen["line"])))
+            _lab.log.info("%s 組%d: 税引き後 %+.1f%%・S&P500 %+.1f%%・最大下落 %.1f%%", tag, g, a["after_tax"] * 100, idx_t * 100, a["max_dd"] * 100)
+    if all(p.exists() for p in res):  # 容量のため、済んだ組のシグナル表と種ごとの予測は消す
+        for p in [cfg["data"]["db_path"].parent / "research_cache" / f"pool_{name}.parquet"] + [out / f"parts_{tag}_s{s}.parquet" for s in seeds]:
+            p.unlink(missing_ok=True)
+    return res
+
+
+def main(argv=None) -> None:
+    import argparse
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--from", dest="lo", type=int, default=0)
+    r.add_argument("--to", dest="hi", type=int, default=9)
+    r.add_argument("--base", action="store_true")
+    r.add_argument("--seeds", type=int, default=15)
+    a = ap.parse_args(argv)
+    import _lab
+    _lab.setup_logging()
+    if a.cmd == "run":
+        if a.base:
+            run_dayset(None, seeds=range(a.seeds))
+        for j in range(a.lo, a.hi + 1):
+            run_dayset(j, seeds=range(a.seeds))
+
+
+if __name__ == "__main__":
+    main()

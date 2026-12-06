@@ -105,6 +105,7 @@ def collect(con, cfg: dict) -> dict:
                     tp_atr=cfg["labeling"]["tp_atr"], sl_atr=cfg["labeling"]["sl_atr"],
                     max_positions=cfg["paper_trading"]["max_positions"], picks_per_day=cfg["paper_trading"]["picks_per_day"],
                     risk_per_trade=cfg["paper_trading"].get("risk_per_trade"),
+                    nikkei_div=report.NIKKEI_DIV, nikkei_fee=report.NIKKEI_FEE,  # 日経平均を NISA で持った場合の概算（§120）
                     dd_review=stop_lines(cfg)[0], stop_review_dd=stop_lines(cfg)[1],
                     stop_mode=cfg["labeling"].get("stop_mode", "intraday"),
                     consensus=cfg["paper_trading"].get("consensus") or 0,

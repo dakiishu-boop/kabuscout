@@ -60,14 +60,23 @@ FALLBACK_REVIEW = 0.35  # 過去の検証がまだ無いときの1段目
 
 def stop_lines(cfg: dict) -> tuple[float, float]:
     """止める線を2段で返す（正の数、ジャーナル §113。autotrade も同じルール）。
-    1段目 review: 過去ペーパートレードの最大下落（過去の最悪）。ここまで来たら通知して見直す。売買は続ける
+    1段目 review: 過去ペーパートレードの最大下落（過去の最悪）。複数の種の最悪（stop_seeds.json、§117）があれば深い方。
+    ここまで来たら通知して見直す。売買は続ける
     2段目 stop: 1段目＋10ポイント。過去の最悪を大きく超えた想定外。実際の資金なら新規の買いを止める"""
     import json
-    p = cfg["data"]["db_path"].parent / "backtest.json"
+    d = cfg["data"]["db_path"].parent
     try:
-        review = -float(json.loads(p.read_text())["stats"]["ai"]["max_dd"])
+        review = -float(json.loads((d / "backtest.json").read_text())["stats"]["ai"]["max_dd"])
     except Exception:
         review = 0.0
+    # §117: 複数の種の最悪（stop_seeds.json）があれば、それと本番の1回の深い方。シグナル表の版が変わったら古い値は使わない
+    try:
+        from .pool import POOL_VERSION
+        s = json.loads((d / "stop_seeds.json").read_text())
+        if s.get("pool_version") == POOL_VERSION:
+            review = max(review, -float(s["worst_dd"]))
+    except Exception:
+        pass
     if not review > 0:
         review = FALLBACK_REVIEW
     return review, review + STOP_MARGIN

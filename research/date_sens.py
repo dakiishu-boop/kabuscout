@@ -109,3 +109,122 @@ class patch_closed_days:
         from kabuscout import data
         data.PriceStore.closed_days = self._orig
         return False
+
+
+# ---------------------------------------------------------------- 種ごとの予測と、3つの種の平均
+PARTS = ("win", "ret", "rank")
+
+
+def year_parts(tr: pd.DataFrame, te: pd.DataFrame, cfg: dict, seed: int) -> pd.DataFrame:
+    """1年分: 種 seed のモデル（random_state = 42 + seed）で、te の行ごとの3つのモデルの生の予測を返す。
+    本番の fit_models(seeds=3) は、種 k のモデルを random_state = 42 + k で作るので、種0〜2の値を平均すると本番と同じになる。
+    採用済みの専門モデル（specialists）も同じ種で作り、sp_{名前}_{win,ret,rank} として付ける。"""
+    from kabuscout import learner
+    params = dict(learner.model_params(cfg), random_state=42 + seed)
+    p = learner._parts(learner.fit_models(tr, cfg, params=params, specialists_=[]), te)
+    out = te.assign(**{f"p_{k}": p[k].to_numpy() for k in PARTS})
+    for name in learner.specialists(cfg):
+        sub = tr[tr[f"s_{name}"] == 1] if f"s_{name}" in tr else tr.iloc[:0]
+        if len(sub) >= learner.SPECIALIST_MIN:
+            sp = learner._parts(learner.fit_models(sub, cfg, params=params, specialists_=[]), te)
+            out = out.assign(**{f"sp_{name}_{k}": sp[k].to_numpy() for k in PARTS})
+    return out
+
+
+class _Fixed:
+    """保存した予測を返すだけのモデル（learner.predict をそのまま通すため）。"""
+
+    def __init__(self, values: pd.Series):
+        self.v = values
+
+    def predict(self, X):
+        return self.v.loc[X.index].to_numpy()
+
+    def predict_proba(self, X):
+        import numpy as np
+        p = self.predict(X)
+        return np.c_[1 - p, p]
+
+
+def _stub(df: pd.DataFrame, prefix: str) -> dict:
+    return dict(win=_Fixed(df[f"{prefix}win"]), ret=_Fixed(df[f"{prefix}ret"]), rank=_Fixed(df[f"{prefix}rank"]), features=[])
+
+
+def ensemble(parts: list[pd.DataFrame]) -> pd.DataFrame:
+    """種ごとの生の予測を、本番の learner.predict / agreement に通して3つの種の平均にする。"""
+    from kabuscout import learner
+    base = parts[0].reset_index(drop=True)
+    for p in parts[1:]:
+        if len(p) != len(base) or not (p["date"].to_numpy() == base["date"].to_numpy()).all() \
+                or not (p["code"].to_numpy() == base["code"].to_numpy()).all():
+            raise ValueError("種ごとの予測の行が揃っていません")
+    ps = [p.reset_index(drop=True) for p in parts]
+    models = dict(members=[_stub(p, "p_") for p in ps], features=[])
+    names = sorted({c[3:-4] for c in base.columns if c.startswith("sp_") and c.endswith("_win")})
+    if names:
+        models["spec"] = {n: dict(members=[_stub(p, f"sp_{n}_") for p in ps], features=[]) for n in names}
+    win, sc = learner.predict(models, base)
+    drop = [c for c in base.columns if c.startswith(("p_", "sp_"))]
+    return base.drop(columns=drop).assign(prob=sc, win_prob=win, agreement=learner.agreement(models, base))
+
+
+# ---------------------------------------------------------------- 口座と指数
+def index_cagr(ix: pd.DataFrame, cal: pd.DatetimeIndex, start, end, tax: float | None) -> float:
+    """S&P500（円・配当込み・信託報酬0.1%、core.index_returns_jpy と同じ）を start から end まで持った年率。
+    tax があれば、最後にまとめて売って利益に課税する。系列が期間を覆っていなければ止める（0で埋めない）。"""
+    from kabuscout import core
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    v = (ix["spx_tr"] * ix["usdjpy"]).dropna()
+    if v.empty or v.index.min() > start or v.index.max() < end - pd.Timedelta(days=7):
+        raise ValueError(f"指数の系列（{v.index.min()}〜{v.index.max()}）が期間 {start.date()}〜{end.date()} を覆っていません")
+    cal = cal[(cal >= start) & (cal <= end)]
+    r = core.index_returns_jpy(ix, cal)["S&P500"].iloc[1:]
+    g = float((1 + r).prod())
+    if tax is not None and g > 1:
+        g = 1 + (g - 1) * (1 - tax)
+    years = (cal[-1] - cal[0]).days / 365.25
+    return g ** (1 / years) - 1
+
+
+def seed_parts(cfg: dict, ds: pd.DataFrame, seed: int, start_year: int = 2019) -> pd.DataFrame:
+    """年ごとの学び直し（backtest.walk_forward と同じ区切り方）で、種 seed の生の予測を start_year から集める。
+    返す行は walk_forward と同じく結果が確定したもの（complete）で、ret / label / exit_days は売買ルールでの結果。"""
+    import numpy as np
+    from kabuscout import learner
+    H = learner.plan_horizon(cfg)
+    d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
+    d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+    out = []
+    for y in range(start_year, d["date"].dt.year.max() + 1):
+        y0 = pd.Timestamp(f"{y}-01-01")
+        train_dates = d.loc[d["date"] < y0, "date"].unique()
+        if len(train_dates) < 500:
+            continue
+        purge = np.sort(train_dates)[-H]
+        te = d[d["date"].dt.year == y]
+        if te.empty:
+            continue
+        out.append(year_parts(d[d["date"] < purge], te, cfg, seed))
+    pr = pd.concat(out, ignore_index=True)
+    pr = pr.assign(ret=pr["ret_plan"], label=pr["label_plan"], exit_days=pr["exit_plan"], complete=pr["complete_plan"])
+    pr = pr[pr["complete"]]
+    import _lab
+    from kabuscout import strategies
+    keep = [c for c in dict.fromkeys(_lab.KEEP + list(strategies.FLAG_COLS) + ["earn_early", "earn_age"]) if c in pr.columns
+            and c not in ("prob", "win_prob", "agreement")]
+    return pr[keep + [c for c in pr.columns if c.startswith(("p_", "sp_"))]].reset_index(drop=True)
+
+
+def account_2019(cfg: dict, preds: pd.DataFrame, cal: pd.DatetimeIndex, start: str = "2019-01-01") -> dict:
+    """2019年の最初の営業日に100万円（本番の config）で始めた口座（2008年開始の口座の切り出しではない。§108）。"""
+    from kabuscout import backtest
+    p = preds[preds["date"] >= pd.Timestamp(start)]
+    sim = backtest.simulate(p, cal, cfg, "ai")
+    eq = sim["equity"]
+    st = backtest._stats(eq, sim["trades"], sim["exposure"])
+    ends = eq.groupby(eq.index.year).last()
+    import numpy as np
+    yearly = ends.to_numpy() / np.r_[eq.iloc[0], ends.to_numpy()[:-1]] - 1
+    return dict(after_tax=st["after_tax"], cagr=st["cagr"], max_dd=st["max_dd"], trades=st.get("trades"),
+                start=str(eq.index[0].date()), end=str(eq.index[-1].date()),
+                yearly={int(y): float(v) for y, v in zip(ends.index, yearly)})

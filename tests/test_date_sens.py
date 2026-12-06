@@ -78,3 +78,67 @@ def test_patch_keeps_real_closed(monkeypatch):
         got = store.closed_days()
         assert set(real) | set(extra) == set(got)
     assert store.closed_days().equals(real)
+
+
+def _toy(cfg, n_days=60, per_day=60, seed=0, spec=False):
+    """学習に足りる大きさの作り物の候補表（特徴量はランダム、結果は一部の特徴量に依存）。"""
+    from kabuscout import learner
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2015-01-05", periods=n_days)
+    n = n_days * per_day
+    df = pd.DataFrame({f: rng.normal(size=n) for f in learner.model_features(cfg)})
+    df["date"] = np.repeat(days, per_day)
+    df["code"] = np.tile([str(1000 + k) for k in range(per_day)], n_days)
+    df["ret_plan"] = 0.02 * df.iloc[:, 0] + rng.normal(scale=0.05, size=n)
+    df["label"] = (df["ret_plan"] > 0).astype(int)
+    if spec:
+        df["s_earnings_drift"] = (rng.random(n) < 0.4).astype(int)
+    return df
+
+
+def _small(cfg):
+    cfg["learning"]["model_params"] = dict(learning_rate=0.1, max_iter=20, max_leaf_nodes=7, min_samples_leaf=50)
+    return cfg
+
+
+def test_ensemble_equals_production_three_seeds(cfg):
+    from kabuscout import learner
+    cfg = _small(cfg)
+    tr, te = _toy(cfg, seed=1), _toy(cfg, n_days=10, seed=2)
+    parts = [dsn.year_parts(tr, te, cfg, s) for s in (0, 1, 2)]
+    got = dsn.ensemble(parts)
+    win, sc = learner.predict(learner.fit_models(tr, cfg, seeds=3, specialists_=[]), te)
+    assert np.allclose(got["prob"].to_numpy(), sc)
+    assert np.allclose(got["win_prob"].to_numpy(), win)
+
+
+def test_ensemble_with_specialist(cfg, monkeypatch):
+    from kabuscout import learner
+    cfg = _small(cfg)
+    cfg["learning"]["specialists"] = ["earnings_drift"]
+    monkeypatch.setattr(learner, "SPECIALIST_MIN", 500)
+    tr, te = _toy(cfg, per_day=100, seed=1, spec=True), _toy(cfg, n_days=10, seed=2, spec=True)  # 専門モデルの学習に2,000行以上要る（learner._usable）
+    parts = [dsn.year_parts(tr, te, cfg, s) for s in (0, 1, 2)]
+    assert "sp_earnings_drift_win" in parts[0]
+    got = dsn.ensemble(parts)
+    win, sc = learner.predict(learner.fit_models(tr, cfg, seeds=3), te)
+    assert np.allclose(got["prob"].to_numpy(), sc)
+
+
+def _ix(start="2018-12-01", end="2021-02-01"):
+    d = pd.bdate_range(start, end)
+    t = (d - pd.Timestamp("2019-01-01")).days / 365.25
+    return pd.DataFrame({"spx_tr": 2 ** (t / 2), "acwi": 1.0, "usdjpy": 1.0}, index=d)
+
+
+def test_index_cagr_tax():
+    cal = pd.bdate_range("2019-01-01", "2021-01-01")
+    s, e = cal[0], cal[-1]
+    assert dsn.index_cagr(_ix(), cal, s, e, tax=None) == pytest.approx(np.sqrt(2) - 1, abs=2e-3)
+    assert dsn.index_cagr(_ix(), cal, s, e, tax=0.20315) == pytest.approx(np.sqrt(1 + 0.79685) - 1, abs=2e-3)
+
+
+def test_index_cagr_refuses_short_series():
+    cal = pd.bdate_range("2019-01-01", "2021-01-01")
+    with pytest.raises(ValueError):
+        dsn.index_cagr(_ix(start="2019-03-01"), cal, cal[0], cal[-1], tax=None)

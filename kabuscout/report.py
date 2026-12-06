@@ -467,6 +467,16 @@ def research_payload(summary: dict | None, bt: dict, url: str = "") -> dict:
     return {"username": "KabuScout", "embeds": embeds}
 
 
+# 日経平均の ETF を NISA（非課税）で持った場合の概算: 配当なしの日経平均の年率に「配当 約1.7% − 信託報酬 0.15%」を足す
+# （§61 と同じ概算。日経平均の配当込みの指数は手元のデータに無い）。AI の税引後（20.315%）と並べるため（§120、§108 の T-02）
+NIKKEI_DIV, NIKKEI_FEE = 0.017, 0.0015
+
+
+def nikkei_nisa(cagr: float) -> float:
+    """配当なしの日経平均の年率 → NISA で ETF を持った場合の年率の概算（非課税なので税引後も同じ）。"""
+    return (1 + cagr) * (1 + NIKKEI_DIV - NIKKEI_FEE) - 1
+
+
 def _baseline_fields(bt: dict) -> list[dict]:
     """比べる基準の期間（2019年〜）と、取引コストの見積もりを変えた場合（ジャーナル 77・78）。"""
     out = []
@@ -475,8 +485,11 @@ def _baseline_fields(bt: dict) -> list[dict]:
         a = S["ai"]
         i = S["index"]  # Sharpe は AI と日経平均のどちらの数字かが分かるように、それぞれの行に書く
         out.append(dict(name=f"{S['start'][:4]}年以降（比べる基準）",
-                        value=f"AI 年率 **{a['cagr']:+.1%}**・最大下落 {a['max_dd']:.0%}・Sharpe {a.get('sharpe') or 0:.2f}\n"
-                              f"日経平均（配当なし） 年率 {i['cagr']:+.1%}・最大下落 {i['max_dd']:.0%}・Sharpe {i.get('sharpe') or 0:.2f}", inline=False))
+                        value=f"AI 年率 **{a['cagr']:+.1%}**"
+                              + (f"（税引後 {a['after_tax']:+.1%}）" if a.get("after_tax") is not None else "")
+                              + f"・最大下落 {a['max_dd']:.0%}・Sharpe {a.get('sharpe') or 0:.2f}\n"
+                              f"日経平均（配当なし） 年率 {i['cagr']:+.1%}・最大下落 {i['max_dd']:.0%}・Sharpe {i.get('sharpe') or 0:.2f}\n"
+                              f"日経平均の ETF を NISA で（配当込み・非課税の概算） 年率 {nikkei_nisa(i['cagr']):+.1%}", inline=False))
     C = bt.get("costs")
     if C:
         out.append(dict(name="往復コストを変えた場合（年率・全期間 ／ 基準の期間）",

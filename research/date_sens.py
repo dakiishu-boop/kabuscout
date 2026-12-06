@@ -70,3 +70,42 @@ def freeze(path: Path, values: dict) -> dict:
         return json.loads(path.read_text())
     write_json(path, values)
     return values
+
+
+# ---------------------------------------------------------------- 外す日
+def pick_days(index: pd.DatetimeIndex, closed: pd.DatetimeIndex, n: int = 102, seed: int = 2000) -> pd.DatetimeIndex:
+    """ふつうの取引日（本番の休場日と、いちばん新しい日を除く）から n 日を選ぶ。
+    年ごとの数は、その年のふつうの日の数に比例させ、最大剰余で丸める（spec §5、ユーザーが選んだ案A）。"""
+    import numpy as np
+    index = pd.DatetimeIndex(index).sort_values()
+    normal = index[~index.isin(closed) & (index < index.max())]
+    cnt = pd.Series(normal.year).value_counts().sort_index()
+    q = cnt * n / cnt.sum()
+    k = np.floor(q).astype(int)
+    rem = (q - k).sort_values(ascending=False, kind="stable")
+    k[rem.index[: n - int(k.sum())]] += 1
+    rng = np.random.default_rng(seed)
+    pick = []
+    for y, m in k.items():
+        if m:
+            pick += list(rng.choice(normal[normal.year == y], size=int(m), replace=False))
+    return pd.DatetimeIndex(sorted(pick))
+
+
+class patch_closed_days:
+    """その間だけ PriceStore.closed_days が「本番の休場日 ∪ extra」を返す（§111 の台本は置き換えていたので、足す形に直した）。"""
+
+    def __init__(self, extra: pd.DatetimeIndex):
+        self.extra = pd.DatetimeIndex(extra)
+
+    def __enter__(self):
+        from kabuscout import data
+        self._orig = orig = data.PriceStore.closed_days
+        extra = self.extra
+        data.PriceStore.closed_days = lambda store: orig(store).union(extra)
+        return self
+
+    def __exit__(self, *exc):
+        from kabuscout import data
+        data.PriceStore.closed_days = self._orig
+        return False

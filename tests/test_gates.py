@@ -173,3 +173,11 @@ def test_random_signals_almost_all_fail_g6_and_g7():
     assert both_fail >= 990
     assert g7 <= 5
     assert sum(r["verdict"] == "approved" for r in res) == 0
+
+
+def test_report_recomputes_the_same_dsr():
+    import gates_report
+    t, cl = _trades(3000, 0.001, seed=9)
+    r = gates.evaluate(gates.Candidate("x", {}, t, cl, CAL, lookahead=OK_LOOK), N=5000, V=0.0004)
+    p = gates_report.dsr_parts(r["gates"]["G7"])
+    assert p["DSR"] == pytest.approx(r["gates"]["G7"]["value"], abs=1e-12)

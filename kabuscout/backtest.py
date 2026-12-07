@@ -28,12 +28,13 @@ log = logging.getLogger(__name__)
 
 
 def walk_forward(cfg: dict, ds: pd.DataFrame, start_year: int, features: list[str] | None = None,
-                 params: dict | None = None, specialists: list[str] | None = None) -> pd.DataFrame:
+                 params: dict | None = None, specialists: list[str] | None = None, order=None) -> pd.DataFrame:
     """1年ずつ、その年より前のデータだけで本番と同じAI（3つの学習目標）を作って判定する。
-    返す ret / label / exit_days は、実際に使う売買ルール（戦略ごと）での結果。"""
+    返す ret / label / exit_days は、実際に使う売買ルール（戦略ごと）での結果。
+    order: 学習の行の並べ方（learner.order_rows。None = 本番のまま）。"""
     H = learner.plan_horizon(cfg)
     d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
-    d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+    d = learner.order_rows(d[d["complete_plan"]], order)
     out = []
     for y in range(start_year, d["date"].dt.year.max() + 1):
         y0 = pd.Timestamp(f"{y}-01-01")

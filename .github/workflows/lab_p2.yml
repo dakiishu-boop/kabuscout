@@ -1,0 +1,26 @@
+# 研究用（作業ブランチだけ。夜間の自律実行 フェーズ2＝検証 C）: 権利取りの損益で配当がどう扱われているかの確認と3通りの計算。
+# 12/6 のキャッシュ（A）を読むだけ。保存・バックアップ・Web ページの更新はしない。台帳の行は成果物（out/trials_eval_variant.jsonl）に書く。
+name: lab-p2
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_p2.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  divcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: python research/divcheck_p2.py out
+      - uses: actions/upload-artifact@v4
+        with: {name: p2, path: out}

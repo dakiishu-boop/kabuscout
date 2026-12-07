@@ -12,7 +12,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-from .risk import order_shares, size_mult, sized, stop_review_threshold, tick_size
+from .risk import order_shares, size_mult, sized, stop_lines, tick_size
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,35 @@ def _simulate(ind: dict, code: str, entry_date: pd.Timestamp, tp: float, sl: flo
     return None, None, None, int(len(idx) - start)  # numpy の整数のままだと SQLite に文字の塊（blob）で入り、Webに b'\x01…' と出る
 
 
+GAP_DAYS = 6  # これ以上の営業日、値段が無い保有は上場廃止などとみなす（指標の ffill(limit=5) の次の日。autotrade の sim.py と同じ）
+
+
+def _gone_px(cfg: dict, ind: dict, p) -> tuple[pd.Timestamp, float, str] | None:
+    """値段が途切れた保有（上場廃止・銘柄一覧から外れたなど）なら、(最後に値段があった日, その終値＝買った時の単位, 説明) を返す。
+    途切れていなければ None。指標の終値は5営業日まで前の値で埋まるので、最新の日が空なら6営業日以上値段が無い（ジャーナル §118）。
+    銘柄一覧から外れると指標の表に列が無くなるので、そのときは保存してある株価から最後の終値を探す。"""
+    code = p["code"]
+    if code in ind["close"].columns:
+        c = ind["close"][code]
+        if len(c) and np.isfinite(c.iat[-1]):
+            return None
+        c = c.dropna()
+        if len(c):
+            return c.index[-1], float(c.iat[-1]) * _ratio(ind, p), "値段の途切れ（上場廃止など）"
+    try:
+        from .data import PriceStore
+        px = PriceStore(cfg["data"]["price_dir"]).load(codes=[code], fields=["open", "close"])
+        c = px["close"][code].dropna() if code in px["close"].columns else pd.Series(dtype=float)
+        c = c[c.index >= pd.Timestamp(p["entry_date"])]
+        if len(c):
+            o = px["open"][code].reindex([pd.Timestamp(p["entry_date"])]).iat[0]
+            r = _rebase(float(p["entry"]), float(o)) if np.isfinite(o) else 1.0
+            return c.index[-1], float(c.iat[-1]) * r, "値段の途切れ（銘柄一覧から外れた。上場廃止など）"
+    except Exception as e:
+        log.warning("%s の保存してある株価を読めない: %s", code, e)
+    return pd.Timestamp(p["entry_date"]), float(p["entry"]), "値段の途切れ（株価が見つからないので買値で記録）"
+
+
 def step(con, cfg: dict, ind: dict, picks: pd.DataFrame, data_date: pd.Timestamp, crisis: bool = False,
          acct: str = "paper", swap: bool = False, sizing: list | None = None) -> dict:
     """acct: 記録する表（paper = 本番。paper_swap・paper_conf = 比較用の口座）。
@@ -91,11 +120,15 @@ def step(con, cfg: dict, ind: dict, picks: pd.DataFrame, data_date: pd.Timestamp
 
     # 1) 約定待ち → 翌営業日の寄付きで約定
     for _, p in pos[pos["status"] == "pending"].iterrows():
-        if p["code"] not in ind["close"].columns:
-            continue
         sd = pd.Timestamp(p["signal_date"])
         j = idx.searchsorted(sd, side="right")
         if j >= len(idx):
+            continue
+        if p["code"] not in ind["close"].columns or not np.isfinite(ind["open"][p["code"]].iat[j]):
+            # 翌営業日に寄付の値段が無い（銘柄一覧から外れた・売買停止など）。前は列が無いと約定待ちのまま枠をふさいでいた（§118）
+            con.execute(f"UPDATE {P} SET status='cancelled', reason='翌営業日の寄付の値段が無い（上場廃止・売買停止など）' WHERE id=?",
+                        (p["id"],))
+            events.append(f"取り消し {p['code']} {p['name']}（翌営業日の寄付の値段が無い）")
             continue
         ed = idx[j]
         entry = float(ind["open"][p["code"]].iat[j])
@@ -118,12 +151,22 @@ def step(con, cfg: dict, ind: dict, picks: pd.DataFrame, data_date: pd.Timestamp
     # 2) 保有中 → 利確/損切/期限の判定（毎回エントリー日から再生するので実行漏れがあっても正しい）
     pos = pd.read_sql(f"SELECT * FROM {P} WHERE status='open'", con)
     for _, p in pos.iterrows():
-        if p["code"] not in ind["close"].columns:  # 上場廃止・データ欠落
+        gone = _gone_px(cfg, ind, p)
+        if gone is not None:  # 6営業日以上値段が無い（上場廃止など）。最後の終値で売ったものとして現金にする（§118）
+            last_day, ex_px, why = gone
+            pnl = (ex_px * (1 - half_cost) - p["entry"] * (1 + half_cost)) * p["shares"]
+            held = int(max(1, idx.searchsorted(last_day, side="right") - idx.searchsorted(pd.Timestamp(p["entry_date"]))))
+            con.execute(f"UPDATE {P} SET status='closed', exit_date=?, exit=?, pnl=?, reason=?, days_held=? WHERE id=?",
+                        (data_date.strftime("%Y-%m-%d"), ex_px, pnl, why, held, p["id"]))
+            events.append(f"{why} {p['code']} {p['name']} 最後の終値 {ex_px:,.0f}（{last_day:%m/%d}）で現金に {pnl:+,.0f}円")
+            log.warning("%s %s: %s。%s の終値 %.0f で現金にした", p["code"], p["name"], why, last_day.date(), ex_px)
             continue
         h = int(p["horizon"]) if pd.notna(p.get("horizon")) else H
         r = _ratio(ind, p)  # 保有中の分割・併合: 判定は今のデータの単位で、記録は買った時の単位で
         ex_date, ex_px, why, held = _simulate(ind, p["code"], pd.Timestamp(p["entry_date"]), p["tp"] / r, p["sl"] / r, h,
                                               stop=cfg["labeling"].get("stop_mode", "intraday"))
+        if ex_date is not None and not np.isfinite(ex_px):  # 値段の無い日に期限が来た（前は損益が空のまま決済されていた）。途切れの判定を待つ
+            ex_date = None
         if ex_date is None:
             con.execute(f"UPDATE {P} SET days_held=? WHERE id=?", (held, p["id"]))
             continue
@@ -253,7 +296,15 @@ def _sell_swapped(con, cfg: dict, ind: dict, P: str) -> list[str]:
     events = []
     for _, p in pd.read_sql(f"SELECT * FROM {P} WHERE status='selling'", con).iterrows():
         j = idx.searchsorted(pd.Timestamp(p["sell_date"]), side="right")
-        if j >= len(idx) or p["code"] not in ind["close"].columns:
+        if j >= len(idx):
+            continue
+        gone = _gone_px(cfg, ind, p)
+        if gone is not None:  # 売る前に値段が途切れた（上場廃止など）。最後の終値で現金にする（§118）
+            last_day, px, why = gone
+            pnl = (px * (1 - half_cost) - p["entry"] * (1 + half_cost)) * p["shares"]
+            con.execute(f"UPDATE {P} SET status='closed', exit_date=?, exit=?, pnl=?, reason=? WHERE id=?",
+                        (idx[-1].strftime("%Y-%m-%d"), px, pnl, why, int(p["id"])))
+            events.append(f"{why} {p['code']} {p['name']} {pnl:+,.0f}円")
             continue
         if j == len(idx) - 1 and _jumped(ind["close"][p["code"]].dropna()):
             continue
@@ -321,5 +372,6 @@ def summary(con, cfg: dict, ind: dict | None = None, acct: str = "paper") -> dic
         open=int(len(opened)), pending=int((pos["status"] == "pending").sum()), closed=int(len(closed)),
         win_rate=float((closed["pnl"] > 0).mean()) if len(closed) else None,
         realized=realized, unrealized=unreal, cash=cash, equity=equity, capital=cap, drawdown=dd,
-        stop_review=bool(dd <= -stop_review_threshold(cfg)),
+        dd_review=bool(dd <= -stop_lines(cfg)[0]),
+        stop_review=bool(dd <= -stop_lines(cfg)[1]),
     )

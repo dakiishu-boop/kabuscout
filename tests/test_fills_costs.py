@@ -72,6 +72,7 @@ def test_baseline_field_puts_each_sharpe_on_its_own_line():
     from kabuscout.report import _baseline_fields
     f = _baseline_fields({"since": {"start": "2019-01-01", "ai": {"cagr": 0.098, "max_dd": -0.36, "sharpe": 0.75},
                                     "index": {"cagr": 0.147, "max_dd": -0.313, "sharpe": 0.61}}})
-    ai, idx = f[0]["value"].split("\n")
+    ai, idx, nisa = f[0]["value"].split("\n")  # 3行目は NISA の概算（§120）
     assert ai.startswith("AI") and "Sharpe 0.75" in ai and "0.61" not in ai
     assert idx.startswith("日経平均") and "Sharpe 0.61" in idx and "0.75" not in idx
+    assert nisa.startswith("日経平均の ETF を NISA で") and "Sharpe" not in nisa

@@ -72,6 +72,34 @@ def refresh_universe(con, cfg: dict, force: bool = False) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- prices
+MARKET_PROXY = "^N225"
+STALE_SHARE = 0.9   # 前の日と終値が同じ銘柄がこの割合を超える日は、株価が取れていない日とみなす（ふだんの日の最大は約0.38、§111）
+STALE_MIN_CODES = 50
+PROXY_GAP_SHARE = 0.5  # 日経平均が空の日の祝日の行は 95/96 日で全銘柄が止まっている（残り1日はファイルの最初の行、§111）
+_CLOSED: dict = {}
+
+
+def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIndex:
+    """取引所が休みの日の行（日経平均が空で、銘柄にも前の日の値が入っている）と、
+    ほとんどの銘柄の終値が前の日と同じ日（2018-07-16 の祝日や、株価が取れていない取引日）を返す。
+    出来高は使わない（2002〜2003年は出来高が無い）。いちばん新しい日は外さない（日経平均の更新の遅れで今日を消さないため）。
+    日経平均の列が無い保存データ（米国株の研究）では何も外さない。"""
+    if close.empty or proxy not in close.columns:
+        return pd.DatetimeIndex([])
+    s = close[[c for c in close.columns if not str(c).startswith("^")]]
+    both = s.notna() & s.shift(1).notna()
+    n = both.sum(axis=1)
+    same = (s.eq(s.shift(1)) & both).sum(axis=1) / n.clip(lower=1)
+    stale = (same > STALE_SHARE) & (n >= STALE_MIN_CODES)
+    # 日経平均が空の日は、銘柄の値も止まっているとき（半分超）だけ外す。値が動いていれば取引日で、日経平均の取り漏れなので残す。
+    # ファイルの最初の行は前の日と比べられないので、日経平均が空なら外す（2002-01-01）
+    first = close.index == close.index.min()
+    proxy_gap = close[proxy].isna() & s.notna().any(axis=1) & (((same > PROXY_GAP_SHARE) & (n >= STALE_MIN_CODES)) | first)
+    bad = stale | proxy_gap
+    bad &= close.index < close.index.max()
+    return close.index[bad.to_numpy()]
+
+
 class PriceStore:
     """株価を「日付×銘柄」のワイド行列として項目ごとに Parquet 保存する（25年×全銘柄でも数百MB）。"""
 
@@ -92,10 +120,26 @@ class PriceStore:
     def save_meta(self, meta: dict) -> None:
         self.meta_path.write_text(json.dumps(meta))
 
+    def closed_days(self) -> pd.DatetimeIndex:
+        """取引所が休みの日の行と、ほとんどの銘柄の株価が取れていない日（§111）。株価ファイル全体から決める。"""
+        p = self._path("close")
+        key = (str(p.resolve()), p.stat().st_mtime_ns)
+        if key not in _CLOSED:
+            c = pd.read_parquet(p)
+            c.index = pd.to_datetime(c.index)
+            _CLOSED.clear()
+            _CLOSED[key] = closed_days(c)
+            if len(_CLOSED[key]):
+                log.info("休場日・株価の欠けた日を除外: %d 日", len(_CLOSED[key]))
+        return _CLOSED[key]
+
     def load(self, start: str | None = None, end: str | None = None,
-             codes: list[str] | None = None, fields: list[str] | None = None, clean: bool = True) -> dict:
+             codes: list[str] | None = None, fields: list[str] | None = None, clean: bool = True,
+             drop_closed: bool | None = None) -> dict:
+        """drop_closed（既定は clean と同じ）: 休場日・株価の欠けた日の行を外す（§111）。保存し直す時は外さない。"""
         if not self.exists():
             return {f: pd.DataFrame() for f in (fields or FIELDS)}
+        closed = self.closed_days() if (clean if drop_closed is None else drop_closed) else None
         cols = None
         if codes is not None:
             have = set(pq.read_schema(self._path("close")).names)
@@ -108,6 +152,8 @@ class PriceStore:
                 df = df[df.index >= pd.Timestamp(start)]
             if end:
                 df = df[df.index <= pd.Timestamp(end)]
+            if closed is not None and len(closed):
+                df = df[~df.index.isin(closed)]
             out[f] = df
         return clean_panel(out) if clean and fields is None else out
 
@@ -261,7 +307,7 @@ def _download(codes: list[str], batch: int, **kw) -> dict:
 
 def _meta_last_price(codes: list[str], day: pd.Timestamp, batch: int = 0) -> dict[str, float]:
     """Yahoo の日足の応答（v8 chart）の meta.regularMarketPrice（銘柄 → 値）。最後の取引の時刻が day の日のものだけ。
-    終値が空の時間帯もこの値は前の営業日の終値のまま残る（2026-12-02 夜の全銘柄の検証で 3,440 銘柄が正式な終値と一致・§105）。
+    終値が空の時間帯もこの値は前の営業日の終値のまま残る（2026-12-02 夜の全銘柄の検証で 3,440 銘柄が正式な終値と一致・§125）。
     yfinance 経由の1時間足の最後の値は使わない（2026-12-05 の夜の検証で正式な終値との一致は3割）。銘柄ごとに1回取る（8本ずつ並行）。"""
     from concurrent.futures import ThreadPoolExecutor
     from yfinance.data import YfData
@@ -289,7 +335,7 @@ def _meta_last_price(codes: list[str], day: pd.Timestamp, batch: int = 0) -> dic
 
 
 def fill_blank_close(out: dict, batch: int, source=None) -> dict:
-    """Yahoo は日本時間 0:00〜6:40 ごろ、前の営業日の日足の終値だけを空にする（始値・高値・安値・出来高は残る。ジャーナル §105）。
+    """Yahoo は日本時間 0:00〜6:40 ごろ、前の営業日の日足の終値だけを空にする（始値・高値・安値・出来高は残る。ジャーナル §125）。
     最新の日がその形（始値がある銘柄の半分以上で終値が空）のときだけ、空の終値を Yahoo の meta の最後の取引の値で埋める
     （_meta_last_price。最後の取引がその日のものだけ）。日足の終値があるときは何もしない。埋めた値は、後の実行の差分取得で Yahoo の正式な値に置き換わる（upsert は新しい値を優先）。"""
     o, c = out.get("open", pd.DataFrame()), out.get("close", pd.DataFrame())
@@ -310,7 +356,7 @@ def fill_blank_close(out: dict, batch: int, source=None) -> dict:
         c.loc[day, fill.index] = fill.astype("float32").to_numpy()
     out = dict(out)
     out["close"] = c
-    log.warning("%s の日足の終値が %d/%d 銘柄で空（Yahoo の夜中の切り替え・ジャーナル §105）。最後の取引の値（meta）で %d 銘柄を埋めました",
+    log.warning("%s の日足の終値が %d/%d 銘柄で空（Yahoo の夜中の切り替え・ジャーナル §125）。最後の取引の値（meta）で %d 銘柄を埋めました",
                 day.date(), int(blank.sum()), n_open, len(fill))
     return out
 

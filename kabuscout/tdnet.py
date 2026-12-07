@@ -136,6 +136,37 @@ def update(cfg: dict, start: str = "2010-01-01", max_minutes: float | None = Non
     return _save(p, meta_p, old, rows, done)
 
 
+def update_recent(cfg: dict, back_days: int = 7, today: pd.Timestamp | None = None) -> int:
+    """スクリーニングの前に、数日前〜今日の開示だけを取る（ジャーナル §108・§109）。
+    これが無いと、その日の場中と前の営業日の夕方以降の開示が、通知の後の取得（collect_extra）まで手元に無い。
+    そのため本番では、過去の検証（15時より前の開示はその日から使う、events.known_dates）より1日遅れて使われていた。
+    取得済みの日の記録（.json）は変えない。初めての取得（ファイルが無い）は collect_extra に任せる。足した件数を返す。"""
+    p = _path(cfg)
+    if not p.exists():
+        return 0
+    old = pd.read_parquet(p)
+    today = (today or pd.Timestamp.today()).normalize()
+    rows = []
+    for d in pd.date_range(today - pd.Timedelta(days=back_days), today):
+        key = d.strftime("%Y%m%d")
+        try:
+            r = requests.get(API.format(d=key), headers=UA, timeout=30)
+            r.raise_for_status()
+            for t in items(r.json()):
+                ev = classify(t["title"])
+                if ev:
+                    rows.append(dict(pubdate=pd.Timestamp(t["pubdate"]), code=str(t["company_code"])[:4],
+                                     title=t["title"], events=",".join(ev)))
+        except Exception as e:
+            log.warning("  直近の適時開示の取得失敗 %s: %s", key, e)
+        time.sleep(1.0)
+    if not rows:
+        return 0
+    new = pd.concat([old, pd.DataFrame(rows)], ignore_index=True).drop_duplicates(["pubdate", "code", "title"], keep="last")
+    new.to_parquet(p)
+    return len(new) - len(old)
+
+
 def _reclassify(old: pd.DataFrame, since: pd.Timestamp) -> int:
     """手元にある since 以降の題名を、今のルールで分類し直す（通信なし）。直した件数を返す。
     取り直しでは、すでに別の分類（例: offering）で保存してあった題名に tob_target が付かなかった（ジャーナル 79）。"""

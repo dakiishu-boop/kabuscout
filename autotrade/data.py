@@ -24,9 +24,22 @@ class Universe:
     min_history: int = 250            # 上場からの営業日数の下限
 
 
+def _onto(df: pd.DataFrame, cal: pd.DatetimeIndex) -> pd.DataFrame:
+    """暦に無い日（外した休場日）の値を、次の営業日に寄せて足す。配当が外した日に付いていても落とさない。"""
+    out = df.reindex(cal)
+    off = df.loc[~df.index.isin(cal) & (df.index > cal[0]) & (df.index <= cal[-1])].dropna(how="all")
+    for d, row in off.iterrows():
+        nxt = cal[cal.searchsorted(d)]
+        row = row.dropna()
+        out.loc[nxt, row.index] = out.loc[nxt, row.index].fillna(0) + row
+    return out
+
+
 def load_panel(cfg: dict, start: str = "2002-01-01", end: str | None = None):
     from kabuscout.data import PriceStore
     store = PriceStore(cfg["data"]["price_dir"])
+    # 取引所が休みの日の行と株価の欠けた日は、kabuscout と同じく外す（§112）。
+    # 前は ffill の後に dropna していたので、日経平均が空の日も外れず、102日のうち99日が暦に残っていた
     panel = store.load(start=start, end=end)
     proxy = cfg["universe"]["market_proxy"]
     mkt = panel["close"][proxy].ffill()
@@ -36,7 +49,7 @@ def load_panel(cfg: dict, start: str = "2002-01-01", end: str | None = None):
     fac = store.split_factor(cal, codes).astype("float32")
     splits = store._raw("splits").reindex(index=cal, columns=codes) if store.has_splits() else None
     div = store.load_dividends(start=start, end=end)
-    div = div.reindex(index=cal, columns=codes) if div is not None and not div.empty else None
+    div = _onto(div, cal).reindex(columns=codes) if div is not None and not div.empty else None
     return px, mkt.reindex(cal), fac, splits, div
 
 

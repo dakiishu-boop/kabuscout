@@ -136,7 +136,10 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
         try:
             diff = dict(diff)
             risk = diff.pop("risk", None)  # 比較用の口座ごとの安全装置（無ければ本番と同じ）
-            s2 = {**s, "risk": {**s.get("risk", {}), **(risk or {})}}
+            base = dict(s.get("risk", {}))
+            if risk and "kill_drawdown" in risk and "review_drawdown" not in risk:
+                base.pop("review_drawdown", None)  # 2段目だけ口座ごとに決めたら、1段目はそこから10ポイント浅い所（§113）
+            s2 = {**s, "risk": {**base, **(risk or {})}}
             r = _account(cfg, s2, Params(**{**s["strategy"], **diff}), f"state_{name}.json", f"report_{name}", ds, market, cache, today)
             line = (f"比較用の口座「{name}」（{diff}）: 資産 {r['equity']:,.0f}円（{r['equity'] / s['account']['capital'] - 1:+.1%}）・"
                     f"保有 {len(r['positions'])}銘柄・翌朝の注文 {len(r['orders'])}件")
@@ -299,8 +302,13 @@ def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=Non
         lines.append(f"うち指数（{index[0]}）{index[1]:,.0f}円・AIの部分 {eq - index[1]:,.0f}円")
         if index[2]:
             lines.append(index[2])
+    lim = RiskLimits(**s.get("risk", {}))
+    review = bool(st["peak"] > 0 and eq <= st["peak"] * (1 - lim.review))
     if st["guard"].get("halted"):
-        lines.append(f"⚠️ 新規の買いを停止中: {st['guard']['halt_reason']}（data/autotrade/state.json の guard.halted を false にすると再開）")
+        lines.append(f"⚠️ 新規の買いを停止中（2段目）: {st['guard']['halt_reason']}（data/autotrade/state.json の guard.halted を false にすると再開）")
+    elif review:
+        lines.append(f"🟡 最高値からの下落が、過去の検証の最悪（−{lim.review:.0%}）に達しました（1段目）。売買は続けたまま、見直す時期です。"
+                     f"−{lim.kill_drawdown:.0%} で新規の買いを止めます")
     lines.append("\n## 保有")
     for p in sorted(b.positions().values(), key=lambda x: x.code):
         c = crow.get(p.code) or p.entry_px
@@ -318,7 +326,7 @@ def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=Non
         lines.append("\n## 今回の処理")
         lines += [f"- {e}" for e in events[-20:]]
     lines.append("\n※ 仮想の口座の記録です。投資助言ではありません。")
-    return dict(date=str(date.date()), equity=eq, cash=b.cash(), peak=st["peak"], halted=st["guard"].get("halted"),
+    return dict(date=str(date.date()), equity=eq, cash=b.cash(), peak=st["peak"], halted=st["guard"].get("halted"), dd_review=review,
                 positions=[dict(code=p.code, shares=p.shares, entry=p.entry_px) for p in b.positions().values()],
                 orders=[dict(code=o.code, side=o.side, shares=o.shares, ref=o.ref_px, reason=o.reason) for o in orders],
                 blocked=blocked, text="\n".join(lines))

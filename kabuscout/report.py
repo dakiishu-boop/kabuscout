@@ -11,10 +11,16 @@ MOOD_COLOR = {"強気": 0xD9534F, "中立": 0xF0AD4E, "弱気": 0x337AB7}  # 日
 MEDALS = ["🥇", "🥈", "🥉"]
 
 
-# 含み損込みの評価額が最高値から config の stop_review_dd 以上減ったときの表示（過去の最悪を大きく超える＝想定外）
-STOP_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪を大きく超えました。実際の資金なら売買を止めて見直す目安です"
+# 含み損込みの評価額の、最高値からの下落の2段の表示（§113。risk.stop_lines）
+DD_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪に達しました（1段目）。売買は続けたまま、見直す時期です"
+STOP_REVIEW = "最高値からの下落が、過去ペーパートレードの最悪を10ポイント超えました（2段目）。実際の資金なら新規の買いを止める線です"
 
 HEALTH_ICON = {"ok": "✅", "caution": "🟡", "alert": "🔴", "waiting": "⏳", "unknown": "・"}
+
+
+def _mark(r: dict) -> str:
+    """研究の結果の印。✅ 採用（本番に反映）・💡 提案（本番は変えていない、§110）・ その他。"""
+    return "✅" if r.get("adopted") else "💡" if r.get("proposed") else "・"
 
 
 def _health_text(h: dict) -> str:
@@ -158,6 +164,27 @@ def _safe_answers(con, cfg: dict) -> dict | None:
         return None
 
 
+COVERAGE_WARN = 10  # 売買代金の基準を満たす銘柄で、これ以上欠けたら ⚠️（それ未満は ℹ️ で数だけ。ジャーナル §116）
+
+
+def coverage_line(rep: dict, warn_only: bool = False) -> str:
+    """8割の線は越えたが、その日だけ株価が欠けた銘柄の数（pipeline.missing_on）。欠けた銘柄は前の日の終値・出来高0で判定に入る。"""
+    c = rep.get("coverage") or {}
+    if not c.get("missing"):
+        return ""
+    tgt = c.get("target_missing")
+    warn = (tgt if tgt is not None else c["missing"]) >= COVERAGE_WARN
+    if warn_only and not warn:
+        return ""
+    codes = c.get("target_codes") if tgt else c.get("codes")
+    s = f"{'⚠️' if warn else 'ℹ️'} 株価が欠けた銘柄 {c['missing']:,}/{c['expected']:,}"
+    if tgt is not None:
+        s += f"（売買代金の基準を満たす銘柄では {tgt}）"
+    if codes:
+        s += f": {', '.join(codes[:10])}{' ほか' if len(codes) > 10 or (tgt or c['missing']) > 10 else ''}"
+    return s + "。前の日の終値・出来高0のまま判定に入っています"
+
+
 def crisis_line(rep: dict) -> str:
     """特例（危機）局面のときの注意書き。"""
     rg = rep.get("regime") or {}
@@ -239,6 +266,8 @@ def to_markdown(rep: dict) -> str:
         L[2:2] = [crisis_line(rep)]
     if rep.get("stale"):
         L[2:2] = [f"⚠️ データの遅れ: {s}" for s in rep["stale"]] + [""]
+    if coverage_line(rep):
+        L[2:2] = [coverage_line(rep), ""]
     for p in rep["picks"]:
         L.append(f"{p['rank']}. **{p['code']} {p['name']}**【{'・'.join(p['strategies'])}】{_prob_text(rep, p)} {_earn(p)}")
         L.append(f"   終値 {p['close']:,.0f} → 利確 {p['tp']:,.0f} ({_pct(p['tp'], p['close']):+.1%}) / "
@@ -256,6 +285,8 @@ def to_markdown(rep: dict) -> str:
                  f"最高値から {pt.get('drawdown', 0):+.1%}）")
         if pt.get("stop_review"):
             L.append(f"  ⚠️ {STOP_REVIEW}")
+        elif pt.get("dd_review"):
+            L.append(f"  🟡 {DD_REVIEW}")
         if pt.get("health"):
             L.append(f"  健康診断: {_health_text(pt['health'])}")
         if pt.get("core"):
@@ -289,6 +320,7 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
         url=url, color=0x8B0000 if crisis_line(rep) else MOOD_COLOR[m["mood"]],
         description=(f"**{crisis_line(rep)}**\n\n" if crisis_line(rep) else "")
                     + "".join(f"⚠️ **データの遅れ**: {s}\n" for s in rep.get("stale") or [])
+                    + (f"{coverage_line(rep)}\n" if coverage_line(rep) else "")
                     + f"**{rep['n_scanned']:,}** 銘柄を走査 → シグナル **{rep['n_signals']}** 件"
                     + (f"\n{rep['prob_note']}" if rep.get("prob_note") else "")
                     + (f"\n🌐 [Webで詳しく見る（チャート・過去の結果）]({url})" if url else ""),
@@ -319,8 +351,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
         wr = f"{pt['win_rate']:.0%}" if pt["win_rate"] is not None else "-"
         embeds.append(dict(
             title=f"💼 ペーパートレード（仮想{pt.get('capital', 0) / 10000:,.0f}万円）",
-            color=0xD62728 if pt.get("stop_review") else 0x2CA02C,
-            description=((f"⚠️ **{STOP_REVIEW}**\n" if pt.get("stop_review") else "")
+            color=0xD62728 if pt.get("stop_review") else (0xF0AD4E if pt.get("dd_review") else 0x2CA02C),
+            description=((f"⚠️ **{STOP_REVIEW}**\n" if pt.get("stop_review") else (f"🟡 **{DD_REVIEW}**\n" if pt.get("dd_review") else ""))
                          + ("\n".join(f"• {e}" for e in pt["events"]) or "本日の売買なし")),
             fields=[
                 dict(name="評価額", value=f"{pt['equity']:,.0f}円", inline=True),
@@ -357,7 +389,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
 def ntfy_text(rep: dict, n: int = 5) -> str:
     m = rep["market"]
     L = [f"地合い {m['mood']} / シグナル{rep['n_signals']}件"] + ([crisis_line(rep)] if crisis_line(rep) else []) \
-        + [f"⚠️ データの遅れ: {s}" for s in rep.get("stale") or []]
+        + [f"⚠️ データの遅れ: {s}" for s in rep.get("stale") or []] \
+        + ([coverage_line(rep, warn_only=True)] if coverage_line(rep, warn_only=True) else [])
     for p in rep["picks"][:n]:
         prob = f" 先着{p['prob']:.0%}" if p["prob"] is not None else ""
         prob += f" 予想{p['exp_ret']:+.1%}" if p.get("exp_ret") is not None else ""
@@ -411,10 +444,15 @@ def research_payload(summary: dict | None, bt: dict, url: str = "") -> dict:
         embeds[0]["description"] = (embeds[0]["description"] + f"\n{'✅' if P['adopted'] else '👥' if P.get('shadowed') else '・'} **専門モデル**（{P['trials']}通り／累計{P['cum_trials']}）: {P['reason']}")[:4000]
     W = (summary or {}).get("weak_consensus")
     if W and W.get("trials"):
-        embeds[0]["description"] = (embeds[0]["description"] + f"\n{'✅' if W['adopted'] else '・'} **弱い相場の合意モード**（{W['trials']}通り／累計{W['cum_trials']}）: {W['reason']}")[:4000]
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n{_mark(W)} **弱い相場の合意モード**（{W['trials']}通り／累計{W['cum_trials']}）: {W['reason']}")[:4000]
     G = (summary or {}).get("gate")
     if G:
-        embeds[0]["description"] = (embeds[0]["description"] + f"\n\n{'✅' if G['adopted'] else '・'} **地合いによる買い控え**（{G['trials']}通り／累計{G['cum_trials']}）: {G['reason']}")[:4000]
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n\n{_mark(G)} **地合いによる買い控え**（{G['trials']}通り／累計{G['cum_trials']}）: {G['reason']}")[:4000]
+    PF = (summary or {}).get("portfolio")
+    if PF and PF.get("trials"):
+        embeds[0]["description"] = (embeds[0]["description"] + f"\n{_mark(PF)} **同時保有数・1日の新規数**（{PF['trials']}通り／累計{PF['cum_trials']}）: {PF['reason']}")[:4000]
+    if any((x or {}).get("proposed") for x in (W, G, PF)):
+        embeds[0]["description"] = (embeds[0]["description"] + "\n💡 提案は本番に反映していません。反映するかはユーザーが決めます（§110）")[:4000]
     embeds.append(dict(
         title=f"📜 過去でのペーパートレード（{bt['start'][:4]}〜{bt['end'][:4]}・ウォークフォワード）",
         url=(url + "#paper") if url else None, color=0x9467BD,
@@ -429,6 +467,16 @@ def research_payload(summary: dict | None, bt: dict, url: str = "") -> dict:
     return {"username": "KabuScout", "embeds": embeds}
 
 
+# 日経平均の ETF を NISA（非課税）で持った場合の概算: 配当なしの日経平均の年率に「配当 約1.7% − 信託報酬 0.15%」を足す
+# （§61 と同じ概算。日経平均の配当込みの指数は手元のデータに無い）。AI の税引後（20.315%）と並べるため（§120、§108 の T-02）
+NIKKEI_DIV, NIKKEI_FEE = 0.017, 0.0015
+
+
+def nikkei_nisa(cagr: float) -> float:
+    """配当なしの日経平均の年率 → NISA で ETF を持った場合の年率の概算（非課税なので税引後も同じ）。"""
+    return (1 + cagr) * (1 + NIKKEI_DIV - NIKKEI_FEE) - 1
+
+
 def _baseline_fields(bt: dict) -> list[dict]:
     """比べる基準の期間（2019年〜）と、取引コストの見積もりを変えた場合（ジャーナル 77・78）。"""
     out = []
@@ -437,8 +485,11 @@ def _baseline_fields(bt: dict) -> list[dict]:
         a = S["ai"]
         i = S["index"]  # Sharpe は AI と日経平均のどちらの数字かが分かるように、それぞれの行に書く
         out.append(dict(name=f"{S['start'][:4]}年以降（比べる基準）",
-                        value=f"AI 年率 **{a['cagr']:+.1%}**・最大下落 {a['max_dd']:.0%}・Sharpe {a.get('sharpe') or 0:.2f}\n"
-                              f"日経平均（配当なし） 年率 {i['cagr']:+.1%}・最大下落 {i['max_dd']:.0%}・Sharpe {i.get('sharpe') or 0:.2f}", inline=False))
+                        value=f"AI 年率 **{a['cagr']:+.1%}**"
+                              + (f"（税引後 {a['after_tax']:+.1%}）" if a.get("after_tax") is not None else "")
+                              + f"・最大下落 {a['max_dd']:.0%}・Sharpe {a.get('sharpe') or 0:.2f}\n"
+                              f"日経平均（配当なし） 年率 {i['cagr']:+.1%}・最大下落 {i['max_dd']:.0%}・Sharpe {i.get('sharpe') or 0:.2f}\n"
+                              f"日経平均の ETF を NISA で（配当込み・非課税の概算） 年率 {nikkei_nisa(i['cagr']):+.1%}", inline=False))
     C = bt.get("costs")
     if C:
         out.append(dict(name="往復コストを変えた場合（年率・全期間 ／ 基準の期間）",

@@ -1,0 +1,27 @@
+# 研究用（作業ブランチだけ。夜間の自律実行 フェーズ1の突き合わせ）: lab-p1（run 47878600278）の成果物を落として、
+# 12/6 の stop_seeds.json と各方式・各種の数字、cached_old と fresh_new の毎日の資産・取引・予測を比べる。読むだけ。
+name: lab-p1c
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_p1c.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas numpy
+      - uses: actions/download-artifact@v4
+        with: {pattern: "p1-*", path: all, run-id: "47878600278", github-token: "${{ github.token }}"}
+      - run: python research/repro_p1.py compare all cmp.json
+      - uses: actions/upload-artifact@v4
+        with: {name: p1-compare, path: cmp.json}

@@ -122,7 +122,7 @@ KINDS = ("trial",) + NOT_COUNTED
 
 
 def counted(r: dict) -> bool:
-    return r.get("kind", "trial") in (None, "trial")
+    return r.get("kind") not in NOT_COUNTED  # 知らない kind も数える（保守的）
 
 
 _DATA_FP: dict = {}

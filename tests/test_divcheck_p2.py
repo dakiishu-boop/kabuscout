@@ -34,3 +34,39 @@ def test_attach_dividends_on_exit_day_and_holiday_shift():
     dv = pd.DataFrame({"a": [2.0]}, index=[hol])
     amt, step, _ = dc.attach_dividends(t, closes, cal, dv)
     assert amt[0] == 2.0 and np.isclose(step[2, 0], 0.02)
+
+
+class _St:
+    def __init__(self, close, div):
+        self.c, self.d = close, div
+
+    def load(self, fields=None, **kw):
+        return {"close": self.c}
+
+    def load_dividends(self, **kw):
+        return self.d
+
+
+def _panel(adjusted: bool, seed=0):
+    rng = np.random.default_rng(seed)
+    cal = pd.bdate_range("2020-01-01", periods=400)
+    codes = [str(1000 + k) for k in range(60)]
+    close = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, (len(cal), len(codes))), axis=0)), index=cal, columns=codes)
+    div = pd.DataFrame(np.nan, index=cal, columns=codes)
+    for j, c in enumerate(codes):
+        for i in (100 + j, 300 + j % 50):
+            y = 0.005 + 0.04 * rng.random()
+            amt = y * close.iloc[i - 1, j]
+            div.iloc[i, j] = amt
+            if not adjusted:  # 権利落ち日から先を配当の分だけ下げる
+                close.iloc[i:, j] -= amt
+    close["^N"] = 100.0
+    return close, div
+
+
+def test_adjust_check_tells_unadjusted_from_adjusted():
+    u = dc.adjust_check(_St(*_panel(False)), "^N")
+    a = dc.adjust_check(_St(*_panel(True)), "^N")
+    assert u["ex_day"]["fit"]["verdict"] == "未調整" and abs(u["ex_day"]["fit"]["slope"] + 1) < 0.2
+    assert a["ex_day"]["fit"]["verdict"] == "調整済み"
+    assert u["day_before_ex"]["fit"]["verdict"] == "調整済み"  # 前日は下がらない（対照）

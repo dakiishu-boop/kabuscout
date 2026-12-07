@@ -12,8 +12,10 @@ from kabuscout import ledger, snapshot
 @pytest.fixture(autouse=True)
 def _clear_fp():
     ledger.set_data_fp(None)
+    snapshot._MEMO.clear()
     yield
     ledger.set_data_fp(None)
+    snapshot._MEMO.clear()
 
 
 def _df(days=5, codes=("1001", "1002")):
@@ -79,3 +81,42 @@ def test_ledger_rows_carry_data_fingerprint(tmp_path):
 
 def test_failure_does_not_raise(tmp_path):
     assert snapshot.check_and_record({"data": {"db_path": tmp_path / "no" / "x.db"}}, _df(), "a") == {}
+
+
+def test_outcomes_filled_later_are_not_a_rewrite(tmp_path):
+    """結果の列（ret・label・complete・約定値）が翌日以降に埋まるのは書き換えではない（レビューの指摘1）。"""
+    cfg = _cfg(tmp_path)
+    df = _df(5).assign(ret=np.nan, label=0, complete=False, entry=np.nan)
+    first = df[df["date"] <= df["date"].unique()[3]].copy()
+    first.loc[first.index[:4], ["ret", "complete", "entry"]] = [0.01, True, 100.0]
+    snapshot.check_and_record(cfg, first, "a")
+    later = df.copy()
+    later.loc[later.index[:8], ["ret", "complete", "entry"]] = [0.01, True, 100.0]  # 結果が埋まった
+    r = snapshot.check_and_record(cfg, later, "b")
+    assert r["compared_with"]["same"] is True and r["compared_with"]["by"] == "inputs_sha256"
+    assert not (tmp_path / "snapshots").exists()
+
+
+def test_snapshots_keep_at_most_max(tmp_path):
+    cfg = _cfg(tmp_path)
+    df = _df(12)
+    days = df["date"].unique()
+    for k in range(3, 12):
+        part = df[df["date"] <= days[k]].copy()
+        part["a"] = part["a"] + k  # 毎回、過去の行が変わる
+        snapshot.check_and_record(cfg, part, f"r{k}")
+    assert len(list((tmp_path / "snapshots").glob("*.parquet"))) == snapshot.MAX_SNAPSHOTS
+
+
+def test_same_table_twice_in_one_run_is_recorded_once(tmp_path):
+    cfg = _cfg(tmp_path)
+    df = _df()
+    snapshot.check_and_record(cfg, df, "backtest")
+    assert snapshot.check_and_record(cfg, df, "backtest") == {}
+    assert len(snapshot.history(cfg)) == 1 and ledger.trial_row("x", {}, None, 1, {})["data"]["rows"] == 10
+
+
+def test_failure_clears_old_fingerprint(tmp_path):
+    ledger.set_data_fp(dict(rows=1, sha256="x"))
+    snapshot.check_and_record({"data": {"db_path": tmp_path / "no" / "x.db"}}, _df(), "a")
+    assert "data" not in ledger.trial_row("x", {}, None, 1, {})

@@ -12,7 +12,7 @@
    (i)   今の計算（配当なし）
    (ii)  (i) に、保有中に権利落ち日が来た取引の配当（1株あたり ÷ 約定値）を足す
    (iii) (ii) の配当から 20.315% の税を引く
-   保有中 = 約定日（シグナルの翌営業日）の翌営業日から決済日までに権利落ち日がある（約定日の前日までが権利付き最終日なら受け取れる）。
+   保有中 = 約定日（シグナルの翌営業日）の翌営業日から決済日までに権利落ち日がある（権利付き最終日＝権利落ち日の前営業日が約定日以降で、決済が権利落ち日以降なら受け取れる）。
 4. 手計算の3例: 2019・2022・2025年それぞれで、保有中に権利落ち日がある最初の取引（日付順で最初。結果を見て選ばない）。
 シグナル表は、今のコード（PR 63: 権利落ち日までの日数を JPX の営業日で数える）で作り直す。
 """
@@ -35,12 +35,34 @@ TAX = 0.20315
 EXAMPLE_YEARS = (2019, 2022, 2025)
 
 
-def adjust_check(store) -> dict:
+# 判定の線（結果を見る前に決めた。2026-12-08 夜間 フェーズ2）: 市場の動きを引いた騰落の、配当利回りへの傾き
+#   −1.3〜−0.7 → 配当で調整されていない株価（権利落ち日に配当の分だけ下がる）、−0.3〜+0.3 → 調整済み、それ以外 → 判定できない
+UNADJ_RANGE, ADJ_RANGE = (-1.3, -0.7), (-0.3, 0.3)
+
+
+def slope_test(r: np.ndarray, y: np.ndarray) -> dict:
+    """r = a + b·y の最小二乗。b と標準誤差、判定。"""
+    n = len(r)
+    if n < 3:
+        return dict(n=n, slope=None, se=None, verdict="判定できない")
+    X = np.column_stack([np.ones(n), y])
+    beta, *_ = np.linalg.lstsq(X, r, rcond=None)
+    resid = r - X @ beta
+    s2 = resid @ resid / (n - 2)
+    se = float(np.sqrt(s2 * np.linalg.inv(X.T @ X)[1, 1]))
+    b = float(beta[1])
+    v = ("未調整" if UNADJ_RANGE[0] <= b <= UNADJ_RANGE[1] else "調整済み" if ADJ_RANGE[0] <= b <= ADJ_RANGE[1] else "判定できない")
+    return dict(n=n, slope=b, se=se, intercept=float(beta[0]), verdict=v)
+
+
+def adjust_check(store, proxy: str | None = None) -> dict:
+    """全銘柄の権利落ち日（と対照の前日）の騰落を、配当利回りに回帰する。市場の動き（proxy の騰落）を引いてから。"""
     px = store.load(fields=["close"])["close"]
     dv = store.load_dividends()
-    dv = dv.reindex(columns=px.columns)
+    dv = dv.reindex(columns=[c for c in dv.columns if c in px.columns])
     cal = px.index
-    res = {}
+    mk = px[proxy].pct_change() if proxy and proxy in px.columns else pd.Series(0.0, index=cal)
+    res = dict(market=proxy if proxy and proxy in px.columns else None, unadjusted_range=UNADJ_RANGE, adjusted_range=ADJ_RANGE)
     for name, shift in (("ex_day", 0), ("day_before_ex", 1)):
         rs, ys = [], []
         for code in dv.columns:
@@ -48,24 +70,24 @@ def adjust_check(store) -> dict:
             s = s[s > 0]
             if s.empty:
                 continue
-            c = px[code]
+            c = px[code].to_numpy("float64")
             for d, amt in s.items():
-                i = cal.searchsorted(d)  # 休場日などで暦に無ければ次の営業日
-                i -= shift
+                i = int(cal.searchsorted(d)) - shift  # 休場日などで暦に無ければ次の営業日
                 if i < 1 or i >= len(cal):
                     continue
-                p0, p1 = c.iloc[i - 1], c.iloc[i]
+                p0, p1 = c[i - 1], c[i]
                 if not (np.isfinite(p0) and np.isfinite(p1)) or p0 <= 0:
                     continue
                 y = float(amt) / float(p0)
-                if 0 < y < 0.2:
-                    rs.append(p1 / p0 - 1)
+                m = mk.iloc[i]
+                if 0 < y < 0.2 and np.isfinite(m):
+                    rs.append(p1 / p0 - 1 - m)
                     ys.append(y)
         r, y = np.array(rs), np.array(ys)
-        slope = float(np.polyfit(y, r, 1)[0]) if len(r) > 2 else None
         hi = y >= 0.02
-        res[name] = dict(events=int(len(r)), mean_ret=float(r.mean()), mean_yield=float(y.mean()), slope_ret_on_yield=slope,
-                         yield_ge_2pct=dict(events=int(hi.sum()), mean_ret=float(r[hi].mean()) if hi.any() else None,
+        res[name] = dict(events=int(len(r)), mean_excess_ret=float(r.mean()) if len(r) else None,
+                         mean_yield=float(y.mean()) if len(y) else None, fit=slope_test(r, y),
+                         yield_ge_2pct=dict(events=int(hi.sum()), mean_excess_ret=float(r[hi].mean()) if hi.any() else None,
                                             mean_yield=float(y[hi].mean()) if hi.any() else None))
     return res
 
@@ -98,8 +120,12 @@ def attach_dividends(t: pd.DataFrame, closes: np.ndarray, cal: pd.DatetimeIndex,
         div_amt[j] = amt[m].sum()
         for e, a in zip(idx[m], amt[m]):
             k = int(e - ti[j])  # 何日目（1 = 約定日）。k >= 2
-            prev = closes[k - 2, j]
-            prev = prev if np.isfinite(prev) and prev > 0 else entry[j]
+            prev = np.nan
+            for kk in range(k - 2, -1, -1):  # 欠けていれば前の日の終値（ledger.trade_steps と同じ前詰め）
+                if np.isfinite(closes[kk, j]) and closes[kk, j] > 0:
+                    prev = closes[kk, j]
+                    break
+            prev = prev if np.isfinite(prev) else entry[j]
             div_step[k - 1, j] += a / prev
         ex_info[j] = [str(cal[e].date()) for e in idx[m]]
     return div_amt, div_step, ex_info
@@ -121,7 +147,7 @@ def main(out: str) -> None:
     th = gates.thresholds()
     store = PriceStore(cfg["data"]["price_dir"])
     con = connect(cfg["data"]["db_path"])
-    res = dict(adjust_check=adjust_check(store))
+    res = dict(adjust_check=adjust_check(store, cfg["universe"]["market_proxy"]))
     print("adjust_check", json.dumps(res["adjust_check"]), flush=True)
 
     pl = pool.build_full(store, cfg, pd.read_sql("SELECT * FROM universe", con))

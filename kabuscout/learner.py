@@ -372,6 +372,8 @@ def order_rows(d: pd.DataFrame, order=None) -> pd.DataFrame:
     if order is None:
         return d.sort_values("date").reset_index(drop=True)
     d = d.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
+    if d.duplicated(["date", "code"]).any():  # 一意でなければ、同じ (日付, 銘柄) の行の並びは入力しだいになる
+        log.warning("学習の行に (日付, 銘柄) の重複が %d 行あります。並びが完全には決まりません", int(d.duplicated(["date", "code"]).sum()))
     if order == "stable":
         return d
     rng = np.random.default_rng(int(order))

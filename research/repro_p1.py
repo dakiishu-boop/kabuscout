@@ -7,7 +7,7 @@
 
   python research/repro_p1.py pools OUT            # 3つのシグナル表の違い（行・列ごと・権利取りのシグナル）
   python research/repro_p1.py seed VARIANT SEED OUT # 本番と同じ設定の過去ペーパートレード（walk_forward → simulate）1つの種
-  python research/repro_p1.py compare DIR          # 手元で: ダウンロードした結果を並べる
+  python research/repro_p1.py compare DIR [OUT]    # seed・pools の成果物を 12/6 の stop_seeds.json と突き合わせる（lab_p1c.yml）
 """
 from __future__ import annotations
 
@@ -137,8 +137,76 @@ def seed(variant: str, s: int, out: str) -> None:
     print("=====SEED_END=====")
 
 
+def _seed_files(D: Path, kind: str, variant: str, s: int) -> Path | None:
+    hits = sorted(D.rglob(f"{kind}_{variant}_{s}.*"))
+    return hits[0] if hits else None
+
+
+def compare(d: str, out: str | None = None) -> dict:
+    """seed の成果物（p1-* を1つのフォルダに落としたもの）と、12/6 の stop_seeds.json（pools の成果物に写したもの）を突き合わせる。
+    - 12/6 の結果（stop_seeds.json の年率・最大下落・取引数）と、各方式の各種の数字が完全に一致するか
+    - cached_old（12/6 の表そのもの）と fresh_new（PR 63 のコード）: 毎日の資産・取引・予測が最初に違う日と、違う銘柄・日付"""
+    D = Path(d)
+    ss = json.loads(next(D.rglob("stop_seeds.json")).read_text())
+    ref = {int(r["seed"]): r for r in ss["seeds"]}
+    res = dict(stop_seeds_created=ss.get("created"), stop_seeds_pool_version=ss.get("pool_version"), seeds={})
+    for s in sorted(ref):
+        row = dict(ref={k: ref[s].get(k) for k in ("cagr", "max_dd", "trades", "worst_year")})
+        st = {}
+        for v in ("cached_old", "fresh_old", "fresh_new"):
+            f = _seed_files(D, "stats", v, s)
+            if f is None:
+                st[v] = None
+                continue
+            x = json.loads(f.read_text())
+            st[v] = dict(cagr=x["cagr"], max_dd=x["max_dd"], trades=x["trades"], sharpe=x["sharpe"], worst_year=x["worst_year"],
+                         preds_hash=x["preds_hash"], pool_rows=x["pool_rows"], end=x["end"],
+                         equal_to_ref=all(x[k] == ref[s][k] for k in ("cagr", "max_dd", "trades")))
+        row["runs"] = st
+        # cached_old と fresh_new の詳しい違い
+        det = {}
+        for a, b in (("cached_old", "fresh_new"), ("cached_old", "fresh_old"), ("fresh_old", "fresh_new")):
+            fa, fb = _seed_files(D, "equity", a, s), _seed_files(D, "equity", b, s)
+            if fa is None or fb is None:
+                continue
+            ea = pd.read_csv(fa, index_col=0, parse_dates=True).iloc[:, 0]
+            eb = pd.read_csv(fb, index_col=0, parse_dates=True).iloc[:, 0]
+            j = pd.concat([ea, eb], axis=1, keys=["a", "b"])
+            ne = j[~np.isclose(j["a"], j["b"], rtol=0, atol=0, equal_nan=True)]
+            pa = pd.read_csv(_seed_files(D, "preds", a, s), dtype={"code": str}, parse_dates=["date"])
+            pb = pd.read_csv(_seed_files(D, "preds", b, s), dtype={"code": str}, parse_dates=["date"])
+            m = pa.merge(pb, on=["date", "code"], how="outer", suffixes=("_a", "_b"), indicator=True)
+            both = m[m["_merge"] == "both"]
+            pdiff = both[both["prob_a"] != both["prob_b"]]
+            ta = pd.read_csv(_seed_files(D, "trades", a, s), parse_dates=["date"])
+            tb = pd.read_csv(_seed_files(D, "trades", b, s), parse_dates=["date"])
+            ka = set(zip(ta["date"], ta["net"].round(12)))
+            kb = set(zip(tb["date"], tb["net"].round(12)))
+            only_rows = m[m["_merge"] != "both"]
+            det[f"{a}_vs_{b}"] = dict(
+                equity_days=len(j), equity_days_differ=len(ne), equity_first_differ=str(ne.index.min().date()) if len(ne) else None,
+                equity_end=[float(ea.iloc[-1]), float(eb.iloc[-1])],
+                preds_rows=[len(pa), len(pb)], preds_only_a=int((m["_merge"] == "left_only").sum()),
+                preds_only_b=int((m["_merge"] == "right_only").sum()), preds_differ=len(pdiff),
+                preds_first_differ=str(pdiff["date"].min().date()) if len(pdiff) else None,
+                preds_differ_by_year={str(k): int(v) for k, v in pdiff["date"].dt.year.value_counts().sort_index().items()},
+                preds_only_examples=[(str(r.date.date()), r.code, r._merge) for r in only_rows.head(10).itertuples()],
+                trades=[len(ta), len(tb)], trades_only_a=len(ka - kb), trades_only_b=len(kb - ka),
+                trades_first_differ=str(min(d for d, _ in (ka ^ kb)).date()) if ka ^ kb else None)
+        row["detail"] = det
+        res["seeds"][s] = row
+    if out:
+        Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=1, default=str))
+    print("=====COMPARE_BEGIN=====")
+    print(json.dumps(res, ensure_ascii=False, default=str))
+    print("=====COMPARE_END=====")
+    return res
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "pools":
         pools(sys.argv[2])
     elif sys.argv[1] == "seed":
         seed(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    elif sys.argv[1] == "compare":
+        compare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)

@@ -27,7 +27,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 LAST_DAY = pd.Timestamp("2026-12-07")
-STOP_LINE_1 = 0.289  # 本番の1段目（§117、種7つの最悪。data/stop_seeds.json）。読むだけ
+STOP_LINE_1 = 0.289  # 本番の1段目（§117、種7つの最悪）。aggregate でキャッシュの stop_seeds.json の値と照らす（読むだけ）
+SEEDS, ORDERS = (42, 43, 44, 45, 46, 47), (1, 2, 3, 4, 5)
 DPY = 252
 HOLDOUT = 0.30
 
@@ -136,7 +137,9 @@ def run(seed: int, order: int, pool_file: str, out: str) -> None:
 
 
 def aggregate(d: str, out: str) -> None:
-    """フェーズ5の分布とフェーズ6のゲート判定。N・V は今の台帳（キャッシュ B の data/trials.jsonl）から、N は今のまま（+1 しない）。"""
+    """フェーズ5の分布とフェーズ6のゲート判定。N・V は KABUSCOUT_TRIALS の台帳（ワークフローではフェーズ3の後の写し
+    research/ledger_snapshots/trials_393c2c5.jsonl）＋キャッシュ B の DB の研究ループの口座の試行から。N は今のまま（+1 しない）。
+    参考にキャッシュ B の data/trials.jsonl での N・V も出す。"""
     import gates
     from kabuscout import ledger
     from kabuscout.db import connect
@@ -146,12 +149,20 @@ def aggregate(d: str, out: str) -> None:
     runs = [json.loads(p.read_text()) for p in sorted(D.rglob("stats_s*_o*.json"))]
     prep_res = json.loads(next(D.rglob("prep.json")).read_text())
     fps = {(r["data"]["dataset"]["sha256"], r["data"]["dataset"]["rows"]) for r in runs}
-    res = dict(runs=len(runs), data_fingerprint=prep_res["dataset"], all_runs_same_data=fps == {(prep_res["dataset"]["sha256"], prep_res["dataset"]["rows"])})
+    have = [(r["seed"], r["order"]) for r in runs]
+    missing = [(s, o) for s in SEEDS for o in ORDERS if (s, o) not in have]
+    same = fps == {(prep_res["dataset"]["sha256"], prep_res["dataset"]["rows"])}
+    res = dict(runs=len(runs), missing=missing, duplicated=len(have) != len(set(have)), data_fingerprint=prep_res["dataset"],
+               all_runs_same_data=same, incomplete=bool(missing) or len(have) != len(set(have)) or not same)
     depth = [-r["max_dd"] for r in runs]
     res["dist"] = dict(max_dd_depth=dist(depth), sharpe_annual=dist([r["sharpe_annual"] for r in runs]),
                        t_stat=dist([r["t_stat"] for r in runs]), last30_sharpe_annual=dist([r["last30_sharpe_annual"] for r in runs]),
                        cagr=dist([r["cagr"] for r in runs]))
-    res["stop_line_1"] = dict(line=STOP_LINE_1, percentile=depth_rank(depth, STOP_LINE_1),
+    sf = Path(cfg["data"]["db_path"]).parent / "stop_seeds.json"
+    cache_worst = json.loads(sf.read_text()).get("worst_dd") if sf.exists() else None
+    res["stop_line_1"] = dict(line=STOP_LINE_1, cache_stop_seeds_worst_dd=cache_worst,
+                              conditions_differ="28.9% は 12/6 のデータ・古いコードの表・本番の既定の並びの種7つの最悪。"
+                                                "ここの30回は 12/7 のデータ・PR 63 で作り直した表・並び1〜5", percentile=depth_rank(depth, STOP_LINE_1),
                               candidates={f"p{int(q * 100)}": float(np.quantile(depth, q)) for q in (0.90, 0.95, 0.99)},
                               note="提案のみ。本番の線は変えない。99%点は30回では一番深い値の近くの補間になる")
 
@@ -160,6 +171,15 @@ def aggregate(d: str, out: str) -> None:
     V, nv = ledger.sharpe_variance(rows)
     n = ledger.n_trials(cfg, rows=rows, con=connect(cfg["data"]["db_path"]))
     N = n["N"]
+    other = {}
+    bpath = Path(cfg["data"]["db_path"]).parent / "trials.jsonl"
+    if bpath.exists():
+        os.environ["KABUSCOUT_TRIALS"], keep = str(bpath), os.environ.get("KABUSCOUT_TRIALS")
+        rb = ledger.read(cfg)
+        other = dict(path="キャッシュ B の data/trials.jsonl", V=ledger.sharpe_variance(rb)[0], V_rows=ledger.sharpe_variance(rb)[1],
+                     N=ledger.n_trials(cfg, rows=rb, con=connect(cfg["data"]["db_path"]))["N"])
+        if keep is not None:
+            os.environ["KABUSCOUT_TRIALS"] = keep
     look = dict(ok=prep_res["truncation_ok"], by_strategy={k: v["ok"] for k, v in prep_res["truncation"].items()})
     per = []
     for r in runs:
@@ -173,15 +193,16 @@ def aggregate(d: str, out: str) -> None:
         per.append(dict(seed=r["seed"], order=r["order"], **{k: dict(result=e["gates"][k]["result"],
                     value=e["gates"][k]["value"] if k != "G1" else None) for k in gates.ORDER}))
     pass_rate = {k: float(np.mean([p[k]["result"] == "PASS" for p in per])) for k in gates.ORDER}
-    med = {k: (float(np.median([p[k]["value"] for p in per if p[k]["value"] is not None]))
-               if k != "G1" and any(p[k]["value"] is not None for p in per) else None) for k in gates.ORDER}
+    # 計算できなかった実行（value が None・非有限）は「一番悪い値」として中央値に入れる（良い側に寄せない）
+    med = {k: (float(np.median([p[k]["value"] if p[k]["value"] is not None and np.isfinite(p[k]["value"]) else -np.inf for p in per]))
+               if k != "G1" and per else None) for k in gates.ORDER}
     need = dict(G2=lambda v: v >= th["G2_min_trades"], G3=lambda v: v > 0, G4=lambda v: v >= th["G4_min_sharpe_annual"],
                 G5=lambda v: v >= th["G5_min_positive"], G6=lambda v: v > th["G6_min_t"], G7=lambda v: v >= th["G7_min_dsr"])
     median_verdict = {"G1": "PASS" if look["ok"] else "FAIL"}
     for k, f in need.items():
-        median_verdict[k] = "PASS" if med[k] is not None and f(med[k]) else "FAIL"
+        median_verdict[k] = "PASS" if med[k] is not None and np.isfinite(med[k]) and f(med[k]) else "FAIL"
     failed = [k for k in gates.ORDER if median_verdict[k] != "PASS"]
-    res["gates"] = dict(N=N, N_detail=n, V=V, V_rows=nv, median_value=med, median_verdict=median_verdict,
+    res["gates"] = dict(N=N, N_detail=n, V=V, V_rows=nv, reference_ledger=other, median_value=med, median_verdict=median_verdict,
                         verdict="approved" if not failed else "rejected", failed_gates=failed, pass_rate=pass_rate,
                         per_run=per, note="中央値の判定: ゲートごとに30回の値の中央値を合格条件と比べる（G1 は全実行で同じ打ち切りテスト）。"
                                           "G5 は 6窓中のプラスの窓の数の中央値")

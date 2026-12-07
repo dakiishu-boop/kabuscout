@@ -3,8 +3,10 @@
 - 本番の AI の過去ペーパートレード（backtest.run・seed_drawdowns）とゲート（gates）の実行のたびに、入力の表（dataset）の指紋を
   data/data_fingerprints.jsonl に1行足し、ログに出し、試行台帳の行にも書く（ledger.set_data_fp）。
 - SHA256 は中身から計算する（日付・銘柄で安定に並べ替えてから pandas の行ハッシュを取る）。保存の形式や圧縮には左右されない。
-- 過去の記録と比べる: 前の記録の最終日付までの行だけで指紋を取り直し、前の記録と行数か SHA256 が違えば
+- 過去の記録と比べる: 前の記録の最終日付までの行だけで「入力の指紋」（売買の結果の列 OUTCOME_COLS と "_" で始まる作業用の列を
+  除いた SHA256。結果は翌日以降に埋まるので、比べると毎日違ってしまう）を取り直し、前の記録と行数か入力の指紋が違えば
   「過去のデータが書き換わった」として警告し、その時の表を data/snapshots/<最終日付>.parquet に保存する（合う時は保存しない）。
+  同じ最終日付どうしなら、全部の列の SHA256 で比べる。
   注意（§126 (d)）: 毎日の実行は直近200日のシグナル表を作り直すので、breadth25 などの値が少し変わり、この警告は出やすい。
   保存は最大 MAX_SNAPSHOTS 個まで（古いものから消す）。
 """
@@ -23,6 +25,9 @@ log = logging.getLogger(__name__)
 FP_FILE = "data_fingerprints.jsonl"
 SNAP_DIR = "snapshots"
 MAX_SNAPSHOTS = 4
+# 結果が後から埋まる列（learner.label が付ける。約定値も翌営業日に決まる）
+OUTCOME_COLS = ("entry", "tp", "sl", "label", "ret", "exit_days", "complete")
+_MEMO: dict = {}
 
 
 def frame_sha256(df: pd.DataFrame) -> str:
@@ -36,9 +41,15 @@ def frame_sha256(df: pd.DataFrame) -> str:
     return h.hexdigest()
 
 
+def inputs_only(df: pd.DataFrame) -> pd.DataFrame:
+    return df[[c for c in df.columns if c not in OUTCOME_COLS and not str(c).startswith("_")]]
+
+
 def fingerprint(df: pd.DataFrame, upto=None) -> dict:
+    """sha256: 全部の列、inputs_sha256: 結果の列を除いた列（過去の行が書き換わったかの比較に使う）。"""
     d = df if upto is None else df[df["date"] <= pd.Timestamp(upto)]
-    return dict(last_date=str(pd.Timestamp(d["date"].max()).date()) if len(d) else None, rows=int(len(d)), sha256=frame_sha256(d))
+    return dict(last_date=str(pd.Timestamp(d["date"].max()).date()) if len(d) else None, rows=int(len(d)),
+                sha256=frame_sha256(d), inputs_sha256=frame_sha256(inputs_only(d)))
 
 
 def _dir(cfg: dict) -> Path:
@@ -70,9 +81,14 @@ def _save_snapshot(cfg: dict, df: pd.DataFrame, last_date: str) -> str:
 
 
 def check_and_record(cfg: dict, df: pd.DataFrame, label: str, now: datetime | None = None) -> dict:
-    """指紋を取り、前の記録と比べ、記録する。失敗しても本番の処理は止めない（例外は外に出さず警告だけ）。"""
+    """指紋を取り、前の記録と比べ、記録する。失敗しても本番の処理は止めない（例外は外に出さず警告だけ）。
+    同じ表（同じオブジェクト・同じ行数）で同じ実行の中で2回目以降に呼ばれたら、計算も記録もしない。"""
+    from . import ledger
+    key = (id(df), len(df), label)
+    if key in _MEMO:
+        ledger.set_data_fp(_MEMO[key])
+        return {}
     try:
-        from . import ledger
         fp = fingerprint(df)
         rec = dict(created=(now or datetime.now(timezone.utc)).isoformat(timespec="seconds"), label=label,
                    git_commit=ledger.git_commit(), **fp)
@@ -80,18 +96,30 @@ def check_and_record(cfg: dict, df: pd.DataFrame, label: str, now: datetime | No
         prev = [h for h in hist if fp["last_date"] and h["last_date"] <= fp["last_date"]]
         if prev:
             p = prev[-1]
-            again = fp if p["last_date"] == fp["last_date"] else fingerprint(df, upto=p["last_date"])
-            same = again["rows"] == p["rows"] and again["sha256"] == p["sha256"]
-            rec["compared_with"] = dict(created=p.get("created"), label=p.get("label"), last_date=p["last_date"], same=same)
+            if p["last_date"] == fp["last_date"]:
+                same, kind, mine, theirs = fp["rows"] == p["rows"] and fp["sha256"] == p["sha256"], "sha256", fp, p
+            else:
+                again = fingerprint(df, upto=p["last_date"])
+                ref = p.get("inputs_sha256")
+                same = ref is None or (again["rows"] == p["rows"] and again["inputs_sha256"] == ref)
+                kind, mine, theirs = "inputs_sha256", again, p
+            rec["compared_with"] = dict(created=p.get("created"), label=p.get("label"), last_date=p["last_date"], same=same, by=kind)
             if not same:
-                rec["snapshot"] = _save_snapshot(cfg, df, fp["last_date"])
-                log.warning("データの指紋が過去の記録と合いません（%s までの行: 記録 %d行 %s… → 今 %d行 %s…）。表を %s に保存しました",
-                            p["last_date"], p["rows"], p["sha256"][:12], again["rows"], again["sha256"][:12], rec["snapshot"])
+                log.warning("データの指紋が過去の記録と合いません（%s までの行、%s: 記録 %d行 %s… → 今 %d行 %s…）",
+                            p["last_date"], kind, theirs["rows"], str(theirs.get(kind))[:12], mine["rows"], str(mine.get(kind))[:12])
+                try:
+                    rec["snapshot"] = _save_snapshot(cfg, df, fp["last_date"])
+                    log.warning("その時の表を %s に保存しました", rec["snapshot"])
+                except Exception as e:
+                    log.warning("表の保存に失敗: %s", e)
         with open(_dir(cfg) / FP_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         ledger.set_data_fp(fp)
+        _MEMO.clear()
+        _MEMO[key] = fp
         log.info("データの指紋（%s）: 最終日 %s・%d行・SHA256 %s", label, fp["last_date"], fp["rows"], fp["sha256"])
         return rec
     except Exception as e:  # 記録の失敗で本番を止めない
+        ledger.set_data_fp(None)
         log.warning("データの指紋の記録に失敗: %s", e)
         return {}

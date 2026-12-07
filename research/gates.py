@@ -113,9 +113,15 @@ class Candidate:
     lookahead: dict | None = None  # truncation_test の結果（無ければ G1 は FAIL）
     note: str = ""
     extra: dict = field(default_factory=dict)
+    daily: pd.Series | None = None  # 口座の日次損益（本番の AI など）。渡すと G4〜G7 はこれで判定する（closes は使わない）
+    entry_next_day: bool | None = None  # 取引の記録に判定日が無いとき、作りで翌営業日の寄付に決まっているなら True
 
 
 def _daily(c: Candidate, cost: float) -> pd.Series:
+    if c.daily is not None:
+        d = c.daily.astype("float64")
+        nz = np.flatnonzero(d.to_numpy() != 0)
+        return d.iloc[nz[0]:nz[-1] + 1] if len(nz) else d.iloc[:0]
     cal = pd.DatetimeIndex(c.calendar)
     t = c.trades
     e = cal.get_indexer(pd.DatetimeIndex(t["entry_date"]))
@@ -147,10 +153,13 @@ def evaluate(c: Candidate, N: int, V: float | None, th: dict | None = None, now:
     g = {}
 
     # G1 先読みなし
-    cal = pd.DatetimeIndex(c.calendar)
-    si = cal.get_indexer(pd.DatetimeIndex(t["signal_date"]))
-    ei = cal.get_indexer(pd.DatetimeIndex(t["entry_date"]))
-    timing_ok = bool(len(t)) and bool(((si >= 0) & (ei == si + 1)).all())
+    if c.entry_next_day is not None:
+        timing_ok = bool(c.entry_next_day)
+    else:
+        cal = pd.DatetimeIndex(c.calendar)
+        si = cal.get_indexer(pd.DatetimeIndex(t["signal_date"]))
+        ei = cal.get_indexer(pd.DatetimeIndex(t["entry_date"]))
+        timing_ok = bool(len(t)) and bool(((si >= 0) & (ei == si + 1)).all())
     trunc_ok = bool(c.lookahead and c.lookahead.get("ok"))
     g["G1"] = _gate(timing_ok and trunc_ok, dict(entry_next_day=timing_ok, truncation=trunc_ok),
                     "約定がすべてシグナルの翌営業日・打ち切りテストで一致", truncation_detail=c.lookahead)

@@ -34,7 +34,7 @@ from .db import connect
 def main(argv=None):
     warnings.filterwarnings("ignore")
     ap = argparse.ArgumentParser(prog="kabuscout")
-    ap.add_argument("command", choices=["daily", "train", "notify-test", "status", "site", "research", "backtest", "edinet", "jquants", "evaluate-jquants", "survivorship", "tdnet", "evaluate-edinet", "prices", "evaluate-forecast", "tdnet-xbrl", "tdnet-reasons", "research-ai", "flows", "backup", "restore", "backup-drill", "remind-push", "shadow-due", "shadow-train", "fill", "fills", "stop-seeds"])
+    ap.add_argument("command", choices=["daily", "train", "notify-test", "status", "site", "research", "backtest", "edinet", "jquants", "evaluate-jquants", "survivorship", "tdnet", "evaluate-edinet", "prices", "evaluate-forecast", "tdnet-xbrl", "tdnet-reasons", "research-ai", "flows", "backup", "restore", "backup-drill", "remind-push", "shadow-due", "shadow-train", "fill", "fills", "stop-seeds", "gates"])
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--retrain", action="store_true")
     ap.add_argument("--no-notify", action="store_true")
@@ -88,6 +88,11 @@ def main(argv=None):
         run_research(cfg, research=a.command != "backtest", trials=a.trials, budget_min=a.budget_min,
                      notify_on=not a.no_notify, collect=not a.no_collect, part="ai" if a.command == "research-ai" else "main")
 
+    elif a.command == "gates":  # 戦略検証ゲート: 既存の13本と本番のAIを、パラメータを変えずに通す（research/gates_existing.py）
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))
+        import gates_existing
+        gates_existing.main(cfg)
     elif a.command == "stop-seeds":  # 止める線の1段目に使う、複数の種の最悪の最大下落（§117。クラウドで約2時間）
         from .pipeline import run_stop_seeds
         run_stop_seeds(cfg, notify_on=not a.no_notify)

@@ -193,29 +193,60 @@ def main(out: str) -> None:
     s_i = ledger.series_stats(gates._daily(c, cost).to_numpy())
     res["check_i_equals_gates_daily"] = dict(gates=s_i, here=variants["i_current"]["t_stat"])
 
-    # 手計算の3例
-    ex = []
+    # 手計算の例（選び方は結果を見る前に決めた規則: 2019・2022・2025年それぞれで、約定日・銘柄コードの順で最初の取引）
     raw = store.load(codes=sorted(t["code"].unique()), fields=["open", "close"], clean=False, drop_closed=False)
-    for yr in EXAMPLE_YEARS:
-        cand = t[(t["div"] > 0) & (t["entry_date"].dt.year == yr)].sort_values(["entry_date", "code"])
-        if cand.empty:
-            continue
-        r = cand.iloc[0]
-        j = cand.index[0]
+    by_code = {}
+    for code in dv.columns:
+        sd = dv[code].dropna()
+        sd = sd[sd > 0]
+        if len(sd):
+            by_code[code] = sd
+    # 全取引: 約定日より後の最初の権利落ち日と、決済日との関係
+    nxt_gap = np.full(len(t), np.nan)
+    for j, (code, ti_, x_) in enumerate(zip(t["code"].to_numpy(), t["ti"].to_numpy(np.int64), t["exit_days"].to_numpy(np.int64))):
+        if code in by_code:
+            idx = P.cal.searchsorted(pd.DatetimeIndex(by_code[code].index))
+            after = idx[idx >= ti_ + 2]
+            if len(after):
+                nxt_gap[j] = after[0] - (ti_ + x_)  # 正 = 権利落ち日より前に決済（何営業日前か）
+    ok = np.isfinite(nxt_gap)
+    res["exit_vs_next_ex"] = dict(trades_with_next_ex=int(ok.sum()), exit_before_ex=int((nxt_gap[ok] > 0).sum()),
+                                  exit_on_or_after_ex=int((nxt_gap[ok] <= 0).sum()),
+                                  gap_days_quantiles={str(q): float(np.quantile(nxt_gap[ok], q)) for q in (0, 0.05, 0.5, 0.95, 1)} if ok.any() else None)
+
+    def one(j):
+        r = t.loc[j]
         code = r["code"]
         exit_date = P.cal[int(r["ti"]) + int(r["exit_days"])]
-        exd = pd.Timestamp(ex_info[j][0])
-        cl = raw["close"][code]
-        before_ex = cl[cl.index < exd].iloc[-1]
-        ex.append(dict(code=code, signal_date=str(r["signal_date"].date()), entry_date=str(r["entry_date"].date()),
-                       entry_open_store=float(raw["open"][code].get(r["entry_date"], np.nan)), entry_used=float(r["entry"]),
-                       ex_dates=ex_info[j], dividend_per_share=float(r["div"]), close_day_before_ex=float(before_ex),
-                       close_ex_day=float(cl.get(exd, np.nan)), exit_date=str(exit_date.date()), exit_days=int(r["exit_days"]),
-                       exit_price=float(r["entry"] * (1 + r["ret"])), close_exit_day=float(cl.get(exit_date, np.nan)),
-                       ret_code=float(r["ret"]),
-                       ret_with_div=float(r["ret"] + r["div"] / r["entry"]),
-                       ret_with_div_after_tax=float(r["ret"] + r["div"] * (1 - TAX) / r["entry"]),
-                       path_closes=[float(v) for v in closes[:int(r["exit_days"]), j]]))
+        cl, op = raw["close"][code], raw["open"][code]
+        e = dict(code=code, signal_date=str(r["signal_date"].date()), days_to_ex_at_signal=float(rows.loc[int(r["row"]), "days_to_ex"]),
+                 div_yield_at_signal=float(rows.loc[int(r["row"]), "div_yield"]),
+                 entry_date=str(r["entry_date"].date()), open_on_entry_date=float(op.get(r["entry_date"], np.nan)), entry_used=float(r["entry"]),
+                 exit_date=str(exit_date.date()), exit_days=int(r["exit_days"]), exit_price=float(r["entry"] * (1 + r["ret"])),
+                 close_on_exit_date=float(cl.get(exit_date, np.nan)), ret_code=float(r["ret"]),
+                 closes_while_held=[float(v) for v in closes[:int(r["exit_days"]), j]], dividend_received=float(r["div"]))
+        if code in by_code:
+            sd = by_code[code]
+            fut = sd[sd.index > r["entry_date"]]
+            if len(fut):
+                exd, amt = fut.index[0], float(fut.iloc[0])
+                before = cl[cl.index < exd].dropna()
+                e["next_ex_date"] = dict(date=str(exd.date()), dividend_per_share=amt,
+                                         close_day_before=float(before.iloc[-1]) if len(before) else None,
+                                         date_day_before=str(before.index[-1].date()) if len(before) else None,
+                                         close_ex_date=float(cl.get(exd, np.nan)))
+        return e
+
+    ex = []
+    try:
+        for yr in EXAMPLE_YEARS:
+            cand = t[t["entry_date"].dt.year == yr].sort_values(["entry_date", "code"])
+            if len(cand):
+                ex.append(dict(rule=f"{yr}年の最初の取引", **one(cand.index[0])))
+        for j in t.index[t["div"] > 0][:5]:
+            ex.append(dict(rule="保有中に権利落ち日があった取引（全部、最大5件）", **one(j)))
+    except Exception as e:  # 例の取り出しに失敗しても、3通りの数字は出す
+        ex.append(dict(error=repr(e)))
     res["examples"] = ex
     (o / "p2.json").write_text(json.dumps(res, ensure_ascii=False, indent=1, default=gates._jsonable))
     t.to_csv(o / "p2_trades.csv.gz", index=False)

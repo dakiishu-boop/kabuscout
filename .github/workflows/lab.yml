@@ -1,0 +1,40 @@
+# 研究用（作業ブランチだけ。ジャーナル §125）: 本番のキャッシュを読むだけで、保存・バックアップ・Web ページの更新はしない。
+# 本番（daily・weekly-research）の concurrency には入らないので、本番の実行を待たせたり取り消したりしない。
+name: lab
+
+on:
+  push:
+    branches: ["claude/project-thread-wq0k9v"]
+    paths: ["research/diag_125.py", ".github/workflows/lab.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with:
+          path: data
+          key: kabuscout-data-lab-${{ github.run_id }}
+          restore-keys: kabuscout-data-
+          fail-on-cache-miss: true
+      - name: Collect (§125)
+        env:
+          PYTHONWARNINGS: ignore
+        run: python research/diag_125.py collect lab_out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag125
+          path: lab_out
+          if-no-files-found: warn

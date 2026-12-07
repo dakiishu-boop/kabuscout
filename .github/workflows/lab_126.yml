@@ -1,0 +1,43 @@
+# 研究用（作業ブランチだけ。ジャーナル §126）: 12/6 と 12/7 のキャッシュを読むだけで比べる。保存・バックアップ・Web ページの更新はしない。
+# A = kabuscout-data-47656661657（12/6 の stop-seeds、§117 の数字を作った実行の後のデータ。§122 の実行もこれを読んで §117 を再現した）
+# B = kabuscout-data-47774660130（12/7 07:47 UTC の毎日の実行の後。§125 の lab が読んだもの）
+name: lab-126
+
+on:
+  push:
+    branches: ["claude/project-thread-wq0k9v"]
+    paths: [".github/workflows/lab_126.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: mv data data_a
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - run: mv data data_b
+      - run: python research/datadiff_126.py diff data_a data_b
+  seeds:
+    strategy:
+      matrix:
+        key: ["47656661657", "47774660130"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.key }}", fail-on-cache-miss: true}
+      - run: python research/datadiff_126.py seeds

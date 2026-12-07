@@ -34,7 +34,7 @@ from .db import connect
 def main(argv=None):
     warnings.filterwarnings("ignore")
     ap = argparse.ArgumentParser(prog="kabuscout")
-    ap.add_argument("command", choices=["daily", "train", "notify-test", "status", "site", "research", "backtest", "edinet", "jquants", "evaluate-jquants", "survivorship", "tdnet", "evaluate-edinet", "prices", "evaluate-forecast", "tdnet-xbrl", "tdnet-reasons", "research-ai", "flows", "backup", "restore", "backup-drill", "remind-push", "shadow-due", "shadow-train", "fill", "fills", "stop-seeds", "gates", "gates-report", "gates-g1-detail"])
+    ap.add_argument("command", choices=["daily", "train", "notify-test", "status", "site", "research", "backtest", "edinet", "jquants", "evaluate-jquants", "survivorship", "tdnet", "evaluate-edinet", "prices", "evaluate-forecast", "tdnet-xbrl", "tdnet-reasons", "research-ai", "flows", "backup", "restore", "backup-drill", "remind-push", "shadow-due", "shadow-train", "fill", "fills", "stop-seeds", "gates", "gates-report", "gates-g1-detail", "gates-rerun"])
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--retrain", action="store_true")
     ap.add_argument("--no-notify", action="store_true")
@@ -93,6 +93,11 @@ def main(argv=None):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))
         import gates_existing
         gates_existing.main(cfg)
+    elif a.command == "gates-rerun":  # バグ修正の後のゲートのやり直し（台帳に kind=bugfix_rerun で書く。N に数えない）
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))
+        import gates_existing
+        gates_existing.main(cfg, rerun=True)
     elif a.command == "gates-report":  # ゲートの判定の中身を読むだけ（試行台帳には書かない）
         from pathlib import Path
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))

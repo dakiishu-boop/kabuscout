@@ -31,6 +31,14 @@ def _ttm(dates: np.ndarray, amts: np.ndarray):
     return ttm, prev
 
 
+def jpx_business_days(start, n: int) -> pd.DatetimeIndex:
+    """start 以降の JPX の営業日を n 日分（土日・祝日・振替休日・12/31〜1/3 を除く）。"""
+    import jpholiday
+    days = pd.bdate_range(start, periods=n * 2 + 30)
+    ok = [not (jpholiday.is_holiday(d.date()) or (d.month == 12 and d.day == 31) or (d.month == 1 and d.day <= 3)) for d in days]
+    return days[ok][:n]
+
+
 def wide_features(div: pd.DataFrame, close: pd.DataFrame) -> dict[str, pd.DataFrame]:
     idx, cols = close.index, close.columns
     if div is None or div.empty:
@@ -60,8 +68,10 @@ def wide_features(div: pd.DataFrame, close: pd.DataFrame) -> dict[str, pd.DataFr
     # 次の権利落ち日の推定: 1年前の権利落ち日の「暦の上で1年後」。営業日数で数えると年によって数日ずれて、
     # 実際の権利落ち日をまたいでしまう（配当分の値下がりを拾ってしまう）ため、暦日で推定する。
     # 最新日でも先の推定日が見えるよう、未来側に営業日を足してから位置を求める（中身は過去の実績なので先読みではない）
+    # 足すのは JPX の営業日（土日・祝日・12/31〜1/3 を除く）。平日で足すと、データの最後の日の近く（＝本番の毎日の判定）だけ
+    # 祝日の分だけ日数が多くなり、過去の検証（実際の営業日で数える）と食い違っていた（ゲートの検証 B、2026-12-07）
     T = len(idx)
-    ext = idx.append(pd.bdate_range(idx[-1] + pd.Timedelta(days=1), periods=80))
+    ext = idx.append(jpx_business_days(idx[-1] + pd.Timedelta(days=1), 80))
     est = np.zeros((len(ext), len(cols)), dtype=bool)
     for c in cols:
         s_ = full[c]

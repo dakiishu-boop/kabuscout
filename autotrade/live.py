@@ -107,7 +107,7 @@ def usable_end(cfg: dict) -> tuple[pd.Timestamp, str]:
     store = PriceStore(cfg["data"]["price_dir"])
     proxy = cfg["universe"]["market_proxy"]
     p_last = store.load(fields=["close"], codes=[proxy])["close"][proxy].dropna().index[-1]
-    # 最新日は「どれかの銘柄に株価がある最後の日」（2026-11-27 は指数のETFに無く、3銘柄だけにあった）
+    # 最新日は「どれかの銘柄に株価がある最後の日」（2026-11-27 は日経平均（^N225）に無く、3銘柄だけにあった）
     c = store.load(start=(p_last - pd.Timedelta(days=40)).strftime("%Y-%m-%d"), fields=["close"])["close"]
     cnt = c.notna().sum(axis=1)
     cnt = cnt[(cnt > 0) & (cnt.index <= _cutoff())]  # JST 15:40 前は当日の途中経過の足を使わない（kabuscout と同じ）

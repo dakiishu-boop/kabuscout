@@ -295,12 +295,69 @@ def _download(codes: list[str], batch: int, **kw) -> dict:
             out[f] = df
         else:
             out[f] = pd.DataFrame()
+    out = fill_blank_close(out, batch)  # 下の dropna で、終値だけ空の日を丸ごと落とす前に埋める
     if not out["close"].empty:
         keep = out["close"].dropna(how="all", axis=1).columns
         out = {f: v.reindex(columns=keep).dropna(how="all", axis=0) if f == "close" else v.reindex(columns=keep)
                for f, v in out.items()}
         idx = out["close"].index
         out = {f: v.reindex(idx) for f, v in out.items()}
+    return out
+
+
+def _meta_last_price(codes: list[str], day: pd.Timestamp, batch: int = 0) -> dict[str, float]:
+    """Yahoo の日足の応答（v8 chart）の meta.regularMarketPrice（銘柄 → 値）。最後の取引の時刻が day の日のものだけ。
+    終値が空の時間帯もこの値は前の営業日の終値のまま残る（2026-12-02 夜の全銘柄の検証で 3,440 銘柄が正式な終値と一致・§125）。
+    yfinance 経由の1時間足の最後の値は使わない（2026-12-05 の夜の検証で正式な終値との一致は3割）。銘柄ごとに1回取る（8本ずつ並行）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from yfinance.data import YfData
+    tz = ZoneInfo("Asia/Tokyo")
+
+    def one(code):
+        for k in range(3):
+            try:
+                r = YfData().get(url=f"https://query2.finance.yahoo.com/v8/finance/chart/{ticker(code)}",
+                                 params={"range": "5d", "interval": "1d"}, timeout=30)
+                if r.status_code != 200:
+                    time.sleep(2 * (k + 1))
+                    continue
+                m = r.json()["chart"]["result"][0].get("meta", {})
+                px, t = m.get("regularMarketPrice"), m.get("regularMarketTime")
+                if px is None or t is None or datetime.fromtimestamp(t, tz).date() != day.date():
+                    return code, None
+                return code, float(px)
+            except Exception:
+                time.sleep(2 * (k + 1))
+        return code, None
+
+    with ThreadPoolExecutor(8) as ex:
+        return {c: v for c, v in ex.map(one, codes) if v is not None}
+
+
+def fill_blank_close(out: dict, batch: int, source=None) -> dict:
+    """Yahoo は日本時間 0:00〜6:40 ごろ、前の営業日の日足の終値だけを空にする（始値・高値・安値・出来高は残る。ジャーナル §125）。
+    最新の日がその形（始値がある銘柄の半分以上で終値が空）のときだけ、空の終値を Yahoo の meta の最後の取引の値で埋める
+    （_meta_last_price。最後の取引がその日のものだけ）。日足の終値があるときは何もしない。埋めた値は、後の実行の差分取得で Yahoo の正式な値に置き換わる（upsert は新しい値を優先）。"""
+    o, c = out.get("open", pd.DataFrame()), out.get("close", pd.DataFrame())
+    if o.empty or c.empty or o.dropna(how="all").empty:
+        return out
+    day = o.dropna(how="all").index.max()
+    has_open = o.loc[day].notna()
+    cl = c.reindex(index=[day], columns=o.columns).iloc[0]
+    blank = has_open & cl.isna()
+    n_open = int(has_open.sum())
+    if not n_open or int(blank.sum()) < max(3, 0.5 * n_open):
+        return out
+    codes = [str(x) for x in blank[blank].index]
+    got = (source or _meta_last_price)(codes, day, batch)
+    fill = pd.Series(got, dtype="float64").reindex(codes).dropna()
+    c = c.reindex(index=c.index.union([day]), columns=c.columns.union(fill.index))
+    if len(fill):
+        c.loc[day, fill.index] = fill.astype("float32").to_numpy()
+    out = dict(out)
+    out["close"] = c
+    log.warning("%s の日足の終値が %d/%d 銘柄で空（Yahoo の夜中の切り替え・ジャーナル §125）。最後の取引の値（meta）で %d 銘柄を埋めました",
+                day.date(), int(blank.sum()), n_open, len(fill))
     return out
 
 

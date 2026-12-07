@@ -19,20 +19,28 @@ def _ledger_path(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- 簡易版の日次系列
-def test_daily_returns_spreads_each_trade_over_its_holding_days():
-    # 取引A: 1日目から2日間 +2%（1日 +1%）、取引B: 2日目から1日 −4%
-    d = ledger.daily_returns([1, 2], [2, 1], [0.02, -0.04], 5)
-    assert np.allclose(d, [0.0, 0.01, (0.01 - 0.04) / 2, 0.0, 0.0])
+def test_trade_steps_marks_to_market_daily_and_charges_cost_on_exit():
+    # 約定 100、終値 102 → 101 → 105。2日目に決済（決済値 = 100×(1+0.03) = 103）
+    st = ledger.trade_steps([100.0], [[102.0], [101.0], [105.0]], [2], [0.03], 0.002)
+    assert st[0, 0] == pytest.approx(0.02)
+    assert st[1, 0] == pytest.approx(103 / 102 - 1 - 0.002)
+    assert np.isnan(st[2, 0])
+    # 毎日の損益をつなぐと1取引の損益（コスト前）になる
+    g = ledger.trade_steps([100.0], [[102.0], [101.0], [105.0]], [2], [0.03], 0.0)
+    assert np.prod(1 + g[:2, 0]) - 1 == pytest.approx(0.03)
 
 
-def test_daily_returns_cuts_trades_running_past_the_end():
-    d = ledger.daily_returns([3], [4], [0.04], 5)
-    assert np.allclose(d, [0, 0, 0, 0.01, 0.01])
+def test_trade_steps_fills_missing_closes_and_skips_bad_rows():
+    st = ledger.trade_steps([100.0, np.nan], [[np.nan, 1.0], [110.0, 1.0]], [2, 1], [0.1, 0.0], 0.0)
+    assert st[0, 0] == pytest.approx(0.0) and st[1, 0] == pytest.approx(0.1)
+    assert np.isnan(st[:, 1]).all()
 
 
-def test_daily_returns_ignores_bad_rows():
-    d = ledger.daily_returns([0, 9, 1], [1, 1, 1], [np.nan, 0.5, 0.03], 3)
-    assert np.allclose(d, [0, 0.03, 0])
+def test_daily_from_steps_averages_open_positions():
+    steps = np.array([[0.01, -0.04], [0.02, np.nan]])
+    d = ledger.daily_from_steps([1, 2], steps, 5)  # 取引A: 1・2日目、取引B: 2日目
+    assert np.allclose(d, [0.0, 0.01, (0.02 - 0.04) / 2, 0.0, 0.0])
+    assert np.allclose(ledger.daily_from_steps([4], np.array([[0.01], [0.02]]), 5), [0, 0, 0, 0, 0.01])
 
 
 def test_series_stats_daily_annual_and_t():
@@ -118,16 +126,21 @@ class _Fake:
         return df["x"] >= p["x"]
 
 
-def _S(n=300):
+def _S(n=300, H=10):
     rng = np.random.default_rng(0)
     dates = pd.bdate_range("2020-01-01", periods=n)
-    return pd.DataFrame(dict(date=np.repeat(dates, 2), x=rng.uniform(0, 1, 2 * n),
-                             exit_days=rng.integers(1, 10, 2 * n).astype(float), net=rng.normal(0, 0.03, 2 * n)))
+    m = 2 * n
+    closes = 1000 * np.cumprod(1 + rng.normal(0, 0.02, (H, m)), axis=0)
+    x = rng.integers(1, H + 1, m)
+    ret = closes[x - 1, np.arange(m)] / 1000 - 1
+    S = pd.DataFrame(dict(date=np.repeat(dates, 2), code="1001", x=rng.uniform(0, 1, m), entry=1000.0,
+                          exit_days=x.astype(float), ret=ret, net=ret - 0.002))
+    return S, closes
 
 
 def test_ledger_params_writes_one_row_per_trial(cfg):
-    S = _S()
-    research._ledger_params(cfg, S, [(_Fake(), {"x": 0.2}), (_Fake(), {"x": 0.9}), (_Fake(), {"x": 2.0})], 0.002)
+    S, closes = _S()
+    research._ledger_params(cfg, S, [(_Fake(), {"x": 0.2}), (_Fake(), {"x": 0.9}), (_Fake(), {"x": 2.0})], 0.002, closes=closes)
     rows = ledger.read()
     assert [r["params"]["x"] for r in rows] == [0.2, 0.9, 2.0]
     assert rows[0]["n_trades"] == int((S["x"] >= 0.2).sum()) and rows[0]["sharpe_daily"] is not None
@@ -135,9 +148,16 @@ def test_ledger_params_writes_one_row_per_trial(cfg):
     assert all(r["source"] == "research:params" for r in rows)
 
 
+def test_ledger_params_without_prices_still_counts_every_trial(cfg):
+    S, _ = _S()
+    research._ledger_params(cfg, S, [(_Fake(), {"x": 0.2}), (_Fake(), {"x": 0.5})], 0.002)  # 株価が無い
+    rows = ledger.read()
+    assert len(rows) == 2 and all(r["sharpe_daily"] is None for r in rows)
+
+
 def test_ledger_params_never_raises(cfg):
     research._ledger_params(cfg, pd.DataFrame({"date": []}), [(_Fake(), {"x": 0.1})], 0.002)  # 列が足りない
-    assert ledger.read() == []
+    assert all(r["sharpe_daily"] is None for r in ledger.read())  # 例外は出さない（数えられる行は残す）
 
 
 def test_search_one_records_every_plan(cfg):

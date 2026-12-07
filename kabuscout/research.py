@@ -225,27 +225,56 @@ def run(con, cfg: dict, trials: int | None = None, budget_min: float | None = No
 LEDGER_MINUTES = 30  # 試行台帳の日次の計算にかける時間の上限（超えた分は Sharpe なしで行だけ残す＝数え漏れはしない）
 
 
-def _ledger_params(cfg: dict, S: pd.DataFrame, tried: list, cost: float) -> None:
-    """戦略の条件の試行を試行台帳に書く（kabuscout/ledger.py）。失敗しても研究ループは止めない。"""
+def _ledger_params(cfg: dict, S: pd.DataFrame, tried: list, cost: float, closes=None) -> None:
+    """戦略の条件の試行を試行台帳に書く（kabuscout/ledger.py）。失敗しても研究ループは止めない。
+    closes: S の各行の約定日から H 日分の終値（H×行数）。省略すると株価を読んで作る。読めなければ Sharpe なしで行だけ残す。"""
     try:
         rec = ledger.Recorder(cfg, S["date"], cost)
+        if closes is None:
+            closes = _forward_closes(cfg, S)
         t0 = time.time()
         loose_cache = {}
         for s, p in tried:
-            if time.time() - t0 > LEDGER_MINUTES * 60:
+            if closes is None or time.time() - t0 > LEDGER_MINUTES * 60:
                 rec.rows.append(ledger.trial_row(s.key, p, None, 0, {}, source="research:params"))
                 continue
             if s.key not in loose_cache:
-                sub = S[s.detect(S, s.loose()).fillna(False).to_numpy()]
-                loose_cache = {s.key: sub}
-            sub = loose_cache[s.key]
-            m = s.detect(sub, p).fillna(False).to_numpy()
-            g = sub[m]
-            rec.add(s.key, p, g["date"].to_numpy(), g["exit_days"].to_numpy("float64"), g["net"].to_numpy("float64"),
-                    source="research:params")
+                loose_cache = {s.key: np.flatnonzero(s.detect(S, s.loose()).fillna(False).to_numpy())}
+            rows = loose_cache[s.key]
+            m = s.detect(S.iloc[rows], p).fillna(False).to_numpy()
+            ix = rows[m]
+            g = S.iloc[ix]
+            steps = ledger.trade_steps(g["entry"].to_numpy("float64"), closes[:, ix], g["exit_days"].to_numpy("float64"),
+                                       g["ret"].to_numpy("float64"), cost)
+            rec.add(s.key, p, g["date"].to_numpy(), steps, source="research:params")
         rec.flush()
     except Exception as e:
         log.warning("試行台帳（戦略の条件）の記録に失敗（研究は続行）: %s", e)
+
+
+def _forward_closes(cfg: dict, S: pd.DataFrame):
+    """S の各行の約定日（シグナルの翌営業日）から H 日分の終値（分割調整済み）。読めなければ None。"""
+    try:
+        H = int(cfg["labeling"]["horizon_days"])
+        c = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=sorted(S["code"].unique()))["close"].ffill(limit=5)
+        tix = {d: i for i, d in enumerate(c.index)}
+        cix = {k: i for i, k in enumerate(c.columns)}
+        ti = S["date"].map(tix).fillna(-1).to_numpy(np.int64)
+        ci = S["code"].map(cix).fillna(-1).to_numpy(np.int64)
+        found = (ti >= 0) & (ci >= 0)
+        if found.mean() < 0.99:  # 株価の無い取引を約定値のままで埋めると、作り物の系列になってしまう
+            log.warning("試行台帳用の終値が %.0f%% の取引にしか無いので、Sharpe なしで記録します", found.mean() * 100)
+            return None
+        C = c.to_numpy("float32")
+        out = np.full((H, len(S)), np.nan, dtype="float32")
+        for k in range(1, H + 1):
+            idx = ti + k
+            ok = (ti >= 0) & (ci >= 0) & (idx < len(C))
+            out[k - 1, ok] = C[idx[ok], ci[ok]]
+        return out
+    except Exception as e:
+        log.warning("試行台帳用の終値が読めません（Sharpe なしで記録）: %s", e)
+        return None
 
 
 def era_table(S: pd.DataFrame, params: dict) -> list[dict]:
@@ -346,7 +375,7 @@ def _search_one(con, rc, key, name, mask, inc, plans, paths, ctx, state) -> dict
         ok = r["complete"]
         net = np.where(ok, r["ret"] - rc["cost"], 0.0)
         days = np.where(ok, r["exit_days"], 0.0)
-        _ledger_plan(ctx, key, p, ok & in_s, net, days, mask)
+        _ledger_plan(ctx, key, p, ok & in_s, sub, r, mask, rc["cost"])
         yearly = _annual(net, days, yidx, ctx["n_years"], ok & in_s & normal, rc["min_trades_per_year"])
         evals.append(dict(plan=p, score=_score(yearly, rc["min_years"]), yearly=yearly,
                           crisis=_pooled(net, days, ok & in_s & ~normal),
@@ -401,12 +430,13 @@ def _search_one(con, rc, key, name, mask, inc, plans, paths, ctx, state) -> dict
     return res
 
 
-def _ledger_plan(ctx, key, plan, sel, net, days, mask) -> None:
+def _ledger_plan(ctx, key, plan, sel, sub, r, mask, cost) -> None:
     rec = ctx.get("rec")
     if rec is None:
         return
     try:
-        rec.add(key, plan, ctx["dates"][mask][sel], days[sel], net[sel], source="research:plan")
+        steps = ledger.trade_steps(sub["entry"][sel], sub["c"][:, sel], r["exit_days"][sel], r["ret"][sel], cost)
+        rec.add(key, plan, ctx["dates"][mask][sel], steps, source="research:plan")
     except Exception as e:
         log.warning("試行台帳（売買ルール）の計算に失敗（研究は続行）: %s", e)
 

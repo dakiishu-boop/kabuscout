@@ -1,0 +1,27 @@
+# 研究用（作業ブランチだけ。ジャーナル §126）: 並び順だけで AI が変わるかの確かめ。キャッシュは読むだけ。
+name: lab-126b
+
+on:
+  push:
+    branches: ["claude/project-thread-wq0k9v"]
+    paths: [".github/workflows/lab_126b.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: python research/order_126.py dump A && rm -rf data
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - run: python research/order_126.py dump B
+      - run: python research/order_126.py compare

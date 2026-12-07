@@ -207,6 +207,8 @@ def main(cfg: dict, rerun: bool = False) -> dict:
     log.info("銘柄数: %s", json.dumps(counts, ensure_ascii=False))
     del close_all
 
+    from kabuscout.snapshot import check_and_record
+    check_and_record(cfg, dataset(cfg, pl), "gates")  # データの指紋。以後の台帳の行に data として書く（夜間 フェーズ3。メモリを抱えないよう表は捨てる）
     params = load_params(params_path(cfg))
     lab, rc = cfg["labeling"], cfg["research"]
     stop = lab.get("stop_mode", "intraday")

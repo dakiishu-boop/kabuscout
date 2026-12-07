@@ -125,6 +125,16 @@ def counted(r: dict) -> bool:
     return r.get("kind", "trial") in (None, "trial")
 
 
+_DATA_FP: dict = {}
+
+
+def set_data_fp(fp: dict | None) -> None:
+    """この実行で使ったデータの指紋（snapshot.check_and_record が呼ぶ）。以後の台帳の行に data として書く。"""
+    _DATA_FP.clear()
+    if fp:
+        _DATA_FP.update(fp)
+
+
 def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict, verdict: str = "untested",
               failed_gate: str | None = None, source: str = "", now: datetime | None = None,
               kind: str = "trial", original_id: str | None = None) -> dict:
@@ -137,7 +147,7 @@ def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict
                 params=params, data_range=list(data_range) if data_range else None, n_trades=int(n_trades),
                 sharpe_daily=stats.get("sharpe_daily"), sharpe_annual=stats.get("sharpe_annual"), t_stat=stats.get("t_stat"),
                 verdict=verdict, failed_gate=failed_gate, git_commit=git_commit(), source=source,
-                n_days=stats.get("n_days"))
+                n_days=stats.get("n_days"), **({"data": dict(_DATA_FP)} if _DATA_FP else {}))
 
 
 def append(rows: list[dict], cfg: dict | None = None) -> int:

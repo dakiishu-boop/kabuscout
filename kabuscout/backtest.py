@@ -331,6 +331,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     """本番と同じ設定の過去ペーパートレードを、乱数の種だけ変えて回し、種ごとの最大下落と最悪の値を返す（§117）。
     1つの種は本番の過去ペーパートレード1回と同じ手間（クラウドで約18分）。結果は data/stop_seeds.json に保存する。"""
     from .pool import POOL_VERSION
+    from .snapshot import check_and_record
+    check_and_record(cfg, ds, "stop-seeds")  # 学習・判定に使うデータの指紋（夜間 フェーズ3）
     bc = cfg["backtest"]
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
@@ -355,6 +357,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
 
 def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     bc = cfg["backtest"]
+    from .snapshot import check_and_record
+    check_and_record(cfg, ds, "backtest")  # 学習・判定に使うデータの指紋（夜間 フェーズ3）
     if preds is None:
         preds = walk_forward(cfg, ds, bc["start_year"])
         preds = preds[preds["complete"]]

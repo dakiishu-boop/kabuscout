@@ -1,5 +1,6 @@
 # 研究用（作業ブランチだけ。夜間の自律実行 フェーズ3）: 12/6 のキャッシュ（A）の指紋を取り、12/6 の結果の再現テストを走らせる。
 # 読むだけ。保存・バックアップ・Web ページの更新はしない。
+# 2回目: 入力の指紋（inputs_sha256）も取り、12/6 の再現テスト（tests/test_repro_20261206.py）を走らせる。
 name: lab-p3
 
 on:
@@ -22,5 +23,7 @@ jobs:
       - uses: actions/cache/restore@v5
         with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
       - run: python research/fp_p3.py out/fp_20261206.json
+      - run: python -m pytest -q tests/test_repro_20261206.py -rA
+        env: {KABUSCOUT_REPRO_20261206: "1"}
       - uses: actions/upload-artifact@v4
         with: {name: p3-fp, path: out}

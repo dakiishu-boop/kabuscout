@@ -1,0 +1,17 @@
+{
+ "_note": "12/6 のデータ（Actions のキャッシュ kabuscout-data-47656661657、§117 の数字を作ったデータ）の指紋と、本番 AI の種42の結果（夜間 フェーズ3）。指紋は lab-p3 run 47879631985 の fp_p3.py の出力（ログ）、種42は lab-p1 run 47878600278 の seeds (cached_old, 42) の出力。tests/test_repro_20261206.py が使う",
+ "cache_key": "kabuscout-data-47656661657",
+ "pool": {"last_date": "2026-12-04", "rows": 2289452, "sha256": "99d8c24fc15b98847481119c17e0d2968e08b514786d2611bda0ac4118e9f9d6"},
+ "dataset": {"last_date": "2026-12-04", "rows": 829285, "sha256": "f449ce09c4d5b94135be3c68a32da26fe9b7d786cea026cbd4267103d1552aae"},
+ "files_sha256": {
+  "prices/close.parquet": "78bbb6ef4bb3af46955f788c078011441bf2ce56ace3c2da279876e747debd69",
+  "prices/dividends.parquet": "f82713cd53349396e41a57fab7eb5c4e3987e0783cbbc08a532fbb8492842098",
+  "prices/high.parquet": "38e116f35122faf5dfa8f9a782d136c238c452033cd7c922d1e5a96f8be4167f",
+  "prices/low.parquet": "892d342b5623ac89ea1b7db9b19b1c2cd3c56547ccf9b4cd4d0629905a8954f0",
+  "prices/open.parquet": "5cebf444a25462d7aa3c9f97acd6e6883869e2629a18304dbbe6b8bb2dc7647f",
+  "prices/splits.parquet": "fb4c213a519ed101fcd39c5d3dea9a0cbbcc06558d1c4931ed453022b951d198",
+  "prices/volume.parquet": "8890d13f989c347d910c0006f1661bc685b07fa051aaa7488d0d792c9d2f9252",
+  "pool.parquet": "212bb0d76a8fc82451441d4ac593cbf43084fc996dd84924a1374fa5358769ba"
+ },
+ "seed42": {"cagr": 0.09073887272171266, "max_dd": -0.22155369501374433, "trades": 2140, "sharpe": 0.7235538034987261}
+}

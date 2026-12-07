@@ -190,7 +190,7 @@ def compare(d: str, out: str | None = None) -> dict:
                 preds_only_b=int((m["_merge"] == "right_only").sum()), preds_differ=len(pdiff),
                 preds_first_differ=str(pdiff["date"].min().date()) if len(pdiff) else None,
                 preds_differ_by_year={str(k): int(v) for k, v in pdiff["date"].dt.year.value_counts().sort_index().items()},
-                preds_only_examples=[(str(r.date.date()), r.code, r._merge) for r in only_rows.head(10).itertuples()],
+                preds_only_examples=[(str(dd.date()), cc, str(mm)) for dd, cc, mm in zip(only_rows["date"].head(10), only_rows["code"].head(10), only_rows["_merge"].head(10))],
                 trades=[len(ta), len(tb)], trades_only_a=len(ka - kb), trades_only_b=len(kb - ka),
                 trades_first_differ=str(min(d for d, _ in (ka ^ kb)).date()) if ka ^ kb else None)
         row["detail"] = det

@@ -26,10 +26,11 @@ def test_compare_finds_first_difference(tmp_path):
     pr = [("2020-01-01", "1001", 0.5), ("2020-01-02", "1001", 0.6)]
     tr = [("2020-01-03", 0.01, 1.0), ("2020-01-06", 0.02, 2.0)]
     _write(tmp_path, "cached_old", 42, 0.1, [1, 1.1, 1.2], pr, tr)
-    _write(tmp_path, "fresh_new", 42, 0.1, [1, 1.1, 1.3], [pr[0], ("2020-01-02", "1001", 0.7)], [tr[0], ("2020-01-06", 0.03, 3.0)])
+    _write(tmp_path, "fresh_new", 42, 0.1, [1, 1.1, 1.3], [pr[0], ("2020-01-02", "1001", 0.7), ("2020-01-03", "1002", 0.1)], [tr[0], ("2020-01-06", 0.03, 3.0)])
     r = rp.compare(str(tmp_path))["seeds"][42]
     assert r["runs"]["cached_old"]["equal_to_ref"] is True and r["runs"]["fresh_old"] is None
     d = r["detail"]["cached_old_vs_fresh_new"]
     assert d["equity_days_differ"] == 1 and d["equity_first_differ"] == "2020-01-03"
     assert d["preds_differ"] == 1 and d["preds_first_differ"] == "2020-01-02"
     assert d["trades_only_a"] == 1 and d["trades_first_differ"] == "2020-01-06"
+    assert d["preds_only_b"] == 1 and d["preds_only_examples"] == [("2020-01-03", "1002", "right_only")]

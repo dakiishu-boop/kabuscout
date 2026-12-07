@@ -1,0 +1,183 @@
+"""試行台帳（kabuscout/ledger.py）と、研究ループからの記録（research.py の _ledger_params・_ledger_plan）。"""
+import json
+import sqlite3
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from kabuscout import ledger, research
+
+
+@pytest.fixture(autouse=True)
+def _ledger_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("KABUSCOUT_TRIALS", str(tmp_path / "trials.jsonl"))
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    ledger._COMMIT.clear()
+    yield
+    ledger._COMMIT.clear()
+
+
+# ---------------------------------------------------------------- 簡易版の日次系列
+def test_daily_returns_spreads_each_trade_over_its_holding_days():
+    # 取引A: 1日目から2日間 +2%（1日 +1%）、取引B: 2日目から1日 −4%
+    d = ledger.daily_returns([1, 2], [2, 1], [0.02, -0.04], 5)
+    assert np.allclose(d, [0.0, 0.01, (0.01 - 0.04) / 2, 0.0, 0.0])
+
+
+def test_daily_returns_cuts_trades_running_past_the_end():
+    d = ledger.daily_returns([3], [4], [0.04], 5)
+    assert np.allclose(d, [0, 0, 0, 0.01, 0.01])
+
+
+def test_daily_returns_ignores_bad_rows():
+    d = ledger.daily_returns([0, 9, 1], [1, 1, 1], [np.nan, 0.5, 0.03], 3)
+    assert np.allclose(d, [0, 0.03, 0])
+
+
+def test_series_stats_daily_annual_and_t():
+    rng = np.random.default_rng(1)
+    x = rng.normal(0.001, 0.01, 1000)
+    st = ledger.series_stats(np.r_[0, 0, x, 0])  # 前後の何も無い日は切る
+    sr = x.mean() / x.std(ddof=1)
+    assert st["n_days"] == 1000
+    assert st["sharpe_daily"] == pytest.approx(sr)
+    assert st["sharpe_annual"] == pytest.approx(sr * np.sqrt(252))
+    assert st["t_stat"] == pytest.approx(sr * np.sqrt(1000))
+
+
+def test_series_stats_without_variation_is_none():
+    assert ledger.series_stats(np.zeros(10))["sharpe_daily"] is None
+    assert ledger.series_stats(np.r_[0.01, 0.01, 0.01])["sharpe_daily"] is None
+
+
+# ---------------------------------------------------------------- 台帳の読み書き・N
+def test_append_and_read_have_all_fields(tmp_path):
+    st = dict(sharpe_daily=0.05, sharpe_annual=0.79, t_stat=3.1, n_days=4000)
+    rows = [ledger.trial_row("pullback_25", {"run": 0.05}, ["2008-01-04", "2026-05-26"], 321, st, source="test")]
+    assert ledger.append(rows) == 1
+    back = ledger.read()
+    assert len(back) == 1
+    for f in ledger.FIELDS:
+        assert f in back[0], f
+    assert back[0]["git_commit"] == "abc123" and back[0]["verdict"] == "untested" and back[0]["failed_gate"] is None
+    assert back[0]["params"] == {"run": 0.05} and back[0]["n_trades"] == 321
+    assert back[0]["timestamp"].endswith("+00:00")  # UTC
+
+
+def test_read_skips_a_broken_line(tmp_path):
+    ledger.append([ledger.trial_row("a", {}, None, 0, {})])
+    with ledger.path().open("a") as f:
+        f.write('{"id": "half')
+    assert len(ledger.read()) == 1
+
+
+def test_append_failure_does_not_raise(tmp_path, monkeypatch):
+    d = tmp_path / "is_a_dir"
+    d.mkdir()
+    monkeypatch.setenv("KABUSCOUT_TRIALS", str(d))
+    assert ledger.append([ledger.trial_row("a", {}, None, 0, {})]) == 0
+
+
+def test_n_is_historical_plus_ledger_rows():
+    h = ledger.historical()
+    assert h["historical_trials"] == h["parts"]["research_log"]["trials"] + h["parts"]["journal_manual"]["trials"]
+    ledger.append([ledger.trial_row("a", {}, None, 0, {}) for _ in range(7)])
+    n = ledger.n_trials()
+    assert n["ledger"] == 7 and n["N"] == h["historical_trials"] + 7
+
+
+def test_n_adds_account_research_after_cutoff_from_research_log():
+    con = sqlite3.connect(":memory:")
+    con.executescript(research.SCHEMA)
+    cut = ledger.historical()["research_log_cutoff"]
+    ins = "INSERT INTO research_log (run_at, strategy, trials) VALUES (?,?,?)"
+    con.execute(ins, ("2026-12-01T00:00:00", "_gate", 6))   # cutoff より前（historical に入っている）
+    con.execute(ins, ("2026-12-12T00:00:00", "_gate", 6))   # 後 → 足す
+    con.execute(ins, ("2026-12-12T00:00:01", "pullback_25", 200))  # 台帳に行がある研究 → 足さない
+    assert cut < "2026-12-12"
+    n = ledger.n_trials(con=con)
+    assert n["account_after_cutoff"] == 6 and n["N"] == n["historical"] + 6
+
+
+def test_sharpe_variance_uses_daily_only_and_skips_missing():
+    rows = [dict(sharpe_daily=x) for x in (0.01, 0.03, None, 0.05)]
+    v, n = ledger.sharpe_variance(rows)
+    assert n == 3 and v == pytest.approx(np.var([0.01, 0.03, 0.05], ddof=1))
+    assert ledger.sharpe_variance([dict(sharpe_daily=None)]) == (None, 0)
+
+
+# ---------------------------------------------------------------- 研究ループからの記録
+class _Fake:
+    key = "fake"
+
+    def loose(self):
+        return {"x": 0.0}
+
+    def detect(self, df, p):
+        return df["x"] >= p["x"]
+
+
+def _S(n=300):
+    rng = np.random.default_rng(0)
+    dates = pd.bdate_range("2020-01-01", periods=n)
+    return pd.DataFrame(dict(date=np.repeat(dates, 2), x=rng.uniform(0, 1, 2 * n),
+                             exit_days=rng.integers(1, 10, 2 * n).astype(float), net=rng.normal(0, 0.03, 2 * n)))
+
+
+def test_ledger_params_writes_one_row_per_trial(cfg):
+    S = _S()
+    research._ledger_params(cfg, S, [(_Fake(), {"x": 0.2}), (_Fake(), {"x": 0.9}), (_Fake(), {"x": 2.0})], 0.002)
+    rows = ledger.read()
+    assert [r["params"]["x"] for r in rows] == [0.2, 0.9, 2.0]
+    assert rows[0]["n_trades"] == int((S["x"] >= 0.2).sum()) and rows[0]["sharpe_daily"] is not None
+    assert rows[2]["n_trades"] == 0 and rows[2]["sharpe_daily"] is None  # 取引0件の試行も数える
+    assert all(r["source"] == "research:params" for r in rows)
+
+
+def test_ledger_params_never_raises(cfg):
+    research._ledger_params(cfg, pd.DataFrame({"date": []}), [(_Fake(), {"x": 0.1})], 0.002)  # 列が足りない
+    assert ledger.read() == []
+
+
+def test_search_one_records_every_plan(cfg):
+    rng = np.random.default_rng(3)
+    n, H = 400, 5
+    dates = pd.bdate_range("2010-01-01", periods=n)
+    base = 1000 * np.cumprod(1 + rng.normal(0, 0.01, (H, n)), axis=0)
+    paths = dict(entry=np.full(n, 1000.0), o=base, h=base * 1.01, l=base * 0.99, c=base)
+    years = pd.Series(dates.year)
+    ctx = dict(in_s=np.ones(n, bool), in_v=np.zeros(n, bool), normal=np.ones(n, bool), atr=np.full(n, 10.0),
+               stop="intraday", yidx=(years - years.min()).to_numpy(), n_years=int(years.nunique()), dates=dates.to_numpy(),
+               rec=ledger.Recorder(cfg, dates, 0.002))
+    con = sqlite3.connect(":memory:")
+    con.executescript(research.SCHEMA)
+    rc = dict(cfg["research"], min_trades_per_year=1, min_years=1)
+    plans = [dict(tp_atr=t, sl_atr=1.0, horizon_days=H) for t in (1.0, 2.0, 3.0)]
+    research._search_one(con, rc, "_plan", "全体", np.ones(n, bool), plans[0], plans, paths, ctx, dict(vault_uses=0))
+    ctx["rec"].flush()
+    rows = ledger.read()
+    assert len(rows) == len(plans) == con.execute("SELECT SUM(trials) FROM research_log").fetchone()[0]
+    assert all(r["source"] == "research:plan" and r["n_trades"] == n for r in rows)
+
+
+def test_search_one_without_recorder_is_unchanged(cfg):
+    """台帳の記録の有無で、研究ループの判定（research_log の中身）は変わらない。"""
+    rng = np.random.default_rng(5)
+    n, H = 300, 5
+    dates = pd.bdate_range("2012-01-01", periods=n)
+    base = 1000 * np.cumprod(1 + rng.normal(0, 0.01, (H, n)), axis=0)
+    paths = dict(entry=np.full(n, 1000.0), o=base, h=base * 1.01, l=base * 0.99, c=base)
+    years = pd.Series(dates.year)
+    rc = dict(cfg["research"], min_trades_per_year=1, min_years=1)
+    plans = [dict(tp_atr=t, sl_atr=s, horizon_days=H) for t in (1.0, 2.0) for s in (0.75, 1.0)]
+    out = []
+    for rec in (None, ledger.Recorder(cfg, dates, 0.002)):
+        ctx = dict(in_s=np.ones(n, bool), in_v=np.zeros(n, bool), normal=np.ones(n, bool), atr=np.full(n, 10.0),
+                   stop="intraday", yidx=(years - years.min()).to_numpy(), n_years=int(years.nunique()),
+                   dates=dates.to_numpy(), rec=rec)
+        con = sqlite3.connect(":memory:")
+        con.executescript(research.SCHEMA)
+        r = research._search_one(con, rc, "_plan", "全体", np.ones(n, bool), plans[0], plans, paths, ctx, dict(vault_uses=0))
+        out.append(json.dumps({k: v for k, v in r.items() if k != "top"}, default=str, sort_keys=True))
+    assert out[0] == out[1]

@@ -343,7 +343,9 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
         r = simulate(pr, cal, cfg, "ai")
         st, si = _stats(r["equity"], r["trades"]), period_stats(r, BASE_START)
         rows.append(dict(seed=42 + k, cagr=st["cagr"], max_dd=st["max_dd"], worst_year=st["worst_year"], trades=st["trades"],
-                         since_cagr=si["cagr"], since_max_dd=si["max_dd"]))
+                         since_cagr=si["cagr"], since_max_dd=si["max_dd"],
+                         # 週ごとの資産（§122 の続き: 指数との比較を種ごとに測るため。backtest.json の curve.ai と同じ形）
+                         curve=[[d.strftime("%Y-%m-%d"), round(float(v))] for d, v in r["equity"].resample("W-FRI").last().dropna().items()]))
         log.info("  止める線の種 %d: 年率 %+.1f%%・最大下落 %.1f%%（2019年〜 %+.1f%%・%.1f%%）", 42 + k, st["cagr"] * 100,
                  st["max_dd"] * 100, si["cagr"] * 100, si["max_dd"] * 100)
         cal_end = str(cal[-1].date())

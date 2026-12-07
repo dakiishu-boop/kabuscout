@@ -93,6 +93,8 @@ def collect(con, cfg: dict) -> dict:
     seeds = load_json("stop_seeds.json")  # 乱数の種7つの過去ペーパートレード（§117）。運の幅としてページに出す（§119、§108 の A-07）
     if not seeds or seeds.get("pool_version") != POOL_VERSION:  # シグナル表の版が変わったら古い値は出さない（risk.stop_lines と同じ）
         seeds = None
+    if seeds:  # 種ごとの週の資産（§122 の続きの研究用）はページに載せない
+        seeds = dict(seeds, seeds=[{k: v for k, v in r.items() if k != "curve"} for r in seeds["seeds"]])
     return dict(
         backtest=_without(load_json("backtest.json"), "expect"), seeds=seeds, research=load_json("research.json"), events=regimes.events_table(),
         data_sources=_sources(cfg),

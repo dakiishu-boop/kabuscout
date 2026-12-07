@@ -1,0 +1,35 @@
+# 研究用（作業ブランチだけ。ジャーナル §125）: lab の成果物から分解の表を作ってログに出す（成果物はクラウドの作業場から直接取れないため）。
+name: lab-analyze
+
+on:
+  push:
+    branches: ["claude/project-thread-wq0k9v"]
+    paths: [".github/workflows/lab_analyze.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: diag125
+          path: lab_out
+          run-id: 47819399071
+          github-token: ${{ github.token }}
+      - name: Analyze (§125)
+        run: |
+          python research/diag_125.py analyze lab_out > /dev/null
+          echo "=====RESULT_BEGIN====="
+          python -c "import json;print(json.dumps(json.load(open('lab_out/result.json')),ensure_ascii=False))"
+          echo "=====RESULT_END====="

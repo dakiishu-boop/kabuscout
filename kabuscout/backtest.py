@@ -323,6 +323,36 @@ def outlook(eq: pd.Series, n: int = 4000, seed: int = 0) -> dict:
     return out
 
 
+SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種の最悪の最大下落」（ジャーナル §117。risk.stop_lines が読む）
+STOP_SEEDS = 7  # 乱数の種 42〜48。42 は本番の過去ペーパートレードと同じ種
+
+
+def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict:
+    """本番と同じ設定の過去ペーパートレードを、乱数の種だけ変えて回し、種ごとの最大下落と最悪の値を返す（§117）。
+    1つの種は本番の過去ペーパートレード1回と同じ手間（クラウドで約18分）。結果は data/stop_seeds.json に保存する。"""
+    from .pool import POOL_VERSION
+    bc = cfg["backtest"]
+    proxy = cfg["universe"]["market_proxy"]
+    m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
+    rows = []
+    for k in range(seeds):
+        p = dict(learner.model_params(cfg), random_state=42 + k)
+        pr = walk_forward(cfg, ds, bc["start_year"], params=p)
+        pr = with_sectors(with_stops(pr[pr["complete"]], cfg), cfg)
+        cal = m.index[m.index >= pr["date"].min()]
+        r = simulate(pr, cal, cfg, "ai")
+        st, si = _stats(r["equity"], r["trades"]), period_stats(r, BASE_START)
+        rows.append(dict(seed=42 + k, cagr=st["cagr"], max_dd=st["max_dd"], worst_year=st["worst_year"], trades=st["trades"],
+                         since_cagr=si["cagr"], since_max_dd=si["max_dd"]))
+        log.info("  止める線の種 %d: 年率 %+.1f%%・最大下落 %.1f%%（2019年〜 %+.1f%%・%.1f%%）", 42 + k, st["cagr"] * 100,
+                 st["max_dd"] * 100, si["cagr"] * 100, si["max_dd"] * 100)
+        cal_end = str(cal[-1].date())
+    out = dict(created=pd.Timestamp.now(tz="Asia/Tokyo").isoformat(timespec="seconds"), pool_version=POOL_VERSION,
+               end=cal_end, seeds=rows, worst_dd=min(r["max_dd"] for r in rows))
+    (cfg["data"]["db_path"].parent / SEED_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float))
+    return out
+
+
 def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     bc = cfg["backtest"]
     if preds is None:

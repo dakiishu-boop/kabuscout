@@ -1,4 +1,4 @@
-"""AI の日付への敏感さ（ジャーナル §115、spec: docs/superpowers/specs/2026-12-06-ai-date-sensitivity-criteria-design.md）。
+"""AI の日付への敏感さ（ジャーナル §121、spec: docs/superpowers/specs/2026-12-06-ai-date-sensitivity-criteria-design.md）。
 
 本番と同じ形（3つの種の平均・2019年に100万円で開始）の過去ペーパートレードを、
 「ふつうの取引日を102日外す」×「種の組」の格子で揺らし、
@@ -39,7 +39,7 @@ def write_json(path: Path, obj: dict) -> None:
 
 def fingerprint(snap: Path) -> str:
     """データの写しの指紋（§111 の fp.py と同じ材料）。forecast.parquet は除く: シグナル表を作るたびに
-    決算データから作り直される中間のファイルで、作り直しで指紋が変わってしまうため（§115、最後の見直し）。"""
+    決算データから作り直される中間のファイルで、作り直しで指紋が変わってしまうため（§121、最後の見直し）。"""
     d = snap / "data"
     files = sorted(list((d / "prices").glob("*.parquet")) + [p for p in d.glob("*.parquet") if p.name not in ("pool.parquet", "forecast.parquet")]
                    + [p for p in (d / "edinet").rglob("*") if p.is_file()] + [p for p in (d / "jquants").rglob("*") if p.is_file()]

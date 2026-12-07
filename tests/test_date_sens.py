@@ -1,4 +1,4 @@
-"""research/date_sens.py（AI の日付への敏感さ、ジャーナル §115）の部品。作り物のデータだけで確かめる。"""
+"""research/date_sens.py（AI の日付への敏感さ、ジャーナル §121）の部品。作り物のデータだけで確かめる。"""
 import json
 import sys
 from pathlib import Path
@@ -213,7 +213,7 @@ def test_report_renders():
     assert "pass_early" in txt and "ρ" in txt and "基準" in txt
 
 
-# ---- 最後の見直しで見つかった点（§115）
+# ---- 最後の見直しで見つかった点（§121）
 def test_index_cagr_refuses_end_past_index():
     cal = pd.bdate_range("2019-01-01", "2021-01-01")
     with pytest.raises(ValueError):  # 指数は 2020-12-28 まで。口座の最後の日 2021-01-01 は覆えない

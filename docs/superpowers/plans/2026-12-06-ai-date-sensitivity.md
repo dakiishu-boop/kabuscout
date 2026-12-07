@@ -71,8 +71,8 @@
   - backup の `backtest.json` が PR #44 の後のものか。違えば、ここで止めてユーザーに伝える（research.yml の backtest を手で走らせるかどうかはユーザーが決める）。
   - `freeze(SNAP)` を実行し、frozen.json の中身を表示する。
   - `model_params` が葉15・最小200行かも見る（§6 の b に使う。今回は書くだけ）。
-- [ ] **Step 7: ジャーナルに §115 を足す**: 「判定の基準（結果を見る前に commit）」として、spec へのリンクと、frozen.json の値（line・指紋・backup の日付・model_params）を書く。
-- [ ] **Step 8: commit**: `git add research/date_sens.py tests/test_date_sens.py docs/JOURNAL.md && git commit -m "date_sens: snapshot, frozen stop line (journal §115)"`
+- [ ] **Step 7: ジャーナルに §121 を足す**: 「判定の基準（結果を見る前に commit）」として、spec へのリンクと、frozen.json の値（line・指紋・backup の日付・model_params）を書く。
+- [ ] **Step 8: commit**: `git add research/date_sens.py tests/test_date_sens.py docs/JOURNAL.md && git commit -m "date_sens: snapshot, frozen stop line (journal §121)"`
 
 ### Task 2: 外す日の選び方
 
@@ -163,7 +163,7 @@
 - [ ] **Step 2:** `pytest tests/test_date_sens.py -k "run_dayset or atomic" -v` → FAIL。
 - [ ] **Step 3:** 実装する。
 - [ ] **Step 4:** 同じコマンド → PASS。全体も `pytest -q` → 既存191件＋新規すべて PASS。
-- [ ] **Step 5: 1本だけ時間を測る**: `run --base` のうち種0だけで、シグナル表と学び直しにかかる時間をログから読む。50回の見積もり（基準＋10組）をジャーナル §115 に書く。
+- [ ] **Step 5: 1本だけ時間を測る**: `run --base` のうち種0だけで、シグナル表と学び直しにかかる時間をログから読む。50回の見積もり（基準＋10組）をジャーナル §121 に書く。
 - [ ] **Step 6:** commit。
 
 ### Task 5: 判定と記述
@@ -205,7 +205,7 @@
 - [ ] **Step 1:** `caffeinate -i .venv/bin/python research/date_sens.py run --from 0 --to 9 --base` を裏で回す。止まったら同じコマンドで続きから回る。
 - [ ] **Step 2:** 終わったら `judge` を1回だけ実行する。
 - [ ] **Step 3:** `pass_early` でなければ、`run --from 10 --to 19` を回してから、`judge` を実行する。
-- [ ] **Step 4:** ジャーナル §115 に結果を書く。
+- [ ] **Step 4:** ジャーナル §121 に結果を書く。
   - 判定
   - 数字の表
   - 事前の見込みとの比較

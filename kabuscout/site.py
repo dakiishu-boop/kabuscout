@@ -89,8 +89,12 @@ def collect(con, cfg: dict) -> dict:
 
     base = cfg["data"]["db_path"].parent
     load_json = lambda name: json.loads((base / name).read_text()) if (base / name).exists() else None
+    from .pool import POOL_VERSION
+    seeds = load_json("stop_seeds.json")  # 乱数の種7つの過去ペーパートレード（§117）。運の幅としてページに出す（§119、§108 の A-07）
+    if not seeds or seeds.get("pool_version") != POOL_VERSION:  # シグナル表の版が変わったら古い値は出さない（risk.stop_lines と同じ）
+        seeds = None
     return dict(
-        backtest=_without(load_json("backtest.json"), "expect"), research=load_json("research.json"), events=regimes.events_table(),
+        backtest=_without(load_json("backtest.json"), "expect"), seeds=seeds, research=load_json("research.json"), events=regimes.events_table(),
         data_sources=_sources(cfg),
         generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M"),
         summaries=summaries, signals=_records(signals), answers=report._safe_answers(con, cfg),
@@ -101,6 +105,7 @@ def collect(con, cfg: dict) -> dict:
                     tp_atr=cfg["labeling"]["tp_atr"], sl_atr=cfg["labeling"]["sl_atr"],
                     max_positions=cfg["paper_trading"]["max_positions"], picks_per_day=cfg["paper_trading"]["picks_per_day"],
                     risk_per_trade=cfg["paper_trading"].get("risk_per_trade"),
+                    nikkei_div=report.NIKKEI_DIV, nikkei_fee=report.NIKKEI_FEE,  # 日経平均を NISA で持った場合の概算（§120）
                     dd_review=stop_lines(cfg)[0], stop_review_dd=stop_lines(cfg)[1],
                     stop_mode=cfg["labeling"].get("stop_mode", "intraday"),
                     consensus=cfg["paper_trading"].get("consensus") or 0,
@@ -139,7 +144,15 @@ def write_status(con, out_dir: Path) -> Path:
         while not is_trading_day(d):
             d += pd.Timedelta(days=1)
         nxt = d.strftime("%Y-%m-%d")
+    cov = None
+    if last:  # その日だけ株価が欠けた銘柄の数（ジャーナル §116）。古い日の記録には無い
+        r = con.execute("SELECT json FROM summaries WHERE data_date=?", (last,)).fetchone()
+        try:
+            cov = (json.loads(r[0]).get("coverage") if r and r[0] else None)
+        except ValueError:
+            cov = None
     path = out_dir / "status.json"
-    path.write_text(json.dumps(dict(data_date=last, next_needed=nxt,
-                                    generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M"))))
+    path.write_text(json.dumps(dict(data_date=last, next_needed=nxt, coverage=cov,
+                                    generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M")),
+                               ensure_ascii=False))
     return path

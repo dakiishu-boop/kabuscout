@@ -408,6 +408,26 @@ function logChart(series, shades) {
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="過去でのペーパートレードの資産推移（対数目盛）">${g}</svg>`;
 }
 
+// 乱数の種だけを変えた過去ペーパートレード（stop_seeds.json、§117）。AI の学習の運でどれだけ動くかを見せる（§119、§108 の A-07）
+function seedRange(D) {
+  if (!D || !D.seeds || D.seeds.length < 2) return "";
+  const r = D.seeds, n = r.length, lo = k => Math.min(...r.map(x => x[k])), hi = k => Math.max(...r.map(x => x[k]));
+  const mean = k => r.reduce((a, x) => a + x[k], 0) / n;
+  const by = DATA.backtest && DATA.backtest.since ? DATA.backtest.since.start.slice(0, 4) : "2019";
+  const S0 = DATA.backtest && DATA.backtest.stats ? DATA.backtest.stats.ai : null;
+  const same = x => x.seed === 42 && S0 && Math.abs(x.cagr - S0.cagr) < 0.0005 && Math.abs(x.max_dd - S0.max_dd) < 0.0005;  // 上の表と同じ回か（設定が変わると一致しない）
+  const linked = r.some(same);
+  return `<h2>AIの学習の運による幅（乱数の種${n}つ）</h2><div class="card tbl"><table><thead><tr><th></th><th class="num">年率</th><th class="num">最大下落</th><th class="num">${by}年〜の年率</th><th class="num">${by}年〜の最大下落</th><th class="num hide-sm">最悪の年</th></tr></thead><tbody>` +
+    r.map(x => `<tr><td>種 ${x.seed}${same(x) ? '<span class="muted small">（上の表と同じ回）</span>' : ""}</td>
+      <td class="num ${cls(x.cagr)}">${pct(x.cagr)}</td><td class="num">${pct0(x.max_dd)}</td><td class="num ${cls(x.since_cagr)}">${pct(x.since_cagr)}</td>
+      <td class="num">${pct0(x.since_max_dd)}</td><td class="num hide-sm">${pct0(x.worst_year)}</td></tr>`).join("") +
+    `<tr><td><b>平均</b></td><td class="num"><b>${pct(mean("cagr"))}</b></td><td class="num">${pct0(mean("max_dd"))}</td><td class="num"><b>${pct(mean("since_cagr"))}</b></td><td class="num">${pct0(mean("since_max_dd"))}</td><td class="num hide-sm">${pct0(mean("worst_year"))}</td></tr>
+    <tr><td class="muted small">幅（最低〜最高）</td><td class="num muted small">${pct(lo("cagr"))}〜${pct(hi("cagr"))}</td><td class="num muted small">${pct0(lo("max_dd"))}〜${pct0(hi("max_dd"))}</td><td class="num muted small">${pct(lo("since_cagr"))}〜${pct(hi("since_cagr"))}</td><td class="num muted small">${pct0(lo("since_max_dd"))}〜${pct0(hi("since_max_dd"))}</td><td class="num muted small hide-sm">${pct0(lo("worst_year"))}〜${pct0(hi("worst_year"))}</td></tr>` +
+    `</tbody></table></div><p class="small muted">作った時点の本番と同じ設定・データ・売買ルールで、AIの学習の乱数（種）だけを変えて${D.end ? D.end.slice(0, 10) + "まで" : ""}回した結果（${esc((D.created || "").slice(0, 10))}作成）。${linked ? "上の表の数字はこのうちの1つ（種42）です。" : "上の表とは作った時期か設定が違うため、数字は一致しません。"}どの種が「当たり」かは事前に分からないので、1つの数字ではなくこの幅で見てください。最も深い最大下落（${pct0(D.worst_dd)}）は、止める線の1段目に使っています。種を増やすほど最悪は深くなる向きがあります。</p>`;
+}
+
+const nisa = c => c == null ? null : (1 + c) * (1 + (DATA.config.nikkei_div ?? 0) - (DATA.config.nikkei_fee ?? 0)) - 1;  // 配当なしの日経平均 → NISA の ETF の概算（report.nikkei_nisa と同じ、§120）
+
 function renderBacktest(el) {
   const B = DATA.backtest;
   if (!B) { el.innerHTML = `<div class="card empty">週末の研究ループ実行後に表示されます</div>`; return; }
@@ -420,11 +440,13 @@ function renderBacktest(el) {
   <div class="kpis">${card("ai", "AIが選んだ場合", (S.ai.trades ? `<br>${S.ai.trades.toLocaleString()}回・勝率${pct0(S.ai.win)}` : "") + (S.ai.after_tax != null ? `<br>税引後の年率 ${pct(S.ai.after_tax)}・最悪の年 ${pct0(S.ai.worst_year)}` : ""))}
     ${card("random", "同じシグナルからランダム")}${card("index", "日経平均を持ち続けた場合")}
     <div class="card kpi"><div class="k">AIの上乗せ（対ランダム）</div><div class="v ${cls(S.ai.cagr - S.random.cagr)}">${pct(S.ai.cagr - S.random.cagr)}</div><div class="s">年率の差</div></div></div>
-  ${B.since ? `<h2>比べる基準の期間（${B.since.start.slice(0, 4)}年〜）とコストの見積もり</h2><div class="card tbl"><table><thead><tr><th></th><th class="num">年率</th><th class="num">最大下落</th><th class="num hide-sm">Sharpe</th><th class="num hide-sm">Calmar</th><th class="num hide-sm">PF</th></tr></thead><tbody>
-    <tr><td>AI（${B.since.start.slice(0, 4)}年〜・往復${pct(B.cost, 1).replace("+", "")}）</td><td class="num ${cls(B.since.ai.cagr)}"><b>${pct(B.since.ai.cagr)}</b></td><td class="num">${pct0(B.since.ai.max_dd)}</td><td class="num hide-sm">${(B.since.ai.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm">${(B.since.ai.calmar ?? 0).toFixed(2)}</td><td class="num hide-sm">${(B.since.ai.profit_factor ?? 0).toFixed(2)}</td></tr>
-    <tr><td class="muted">日経平均（${B.since.start.slice(0, 4)}年〜・配当なし）</td><td class="num muted">${pct(B.since.index.cagr)}</td><td class="num muted">${pct0(B.since.index.max_dd)}</td><td class="num hide-sm muted">${(B.since.index.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm muted">${(B.since.index.calmar ?? 0).toFixed(2)}</td><td class="hide-sm"></td></tr>` +
-    (B.costs || []).filter(c => Math.abs(c.cost - B.cost) > 1e-9).map(c => `<tr><td class="small">往復コスト ${pct(c.cost, 1).replace("+", "")} なら（${B.since.start.slice(0, 4)}年〜）</td><td class="num ${cls(c.since.cagr)}">${pct(c.since.cagr)}</td><td class="num">${pct0(c.since.max_dd)}</td><td class="num hide-sm">${(c.since.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm">${(c.since.calmar ?? 0).toFixed(2)}</td><td class="num hide-sm">${(c.since.profit_factor ?? 0).toFixed(2)}</td></tr>`).join("") +
-    `</tbody></table></div><p class="small muted">2018年10月に売買単位が100株に揃うまでは1,000株単位の銘柄が多く、それより前の検証は実際より良く見えます。そのため ${B.since.start.slice(0, 4)}年以降を比べる基準にしています。往復コストが0.1%違うと年率は数ポイント動きます。始める時期やAIの学習のたびに変わる部分（乱数）でも年率は数ポイント動くので、日経平均との差が小さいときは優劣を決めないでください。実際の約定のずれは記録して確かめます。</p>` : ""}
+  ${B.since ? `<h2>比べる基準の期間（${B.since.start.slice(0, 4)}年〜）とコストの見積もり</h2><div class="card tbl"><table><thead><tr><th></th><th class="num">年率</th><th class="num">税引後</th><th class="num">最大下落</th><th class="num hide-sm">Sharpe</th><th class="num hide-sm">Calmar</th><th class="num hide-sm">PF</th></tr></thead><tbody>
+    <tr><td>AI（${B.since.start.slice(0, 4)}年〜・往復${pct(B.cost, 1).replace("+", "")}・特定口座）</td><td class="num ${cls(B.since.ai.cagr)}"><b>${pct(B.since.ai.cagr)}</b></td><td class="num ${cls(B.since.ai.after_tax)}"><b>${pct(B.since.ai.after_tax)}</b></td><td class="num">${pct0(B.since.ai.max_dd)}</td><td class="num hide-sm">${(B.since.ai.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm">${(B.since.ai.calmar ?? 0).toFixed(2)}</td><td class="num hide-sm">${(B.since.ai.profit_factor ?? 0).toFixed(2)}</td></tr>
+    <tr><td class="muted">日経平均（${B.since.start.slice(0, 4)}年〜・配当なし）</td><td class="num muted">${pct(B.since.index.cagr)}</td><td class="num muted small">-</td><td class="num muted">${pct0(B.since.index.max_dd)}</td><td class="num hide-sm muted">${(B.since.index.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm muted">${(B.since.index.calmar ?? 0).toFixed(2)}</td><td class="hide-sm"></td></tr>
+    <tr><td class="muted">日経平均の ETF を NISA で（配当込み・非課税の概算）</td><td class="num muted">${pct(nisa(B.since.index.cagr))}</td><td class="num muted"><b>${pct(nisa(B.since.index.cagr))}</b></td><td class="num muted small">約${pct0(B.since.index.max_dd)}</td><td class="hide-sm"></td><td class="hide-sm"></td><td class="hide-sm"></td></tr>` +
+    (B.costs || []).filter(c => Math.abs(c.cost - B.cost) > 1e-9).map(c => `<tr><td class="small">往復コスト ${pct(c.cost, 1).replace("+", "")} なら（${B.since.start.slice(0, 4)}年〜）</td><td class="num ${cls(c.since.cagr)}">${pct(c.since.cagr)}</td><td class="num ${cls(c.since.after_tax)}">${pct(c.since.after_tax)}</td><td class="num">${pct0(c.since.max_dd)}</td><td class="num hide-sm">${(c.since.sharpe ?? 0).toFixed(2)}</td><td class="num hide-sm">${(c.since.calmar ?? 0).toFixed(2)}</td><td class="num hide-sm">${(c.since.profit_factor ?? 0).toFixed(2)}</td></tr>`).join("") +
+    `</tbody></table></div><p class="small muted">2018年10月に売買単位が100株に揃うまでは1,000株単位の銘柄が多く、それより前の検証は実際より良く見えます。そのため ${B.since.start.slice(0, 4)}年以降を比べる基準にしています。往復コストが0.1%違うと年率は数ポイント動きます。始める時期やAIの学習のたびに変わる部分（乱数）でも年率は数ポイント動くので、日経平均との差が小さいときは優劣を決めないでください。実際の約定のずれは記録して確かめます。<br>税引後は、AI の利益に毎年20.315%を課税し、損失は3年まで繰り越した場合の目安です。日経平均の行は配当を含まない指数そのものです。NISA の行は、日経平均の ETF を NISA（非課税）で持った場合の概算で、年率に配当 約${pct(DATA.config.nikkei_div ?? 0, 1).replace("+", "")} − 信託報酬 ${pct(DATA.config.nikkei_fee ?? 0, 2).replace("+", "")} を足しています（最大下落はほぼ同じとみなす）。比べるなら、AI の税引後と NISA の行を並べてください。</p>` : ""}
+  ${seedRange(DATA.seeds)}
   ${B.outlook && B.outlook.tested_1y ? `<h2>実運用の見込みの幅</h2><div class="card tbl"><table><thead><tr><th></th><th class="num">中央値</th><th class="num">悪い方10%</th><th class="num">良い方10%</th><th class="num">元本割れ</th><th class="num hide-sm">−20%以上の下落</th></tr></thead><tbody>` +
     [["tested_1y", "1年後（過去の検証どおりなら）"], ["conservative_1y", "1年後（控えめ: 年率を半分と仮定）"], ["tested_3y", "3年後（過去の検証どおりなら）"], ["conservative_3y", "3年後（控えめ）"]]
       .map(([k, n]) => { const o = B.outlook[k]; return `<tr><td class="small" style="white-space:normal">${n}</td><td class="num ${cls(o.median)}">${pct0(o.median)}</td><td class="num ${cls(o.p10)}">${pct0(o.p10)}</td><td class="num ${cls(o.p90)}">${pct0(o.p90)}</td><td class="num">${pct0(o.loss)}</td><td class="num hide-sm">${pct0(o.dd20)}</td></tr>`; }).join("") +

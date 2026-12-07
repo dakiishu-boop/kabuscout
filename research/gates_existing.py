@@ -276,7 +276,7 @@ def main(cfg: dict, rerun: bool = False) -> dict:
 
 
 def _kind(rerun: bool, ids: dict, name: str) -> dict:
-    return dict(kind="bugfix_rerun", original_id=ids.get(name)) if rerun else {}
+    return dict(kind="bugfix_rerun", original_id=ids.get(name)) if rerun else dict(kind="trial")
 
 
 def _f(x, fmt):

@@ -114,19 +114,25 @@ def series_stats(daily: np.ndarray) -> dict:
     return dict(sharpe_daily=sr, sharpe_annual=sr * float(np.sqrt(252)), t_stat=sr * float(np.sqrt(T)), n_days=T)
 
 
-NOT_COUNTED = ("bugfix_rerun",)  # kind がこれの行は N にも V にも数えない（記録だけ残す）
+# kind: trial（新しい試行。N と V に数える）／ bugfix_rerun（バグ修正のやり直し）・eval_variant（計算方法の比べ）・
+# robustness_run（同じ設定の運の幅）は記録だけで N にも V にも数えない（ユーザーの指示、2026-12-07）。
+# kind の無い古い行は trial とみなす。
+NOT_COUNTED = ("bugfix_rerun", "eval_variant", "robustness_run")
+KINDS = ("trial",) + NOT_COUNTED
 
 
 def counted(r: dict) -> bool:
-    return r.get("kind") not in NOT_COUNTED
+    return r.get("kind", "trial") in (None, "trial")
 
 
 def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict, verdict: str = "untested",
               failed_gate: str | None = None, source: str = "", now: datetime | None = None,
-              kind: str | None = None, original_id: str | None = None) -> dict:
-    """kind="bugfix_rerun": バグを直した後のやり直し（original_id に元の試行の id）。新しい試行ではないので N に数えない。"""
+              kind: str = "trial", original_id: str | None = None) -> dict:
+    """kind は KINDS のどれか。trial 以外は N に数えない（bugfix_rerun は original_id に元の試行の id）。"""
+    if kind not in KINDS:
+        raise ValueError(f"kind は {KINDS} のどれか: {kind}")
     now = now or datetime.now(timezone.utc)
-    extra = dict(kind=kind, original_id=original_id) if kind else {}
+    extra = dict(kind=kind) if original_id is None else dict(kind=kind, original_id=original_id)
     return dict(**extra,id=uuid.uuid4().hex[:16], timestamp=now.isoformat(timespec="seconds"), strategy_name=strategy_name,
                 params=params, data_range=list(data_range) if data_range else None, n_trades=int(n_trades),
                 sharpe_daily=stats.get("sharpe_daily"), sharpe_annual=stats.get("sharpe_annual"), t_stat=stats.get("t_stat"),

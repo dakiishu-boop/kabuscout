@@ -211,3 +211,17 @@ def test_bugfix_rerun_rows_are_kept_but_not_counted():
     n = ledger.n_trials(rows=rows)
     assert n["ledger"] == 2 and n["not_counted"] == 1 and n["N"] == n["historical"] + 2
     assert ledger.sharpe_variance(rows) == (pytest.approx(np.var([0.01, 0.03], ddof=1)), 2)
+
+
+def test_only_trial_kind_is_counted():
+    for k in ("trial", "eval_variant", "robustness_run", "bugfix_rerun"):
+        ledger.append([ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=0.01 if k == "trial" else 0.5), kind=k)])
+    old = ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=0.03))
+    del old["kind"]  # kind の無い古い行は trial とみなす
+    ledger.append([old])
+    rows = ledger.read()
+    n = ledger.n_trials(rows=rows)
+    assert n["ledger"] == 2 and n["not_counted"] == 3
+    assert ledger.sharpe_variance(rows)[1] == 2
+    with pytest.raises(ValueError):
+        ledger.trial_row("a", {}, None, 0, {}, kind="other")

@@ -224,7 +224,7 @@ def evaluate(c: Candidate, N: int, V: float | None, th: dict | None = None, now:
 
 
 def run(c: Candidate, cfg: dict | None = None, out_dir: Path | None = None, con=None, th: dict | None = None,
-        kind: str | None = None, original_id: str | None = None) -> dict:
+        kind: str = "trial", original_id: str | None = None) -> dict:
     """台帳から N・V を読み、判定し、試行台帳に1行足して、verdicts/<id>.json に書く。
     ゲートにかけること自体も1回の試行として N に数える（保守的）。"""
     rows = ledger.read(cfg)
@@ -234,8 +234,7 @@ def run(c: Candidate, cfg: dict | None = None, out_dir: Path | None = None, con=
     N = n["N"] + (0 if rerun else 1)  # この判定の分（バグ修正のやり直しは新しい試行ではないので数えない）
     res = evaluate(c, N, V, th)
     res["N_detail"] = dict(n, this_trial=0 if rerun else 1, V_rows=nv)
-    if kind:
-        res.update(kind=kind, original_id=original_id)
+    res.update(kind=kind, original_id=original_id)
     st = dict(sharpe_daily=res["sharpe_daily"], sharpe_annual=res["sharpe_annual"], t_stat=res["t_stat"], n_days=res["T"])
     row = ledger.trial_row(c.name, c.params, res["data_range"], res["n_trades"], st, verdict=res["verdict"],
                            failed_gate=res["failed_gate"], source="gates", kind=kind, original_id=original_id)

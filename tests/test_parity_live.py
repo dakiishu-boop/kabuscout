@@ -3,7 +3,10 @@ research/parity_q4.py run が書き出した parity_long.parquet がある所（
   KABUSCOUT_PARITY_FILE=out/pr63/parity_long.parquet python -m pytest -q tests/test_parity_live.py
 
 既知の不一致（KNOWN_MISMATCH）: breadth25・sector_mom20・rs_sector20 は、PR 63 の前の main から同じ日・同じ値で
-ずれていることを確かめた前からある違い（lab-q4）。原因の調査と直し方は別の作業。消さずにここに残し、
+ずれていることを確かめた前からある違い（lab-q4）。§127（PR 66）で銘柄の選び方の先読みを直した後も、6,033 日中 45 日で
+小さく残る（breadth25 最大 0.0021、lab-pall）。残りの原因は data.clean_panel の外れ値の判定（前後1週間の中央値）が
+窓の端で違うこと（検証の経路は先の日を見る）。両方の経路で clean_panel を止めると 45 日とも一致した（lab-pdiag、2026-12-09）。
+ユーザーの決定 2026-12-09: この印を付けたまま PR 66 をマージし、clean_panel を後ろ向きの窓にそろえる修正は別の PR。消さずにここに残し、
 「この 3 列以外は完全に一致」と「この 3 列はまだずれている（直ったら知らせる）」の両方を確かめる。"""
 import os
 import sys

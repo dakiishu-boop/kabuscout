@@ -353,6 +353,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     out = dict(created=pd.Timestamp.now(tz="Asia/Tokyo").isoformat(timespec="seconds"), pool_version=POOL_VERSION,
                end=cal_end, seeds=rows, worst_dd=min(r["max_dd"] for r in rows))
     (cfg["data"]["db_path"].parent / SEED_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float))
+    from .risk import write_proposal
+    write_proposal(cfg)  # 自動計算の線は提案として別のファイルに（本番の線は config の固定値、12/8 ユーザーの決定）
     return out
 
 
@@ -427,6 +429,8 @@ def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     from .forward import reference
     res["forward_ref"] = reference(preds, ds)  # 全候補の順位の質の前向きの答え合わせで比べる、過去の週ごとの値（forward.py）
     (cfg["data"]["db_path"].parent / "backtest.json").write_text(json.dumps(res, ensure_ascii=False))
+    from .risk import write_proposal
+    write_proposal(cfg)  # 自動計算の線は提案として別のファイルに（本番の線は config の固定値、12/8 ユーザーの決定）
     res["_preds"], res["_cal"] = preds, cal
     log.info("過去ペーパートレード: 年率 %+.1f%%（ランダム %+.1f%% / 日経平均 %+.1f%%）最大下落 %.1f%%",
              res["stats"]["ai"]["cagr"] * 100, res["stats"]["random"]["cagr"] * 100,

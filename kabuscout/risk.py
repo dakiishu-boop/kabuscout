@@ -11,6 +11,10 @@
 """
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger(__name__)
+
 
 def order_shares(acc: dict, equity: float, cash: float, price: float, stop_dist: float, slot: float) -> int:
     """買う株数（単元の倍数）。0 なら見送り。slot = 1銘柄に入れる上限額、stop_dist = 損切までの値幅（円）。"""
@@ -58,8 +62,39 @@ STOP_MARGIN = 0.10   # 2段目は1段目（過去の最悪）からこれだけ�
 FALLBACK_REVIEW = 0.35  # 過去の検証がまだ無いときの1段目
 
 
+PROPOSAL_FILE = "stop_lines_proposal.json"  # 自動計算の線（提案。本番の線には使わない）
+
+
 def stop_lines(cfg: dict) -> tuple[float, float]:
-    """止める線を2段で返す（正の数、ジャーナル §113。autotrade も同じルール）。
+    """本番の止める線（正の数、1段目・2段目）。ユーザーの決定（2026-12-08）: config.yaml の paper_trading.stop_lines_fixed の
+    固定値を使い、変えるのは人が承認した PR だけ。固定値が無いときだけ、以前どおり自動計算（stop_lines_auto）"""
+    fx = (cfg.get("paper_trading") or {}).get("stop_lines_fixed")
+    if fx:
+        return float(fx["review"]), float(fx["stop"])
+    return stop_lines_auto(cfg)
+
+
+def write_proposal(cfg: dict) -> dict | None:
+    """自動計算の線を data/stop_lines_proposal.json に提案として書く（本番の線は変えない）。失敗しても止めない"""
+    import json
+    from datetime import datetime, timezone
+    try:
+        review, stop = stop_lines_auto(cfg)
+        cur = stop_lines(cfg)
+        out = dict(created=datetime.now(timezone.utc).isoformat(timespec="seconds"), proposal=dict(review=review, stop=stop),
+                   production=dict(review=cur[0], stop=cur[1]), fixed=bool((cfg.get("paper_trading") or {}).get("stop_lines_fixed")),
+                   note="提案のみ。本番の線は config.yaml の paper_trading.stop_lines_fixed（人が承認した PR だけで変える）")
+        (cfg["data"]["db_path"].parent / PROPOSAL_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1))
+        log.info("止める線の提案（自動計算）: 1段目 %.1f%%・2段目 %.1f%%（本番は %.1f%%・%.1f%% のまま）",
+                 review * 100, stop * 100, cur[0] * 100, cur[1] * 100)
+        return out
+    except Exception as e:
+        log.warning("止める線の提案の書き出しに失敗: %s", e)
+        return None
+
+
+def stop_lines_auto(cfg: dict) -> tuple[float, float]:
+    """自動計算の止める線を2段で返す（正の数、ジャーナル §113。12/8 からは提案用。本番は stop_lines の固定値）。
     1段目 review: 過去ペーパートレードの最大下落（過去の最悪）。複数の種の最悪（stop_seeds.json、§117）があれば深い方。
     ここまで来たら通知して見直す。売買は続ける
     2段目 stop: 1段目＋10ポイント。過去の最悪を大きく超えた想定外。実際の資金なら新規の買いを止める"""

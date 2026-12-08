@@ -1,0 +1,56 @@
+# 研究用（作業ブランチだけ。ユーザーの決定 2026-12-08）: 止める線の固定の確かめ。本番のキャッシュ（main の最新）を読むだけで、
+# 土曜の研究の実行（research）を通知なし・データ取得なし・探索の時間を短くして1回回す。注文の処理（paper・autotrade）は呼ばない。
+# 前後で本番の線（risk.stop_lines）が変わらず、自動計算の値が data/stop_lines_proposal.json に書かれることを見る。キャッシュは保存しない。
+name: lab-r1
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-pinlines"]
+    paths: [".github/workflows/lab_r1.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        id: cache
+        with: {path: data, key: "kabuscout-data-${{ github.run_id }}", restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - name: before
+        run: |
+          echo "cache: ${{ steps.cache.outputs.cache-matched-key }}"
+          python - <<'PY'
+          import json, hashlib, pathlib
+          from kabuscout.config import load_config
+          from kabuscout.risk import stop_lines, stop_lines_auto
+          c = load_config(); d = c["data"]["db_path"].parent
+          h = {f: hashlib.sha256((d / f).read_bytes()).hexdigest() for f in ("backtest.json", "stop_seeds.json") if (d / f).exists()}
+          print("=====R1BEFORE_BEGIN=====")
+          print(json.dumps(dict(production=stop_lines(c), auto=stop_lines_auto(c), proposal_exists=(d / "stop_lines_proposal.json").exists(),
+                                files=h, backtest_max_dd=json.loads((d / "backtest.json").read_text())["stats"]["ai"]["max_dd"],
+                                stop_seeds=json.loads((d / "stop_seeds.json").read_text()))))
+          print("=====R1BEFORE_END=====")
+          PY
+      - run: python -m kabuscout research --no-notify --no-collect --budget-min 20
+      - name: after
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, hashlib
+          from kabuscout.config import load_config
+          from kabuscout.risk import stop_lines, stop_lines_auto
+          c = load_config(); d = c["data"]["db_path"].parent
+          p = d / "stop_lines_proposal.json"
+          h = {f: hashlib.sha256((d / f).read_bytes()).hexdigest() for f in ("backtest.json", "stop_seeds.json") if (d / f).exists()}
+          print("=====R1AFTER_BEGIN=====")
+          print(json.dumps(dict(production=stop_lines(c), auto=stop_lines_auto(c), proposal=json.loads(p.read_text()) if p.exists() else None,
+                                files=h, backtest_max_dd=json.loads((d / "backtest.json").read_text())["stats"]["ai"]["max_dd"])))
+          print("=====R1AFTER_END=====")
+          PY

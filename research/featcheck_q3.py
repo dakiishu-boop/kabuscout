@@ -310,8 +310,10 @@ def run(out: str) -> None:
     wins = _windows(cfg, today)
     new = build_pool(False, cfg, store, uni)
     old = build_pool(True, cfg, store, uni)
-    cells, only_a, only_b, ca, cb = raw_diff(old, new)
-    cl = classify(cells, only_a, only_b, new.set_index(["date", "code"]), cfg, store, wins)
+    old.to_parquet(o / "pool_before.parquet")
+    new.to_parquet(o / "pool_after.parquet")
+    cells, only_a, only_b, ca, cb, Bi = raw_diff(old, new)
+    cl = classify(cells, only_a, only_b, Bi, cfg, store, wins)
     by_col = pd.Series([c["column"] for c in cl["cells"]]).value_counts().to_dict() if cl["cells"] else {}
     hol = pd.Series([h for c in cl["cells"] + cl["rows"] for h in c.get("closed_weekdays", [])]).value_counts()
     summary = dict(rows_before=len(old), rows_after=len(new), cells_changed=len(cl["cells"]), by_column=by_col,

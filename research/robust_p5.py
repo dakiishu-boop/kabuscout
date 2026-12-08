@@ -126,10 +126,12 @@ def run(seed: int, order, pool_file: str, out: str) -> None:
     row = ledger.trial_row("production_ai", dict(model=learner.model_params(cfg), seed=seed, row_order=order),
                            [str(cal[0].date()), str(cal[-1].date())], st["trades"],
                            dict(sharpe_daily=ss["sharpe_annual"] / math.sqrt(DPY), sharpe_annual=ss["sharpe_annual"],
-                                t_stat=ss["t_stat"], n_days=ss["T"]), verdict="robustness_run", source="overnight:p5",
-                           kind="robustness_run")
+                                t_stat=ss["t_stat"], n_days=ss["T"]),
+                           verdict=os.environ.get("P5_KIND", "robustness_run"), source=os.environ.get("P5_SOURCE", "overnight:p5"),
+                           kind=os.environ.get("P5_KIND", "robustness_run"), original_id=os.environ.get("P5_ORIGINAL_ID") or None)
     ledger.append([row], cfg)
     res["ledger_id"] = row["id"]
+    res["ledger_row"] = row
     (o / f"stats_{tag}.json").write_text(json.dumps(res, default=float))
     print("=====P5_BEGIN=====")
     print(json.dumps(res, default=float))

@@ -17,9 +17,10 @@ def test_rolling_max_dd_by_hand():
     assert len(lq.rolling_max_dd(eq, 10)) == 0
 
 
-def test_worse_share_direction():
-    assert lq.worse_share([0.2, 0.25, 0.3, 0.35], 0.28, higher_is_better=False) == 0.5  # 深い 0.3・0.35 が悪い
-    assert lq.worse_share([1.0, 2.0, 3.0, 4.0], 3.0, higher_is_better=True) == 0.625
+def test_pct_rank_direction():
+    assert lq.pct_rank([0.2, 0.25, 0.3, 0.35], 0.28) == 0.5  # 浅い 0.2・0.25 の割合
+    assert lq.pct_rank([0.2, 0.25, 0.3, 0.35], 0.34) == 0.75
+    assert lq.pct_rank([1.0, 2.0, 3.0, 4.0], 3.0) == 0.625
 
 
 def test_quantiles_keys():

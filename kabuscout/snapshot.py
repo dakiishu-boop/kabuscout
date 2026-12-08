@@ -1,7 +1,8 @@
 """学習・検証に使ったデータの指紋（最終日付・行数・SHA256）を記録する（夜間の自律実行 フェーズ3、2026-12-08）。
 
-- 本番の AI の過去ペーパートレード（backtest.run・seed_drawdowns）とゲート（gates）の実行のたびに、入力の表（dataset）の指紋を
-  data/data_fingerprints.jsonl に1行足し、ログに出し、試行台帳の行にも書く（ledger.set_data_fp）。
+- 本番（毎日の実行・過去ペーパートレード・止める線の種）: log_fp がログに data_cutoff・data_rows・data_sha256 を出し、
+  試行台帳の行にも書く。ファイルは書かない（ユーザーの決定 2026-12-08: 挙動は変えない）。
+- 研究用のゲート（gates）: check_and_record が入力の表の指紋を data/data_fingerprints.jsonl に1行足し、ログと台帳にも書く。
 - SHA256 は中身から計算する（日付・銘柄で安定に並べ替えてから pandas の行ハッシュを取る）。保存の形式や圧縮には左右されない。
 - 過去の記録と比べる: 前の記録の最終日付までの行だけで「入力の指紋」（売買の結果の列 OUTCOME_COLS と "_" で始まる作業用の列を
   除いた SHA256。結果は翌日以降に埋まるので、比べると毎日違ってしまう）を取り直し、前の記録と行数か入力の指紋が違えば
@@ -54,14 +55,11 @@ def fingerprint(df: pd.DataFrame, upto=None) -> dict:
 
 def log_fp(df: pd.DataFrame, label: str) -> dict:
     """本番の実行ログに data_cutoff・data_rows・data_sha256 を1行出し、以後の台帳の行にも付ける。ファイルは書かない
-    （ユーザーの決定 2026-12-08: 挙動は変えない）。同じ表なら2回目以降は計算しない。失敗しても止めない。"""
+    （ユーザーの決定 2026-12-08: 挙動は変えない）。毎回計算する（全部の列の SHA256 だけ。83万行で約2秒）。失敗しても止めない。"""
     from . import ledger
-    key = (id(df), len(df), "log")
     try:
-        if key not in _MEMO:
-            _MEMO.clear()
-            _MEMO[key] = fingerprint(df)
-        fp = _MEMO[key]
+        fp = dict(last_date=str(pd.Timestamp(df["date"].max()).date()) if len(df) else None, rows=int(len(df)),
+                  sha256=frame_sha256(df))
         ledger.set_data_fp(fp)
         log.info("data_cutoff=%s data_rows=%d data_sha256=%s（%s）", fp["last_date"], fp["rows"], fp["sha256"], label)
         return fp

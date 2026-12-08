@@ -50,11 +50,11 @@ def quantiles(x) -> dict:
     return {f"p{int(q * 100)}" if 0 < q < 1 else ("min" if q == 0 else "max"): float(np.quantile(a, q)) for q in QS} | dict(n=int(len(a)))
 
 
-def worse_share(values, v: float, higher_is_better: bool) -> float:
-    """30回のうち v より悪い回の割合（同じ値は半分に数える）。最大下落は深いほど悪い、Sharpe・t は小さいほど悪い。"""
+def pct_rank(values, v: float) -> float:
+    """v が分布の何%点か＝30回のうち v より小さい回の割合（同じ値は半分に数える）。
+    最大下落は深さ（正の値）で渡すので「v より浅い回の割合」（robust_p5.depth_rank と同じ。28.9% は77%点の向き）。"""
     a = np.asarray(values, dtype="float64")
-    worse = (a < v) if higher_is_better else (a > v)
-    return float((worse.sum() + 0.5 * (a == v).sum()) / len(a))
+    return float(((a < v).sum() + 0.5 * (a == v).sum()) / len(a))
 
 
 def _load(D: Path, pattern: str):
@@ -72,7 +72,9 @@ def main(d: str, out: str) -> None:
     allr = _load(D, "stats_s*_o*.json")
     base = [(r, e) for r, e in allr if isinstance(r["order"], int)]
     fixed = [(r, e) for r, e in allr if r["order"] == "stable"]
-    res = dict(runs_30=len(base), runs_fixed=len(fixed),
+    if len(base) != 30:
+        print(f"警告: 30回のはずが {len(base)} 回", flush=True)
+    res = dict(runs_30=len(base), runs_30_complete=len(base) == 30, runs_fixed=len(fixed),
                data_30={r["data"]["dataset"]["sha256"] for r, _ in base} == {r["data"]["dataset"]["sha256"] for r, _ in fixed})
     res["data_30"] = bool(res["data_30"])
     dd = {"全期間": [full_dd(e.to_numpy()) for _, e in base]}
@@ -89,8 +91,7 @@ def main(d: str, out: str) -> None:
         fd = full_dd(e.to_numpy())
         row = dict(seed=r["seed"], cagr=r["cagr"], max_dd=fd, sharpe_annual=r["sharpe_annual"], t_stat=r["t_stat"],
                    last30_sharpe_annual=r["last30_sharpe_annual"], trades=r["trades"],
-                   pct_dd=worse_share(full, fd, higher_is_better=False), pct_sharpe=worse_share(sh, r["sharpe_annual"], True),
-                   pct_t=worse_share(tt, r["t_stat"], True),
+                   pct_dd=pct_rank(full, fd), pct_sharpe=pct_rank(sh, r["sharpe_annual"]), pct_t=pct_rank(tt, r["t_stat"]),
                    rolling_1y_worst=float(rolling_max_dd(e.to_numpy(), 252).max()),
                    rolling_2y_worst=float(rolling_max_dd(e.to_numpy(), 504).max()))
         res["fixed_order"].append(row)
@@ -119,10 +120,11 @@ def main(d: str, out: str) -> None:
                           values={k: ev["gates"][k]["value"] for k in gates.ORDER if k != "G1"}))
         res["fixed_order_gates"] = dict(N=N, V=V, rows=g,
                                         pass_rate={k: float(np.mean([k not in x["failed"] for x in g])) for k in gates.ORDER},
-                                        dsr_median=float(np.median([x["values"]["G7"] if x["values"]["G7"] is not None else -np.inf for x in g])))
+                                        dsr_median=float(np.median([x["values"]["G7"] if x["values"]["G7"] is not None and np.isfinite(x["values"]["G7"]) else -np.inf for x in g])))
     except Exception as ex:  # ゲートの計算に失敗しても分布と線は出す
         res["fixed_order_gates"] = dict(error=repr(ex))
-    res["pct_note"] = "pct_* は「30回のうち、それより悪い回の割合」。最大下落は深いほど悪い（例: 0.8 なら30回の80%はそれより浅い）"
+    res["pct_note"] = ("pct_* は分布の何%点か（30回のうちそれより小さい回の割合）。最大下落は深さで数えるので、pct_dd 0.8 は"
+                       "「30回の80%はそれより浅い」、pct_sharpe 0.8 は「30回の80%は Sharpe がそれより低い」")
     Path(out).write_text(json.dumps(res, ensure_ascii=False, indent=1))
     print("=====Q2_BEGIN=====")
     print(json.dumps(res, ensure_ascii=False))

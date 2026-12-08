@@ -120,3 +120,24 @@ def test_failure_clears_old_fingerprint(tmp_path):
     ledger.set_data_fp(dict(rows=1, sha256="x"))
     snapshot.check_and_record({"data": {"db_path": tmp_path / "no" / "x.db"}}, _df(), "a")
     assert "data" not in ledger.trial_row("x", {}, None, 1, {})
+
+
+def test_log_fp_logs_and_writes_no_file(tmp_path, caplog, monkeypatch):
+    import logging
+    monkeypatch.chdir(tmp_path)
+    caplog.set_level(logging.INFO)
+    df = _df()
+    fp = snapshot.log_fp(df, "daily")
+    assert fp == dict(last_date="2026-12-07", rows=10, sha256=snapshot.frame_sha256(df))
+    assert any("data_cutoff=2026-12-07 data_rows=10 data_sha256=" + fp["sha256"] in m for m in caplog.messages)
+    assert list(tmp_path.iterdir()) == []  # ファイルは書かない
+    assert ledger.trial_row("x", {}, None, 1, {})["data"] == fp
+
+
+def test_log_fp_recomputes_after_change_and_survives_errors():
+    df = _df()
+    a = snapshot.log_fp(df, "x")["sha256"]
+    df.loc[0, "a"] = 123.0
+    assert snapshot.log_fp(df, "x")["sha256"] != a  # 同じ表でも中身が変われば取り直す
+    assert snapshot.log_fp(pd.DataFrame({"x": [1]}), "x") == {}  # date 列が無い → 止めずに {}
+    assert "data" not in ledger.trial_row("x", {}, None, 1, {})

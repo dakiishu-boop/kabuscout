@@ -64,3 +64,12 @@ def test_row_order_is_a_hidden_seed(cfg):
     a = _pred(cfg, learner.order_rows(tr, 1), te)
     b = _pred(cfg, learner.order_rows(tr, 2), te)
     assert not np.array_equal(a, b)
+
+
+def test_default_equals_stable_on_many_ties_and_legacy_depends_on_input_order():
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame(dict(date=pd.to_datetime(rng.choice(pd.bdate_range("2020-01-01", periods=5), 2000)),
+                          code=[str(i) for i in range(2000)], x=rng.normal(size=2000)))
+    shuffled = d.sample(frac=1, random_state=3)
+    assert learner.order_rows(shuffled).equals(learner.order_rows(d))  # 既定（stable）は入力の並びに左右されない
+    assert not learner.order_rows(shuffled, "legacy")["code"].equals(learner.order_rows(d, "legacy")["code"])  # 以前の並びは左右される

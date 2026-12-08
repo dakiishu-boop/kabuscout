@@ -369,7 +369,7 @@ ROW_ORDER = "stable"
 
 def order_rows(d: pd.DataFrame, order=None) -> pd.DataFrame:
     order = ROW_ORDER if order is None else order
-    if order == "legacy":
+    if order is None or order == "legacy":  # ROW_ORDER を None にしたときも以前の並び
         return d.sort_values("date").reset_index(drop=True)
     d = d.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
     if d.duplicated(["date", "code"]).any():  # 一意でなければ、同じ (日付, 銘柄) の行の並びは入力しだいになる

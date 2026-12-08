@@ -171,12 +171,33 @@ def v_sample(cfg, pl: pd.DataFrame, P: Prices, seed: int = 0) -> list[dict]:
 
 
 # ---------------------------------------------------------------- 本体
-def main(cfg: dict) -> dict:
+SNAPSHOT = Path(__file__).resolve().parent / "ledger_snapshots" / "trials_393c2c5.jsonl"
+RERUN_IDS = Path(__file__).resolve().parent / "ledger_snapshots" / "gates_20261207_ids.json"
+
+
+def _restore_ledger(cfg) -> int:
+    """やり直しの実行で、台帳がこのキャッシュに無ければ、2026-12-07 のゲート実行の後の台帳（バックアップの写し）を置く。
+    既にある台帳は上書きしない。"""
+    p = ledger.path(cfg)
+    if p.exists() and p.stat().st_size > 0:
+        return 0
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(SNAPSHOT.read_bytes())
+    return len(ledger.read(cfg))
+
+
+def main(cfg: dict, rerun: bool = False) -> dict:
+    """rerun=True: バグ修正の後のやり直し（kind="bugfix_rerun"、元の試行 id つき、N に数えない）。シグナル表を作り直す。"""
     t0 = datetime.now(timezone.utc)
     con = connect(cfg["data"]["db_path"])
     store = PriceStore(cfg["data"]["price_dir"])
     from kabuscout.pipeline import dataset, params_path
-    pl = pool.load(cfg)
+    ids = json.loads(RERUN_IDS.read_text())["ids"] if rerun else {}
+    if rerun:
+        log.info("やり直し: 台帳を写しから置いた行数 %d", _restore_ledger(cfg))
+        pl = pool.build_full(store, cfg, pd.read_sql("SELECT * FROM universe", con))  # 特徴量の作り方が変わったので作り直す
+    else:
+        pl = pool.load(cfg)
     if pl is None:
         raise SystemExit("シグナル表がありません（先に daily / research を実行）")
     uni = pd.read_sql("SELECT code, sector33 FROM universe", con)
@@ -186,6 +207,8 @@ def main(cfg: dict) -> dict:
     log.info("銘柄数: %s", json.dumps(counts, ensure_ascii=False))
     del close_all
 
+    from kabuscout.snapshot import check_and_record
+    check_and_record(cfg, dataset(cfg, pl), "gates")  # データの指紋。以後の台帳の行に data として書く（夜間 フェーズ3。メモリを抱えないよう表は捨てる）
     params = load_params(params_path(cfg))
     lab, rc = cfg["labeling"], cfg["research"]
     stop = lab.get("stop_mode", "intraday")
@@ -196,6 +219,8 @@ def main(cfg: dict) -> dict:
 
     # V の材料
     have_v = ledger.sharpe_variance(ledger.read(cfg))[1]
+    if rerun and have_v < V_MIN_ROWS:
+        raise SystemExit("やり直しなのに台帳に V の材料がありません")
     vs = v_sample(cfg, done, P) if have_v < V_MIN_ROWS else []
     log.info("V の材料: 台帳に元から %d行、今回の抽出 %d行", have_v, len(vs))
 
@@ -211,7 +236,7 @@ def main(cfg: dict) -> dict:
         c = gates.Candidate(s.key, dict(params=params[s.key], plan={k: plan[k] for k in ("tp_atr", "sl_atr", "horizon_days")}),
                             t, closes, P.cal, lookahead=trunc[s.key], note=s.name,
                             extra=dict(non_overlapping_trades=non_overlapping(t), plan_source=plan.get("source") or "共通"))
-        r = gates.run(c, cfg, out_dir=out_dir, con=con)
+        r = gates.run(c, cfg, out_dir=out_dir, con=con, **_kind(rerun, ids, s.key))
         results.append(r)
         log.info("  %s: %s（最初に落ちたゲート %s）", s.name, r["verdict"], r["failed_gate"])
 
@@ -231,7 +256,7 @@ def main(cfg: dict) -> dict:
     c = gates.Candidate("production_ai", dict(model=learner.model_params(cfg), seed=42), t_ai, np.zeros((1, len(t_ai))), cal,
                         lookahead=look_all, note="本番のAI（口座の毎日の資産。種42）", daily=daily, entry_next_day=True,
                         extra=dict(series="account", warning="V は資金の制約なしの簡易版の試行から計算しているので、口座の系列とは作り方が違う"))
-    r = gates.run(c, cfg, out_dir=out_dir, con=con)
+    r = gates.run(c, cfg, out_dir=out_dir, con=con, **_kind(rerun, ids, "production_ai"))
     results.append(r)
     log.info("  本番のAI: %s（最初に落ちたゲート %s）", r["verdict"], r["failed_gate"])
 
@@ -239,7 +264,7 @@ def main(cfg: dict) -> dict:
                  non_overlapping=r["extra"].get("non_overlapping_trades"), sharpe_annual=r["sharpe_annual"], t=r["t_stat"],
                  dsr=r["gates"]["G7"]["value"], gates={k: r["gates"][k]["result"] for k in gates.ORDER},
                  first_failed=r["failed_gate"], verdict=r["verdict"], id=r["id"]) for r in results]
-    summary = dict(created=t0.isoformat(timespec="seconds"), git_commit=ledger.git_commit(), N=results[-1]["N_detail"],
+    summary = dict(rerun=rerun, created=t0.isoformat(timespec="seconds"), git_commit=ledger.git_commit(), N=results[-1]["N_detail"],
                    V=results[-1]["gates"]["G7"].get("V"), v_sample_rows=len(vs), counts=counts, truncation=trunc,
                    data_range=[str(done["date"].min().date()), str(done["date"].max().date())], rows=rows)
     (cfg["data"]["db_path"].parent / "gates.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=gates._jsonable))
@@ -250,6 +275,10 @@ def main(cfg: dict) -> dict:
     from kabuscout import site  # 他のコマンドと同じく Webページを作り直す（中身は変えない。公開の手順が失敗しないように）
     site.build(con, cfg)
     return summary
+
+
+def _kind(rerun: bool, ids: dict, name: str) -> dict:
+    return dict(kind="bugfix_rerun", original_id=ids.get(name)) if rerun else dict(kind="trial")
 
 
 def _f(x, fmt):

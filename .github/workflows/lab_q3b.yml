@@ -1,0 +1,30 @@
+# lab-q3 の featcheck のやり直し（戻り値の数の誤りを直した。種の7本は lab-q3 で済み）
+# 研究用（作業ブランチだけ。ユーザーの決定 2026-12-08: PR 63 のマージ前の確認 1〜3）。読むだけ（キャッシュは保存しない）。
+# featcheck: 12/6 のデータ（キャッシュ A）で PR 63 の前後のシグナル表の差分を全件出して分類し、本番の経路と検証の経路の特徴量を比べる。
+# seeds: 12/7 のデータ（キャッシュ B、lab-p56 と同じ表）で、新しいコード（並び固定）の本番 AI を種42〜48。台帳の行は bugfix_rerun（元の id つき）。
+name: lab-q3b
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q3b.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  featcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: python research/featcheck_q3.py run out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: q3-featcheck, path: out}

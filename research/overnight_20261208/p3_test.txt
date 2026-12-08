@@ -1,0 +1,3 @@
+PASSED tests/test_repro_20261206.py::test_fingerprint_matches_record
+PASSED tests/test_repro_20261206.py::test_seed42_reproduces
+2 passed in 988.94s (0:16:28)

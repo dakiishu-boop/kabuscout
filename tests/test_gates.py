@@ -181,3 +181,15 @@ def test_report_recomputes_the_same_dsr():
     r = gates.evaluate(gates.Candidate("x", {}, t, cl, CAL, lookahead=OK_LOOK), N=5000, V=0.0004)
     p = gates_report.dsr_parts(r["gates"]["G7"])
     assert p["DSR"] == pytest.approx(r["gates"]["G7"]["value"], abs=1e-12)
+
+
+def test_bugfix_rerun_does_not_add_to_n(tmp_path):
+    ledger.append([ledger.trial_row("old", {}, None, 0, dict(sharpe_daily=x)) for x in (0.01, -0.02, 0.005)])
+    t, cl = _trades(3000, 0.004)
+    c = gates.Candidate("edge", {}, t, cl, CAL, lookahead=OK_LOOK)
+    r = gates.run(c, out_dir=tmp_path, kind="bugfix_rerun", original_id="orig1")
+    assert r["gates"]["G7"]["N"] == ledger.historical()["historical_trials"] + 3
+    assert r["kind"] == "bugfix_rerun" and r["original_id"] == "orig1"
+    row = ledger.read()[-1]
+    assert row["kind"] == "bugfix_rerun" and row["original_id"] == "orig1"
+    assert ledger.n_trials()["N"] == ledger.historical()["historical_trials"] + 3

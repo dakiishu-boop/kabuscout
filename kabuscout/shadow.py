@@ -109,7 +109,7 @@ def ensure(cfg: dict, ds: pd.DataFrame, data_end: str, train: bool = True) -> di
             todo.append((v, spec))
     if todo:
         d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
-        d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+        d = learner.order_rows(d[d["complete_plan"]])  # 本番 AI と同じ並び（12/8 ユーザーの決定）
         seeds = int(cfg["learning"].get("seeds", 1))
         for v, spec in todo:
             try:

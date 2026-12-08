@@ -114,14 +114,40 @@ def series_stats(daily: np.ndarray) -> dict:
     return dict(sharpe_daily=sr, sharpe_annual=sr * float(np.sqrt(252)), t_stat=sr * float(np.sqrt(T)), n_days=T)
 
 
+# kind: trial（新しい試行。N と V に数える）／ bugfix_rerun（バグ修正のやり直し）・eval_variant（計算方法の比べ）・
+# robustness_run（同じ設定の運の幅）は記録だけで N にも V にも数えない（ユーザーの指示、2026-12-07）。
+# kind の無い古い行は trial とみなす。
+NOT_COUNTED = ("bugfix_rerun", "eval_variant", "robustness_run")
+KINDS = ("trial",) + NOT_COUNTED
+
+
+def counted(r: dict) -> bool:
+    return r.get("kind") not in NOT_COUNTED  # 知らない kind も数える（保守的）
+
+
+_DATA_FP: dict = {}
+
+
+def set_data_fp(fp: dict | None) -> None:
+    """この実行で使ったデータの指紋（snapshot.check_and_record が呼ぶ）。以後の台帳の行に data として書く。"""
+    _DATA_FP.clear()
+    if fp:
+        _DATA_FP.update(fp)
+
+
 def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict, verdict: str = "untested",
-              failed_gate: str | None = None, source: str = "", now: datetime | None = None) -> dict:
+              failed_gate: str | None = None, source: str = "", now: datetime | None = None,
+              kind: str = "trial", original_id: str | None = None) -> dict:
+    """kind は KINDS のどれか。trial 以外は N に数えない（bugfix_rerun は original_id に元の試行の id）。"""
+    if kind not in KINDS:
+        raise ValueError(f"kind は {KINDS} のどれか: {kind}")
     now = now or datetime.now(timezone.utc)
-    return dict(id=uuid.uuid4().hex[:16], timestamp=now.isoformat(timespec="seconds"), strategy_name=strategy_name,
+    extra = dict(kind=kind) if original_id is None else dict(kind=kind, original_id=original_id)
+    return dict(**extra,id=uuid.uuid4().hex[:16], timestamp=now.isoformat(timespec="seconds"), strategy_name=strategy_name,
                 params=params, data_range=list(data_range) if data_range else None, n_trades=int(n_trades),
                 sharpe_daily=stats.get("sharpe_daily"), sharpe_annual=stats.get("sharpe_annual"), t_stat=stats.get("t_stat"),
                 verdict=verdict, failed_gate=failed_gate, git_commit=git_commit(), source=source,
-                n_days=stats.get("n_days"))
+                n_days=stats.get("n_days"), **({"data": dict(_DATA_FP)} if _DATA_FP else {}))
 
 
 def append(rows: list[dict], cfg: dict | None = None) -> int:
@@ -175,6 +201,8 @@ def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None) 
     hist = historical()
     h = int(hist["historical_trials"])
     rows = read(cfg) if rows is None else rows
+    skipped = sum(not counted(r) for r in rows)
+    rows = [r for r in rows if counted(r)]
     acc = 0
     if con is not None:
         try:
@@ -183,12 +211,12 @@ def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None) 
                                   (hist["research_log_cutoff"], *ACCOUNT_KEYS)).fetchone()[0])
         except Exception as e:
             log.warning("research_log が読めません（口座の研究の数を足さずに数えます）: %s", e)
-    return dict(historical=h, ledger=len(rows), account_after_cutoff=acc, N=h + len(rows) + acc)
+    return dict(historical=h, ledger=len(rows), account_after_cutoff=acc, not_counted=skipped, N=h + len(rows) + acc)
 
 
 def sharpe_variance(rows: list[dict]) -> tuple[float | None, int]:
     """台帳の全試行の「日次 Sharpe」の分散（年率は混ぜない）と、その計算に使った行数。"""
-    x = np.array([r["sharpe_daily"] for r in rows if r.get("sharpe_daily") is not None], dtype="float64")
+    x = np.array([r["sharpe_daily"] for r in rows if r.get("sharpe_daily") is not None and counted(r)], dtype="float64")
     x = x[np.isfinite(x)]
     if len(x) < 2:
         return None, int(len(x))

@@ -201,3 +201,27 @@ def test_search_one_without_recorder_is_unchanged(cfg):
         r = research._search_one(con, rc, "_plan", "全体", np.ones(n, bool), plans[0], plans, paths, ctx, dict(vault_uses=0))
         out.append(json.dumps({k: v for k, v in r.items() if k != "top"}, default=str, sort_keys=True))
     assert out[0] == out[1]
+
+
+def test_bugfix_rerun_rows_are_kept_but_not_counted():
+    ledger.append([ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=x)) for x in (0.01, 0.03)])
+    ledger.append([ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=0.9), kind="bugfix_rerun", original_id="abc")])
+    rows = ledger.read()
+    assert len(rows) == 3 and rows[-1]["kind"] == "bugfix_rerun" and rows[-1]["original_id"] == "abc"
+    n = ledger.n_trials(rows=rows)
+    assert n["ledger"] == 2 and n["not_counted"] == 1 and n["N"] == n["historical"] + 2
+    assert ledger.sharpe_variance(rows) == (pytest.approx(np.var([0.01, 0.03], ddof=1)), 2)
+
+
+def test_only_trial_kind_is_counted():
+    for k in ("trial", "eval_variant", "robustness_run", "bugfix_rerun"):
+        ledger.append([ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=0.01 if k == "trial" else 0.5), kind=k)])
+    old = ledger.trial_row("a", {}, None, 100, dict(sharpe_daily=0.03))
+    del old["kind"]  # kind の無い古い行は trial とみなす
+    ledger.append([old])
+    rows = ledger.read()
+    n = ledger.n_trials(rows=rows)
+    assert n["ledger"] == 2 and n["not_counted"] == 3
+    assert ledger.sharpe_variance(rows)[1] == 2
+    with pytest.raises(ValueError):
+        ledger.trial_row("a", {}, None, 0, {}, kind="other")

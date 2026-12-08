@@ -1,0 +1,23 @@
+# lab-q4 の続き（読むだけ）: PR 63 にだけある 3 件が祝日の数え方の修正でそろった行か、ずれの大きさが既知のずれの範囲かを確かめる。
+name: lab-q4c
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q4c.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  extra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - uses: actions/download-artifact@v4
+        with: {pattern: "q4-*", path: all, merge-multiple: true, run-id: "47995584930", github-token: "${{ github.token }}"}
+      - run: python research/extra_q4c.py all/main/parity_long.parquet all/pr63/parity_long.parquet

@@ -1,0 +1,34 @@
+# 研究用（作業ブランチだけ。ユーザーの決定 2026-12-08 の 1・2）: lab-q2（run 47952303810）の7種の成果物で、集計（lines）だけを直したコードでやり直す（%点の向きをそろえた）。
+# 12/7 のデータ（キャッシュ B）・PR 63 の表（lab-p56 の prep と同じ表）で、
+# 並び固定の本番 AI を種42〜48。夜間の30回の分布の何%点かと、全期間・ローリング1年・2年の最大下落から止める線の候補を出す（提案のみ）。読むだけ。
+name: lab-q2b
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q2b.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  lines:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "p5-*", path: all, run-id: "47882841557", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "q2-run-*", path: all, run-id: "47952303810", github-token: "${{ github.token }}"}
+      - run: rm -f all/p5-prep/pool.parquet && python research/lines_q2.py all q2.json
+        env:
+          KABUSCOUT_TRIALS: research/ledger_snapshots/trials_393c2c5.jsonl
+      - uses: actions/upload-artifact@v4
+        with: {name: q2-lines, path: q2.json}

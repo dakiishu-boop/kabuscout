@@ -56,7 +56,7 @@ jobs:
   members:
     strategy:
       fail-fast: false
-      max-parallel: 6  # 本番（daily-screening・autotrade）の枠を必ず残す（同時20ジョブの上限）
+      max-parallel: 10  # 同時20ジョブの上限のうち半分は残す
       matrix:
         # 0〜14 は run 48070417859 で済み（成果物はその run から読む）
         job: [15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
@@ -65,6 +65,12 @@ jobs:
     env:
       MODE: members
     steps:
+      - name: 本番の時間帯には始めない（ユーザーの決定 2026-12-09 の 4・6）
+        run: |
+          # 平日 16:30〜22:30・8:00〜8:45 JST は本番の時間帯。ジョブ（約75分）がそこにかからないよう、
+          # 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ。外なら何もせずに失敗で終わる（後で失敗分だけ回し直す）
+          t=$(TZ=Asia/Tokyo date +%H%M)
+          if { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"; else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
       - uses: actions/checkout@v5
         with: {ref: "${{ env.BASE_SHA }}"}
       - uses: actions/checkout@v5
@@ -102,6 +108,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
+      - name: 本番の時間帯には始めない（ユーザーの決定 2026-12-09 の 4・6）
+        run: |
+          # 平日 16:30〜22:30・8:00〜8:45 JST は本番の時間帯。ジョブ（約75分）がそこにかからないよう、
+          # 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ。外なら何もせずに失敗で終わる（後で失敗分だけ回し直す）
+          t=$(TZ=Asia/Tokyo date +%H%M)
+          if { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"; else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
       - uses: actions/checkout@v5
         with: {ref: "${{ env.BASE_SHA }}"}
       - uses: actions/checkout@v5

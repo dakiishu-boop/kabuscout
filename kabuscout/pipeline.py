@@ -159,12 +159,29 @@ def _refetch_if_incomplete(store, codes: list[str], cfg: dict, cutoff: pd.Timest
     return False
 
 
-PROXY_FINAL_AT = dtime(7, 30)  # 指数（^N225）が欠けた日の最後の判定: 翌日のこの時刻（JST）より後の起動（daily.yml の 8:17 の起動）
+PROXY_FINAL_AT = dtime(7, 30)  # 指数（^N225）が欠けた日の最後の判定: 翌日のこの時刻（JST）より後の起動（時間帯の終わり 8:45 まで）
+# 注文を出す処理（口座を進める・翌朝の注文を作る）を動かしてよい時間帯（JST、§128）。取引日は 15:40（_cutoff と同じ。これより前は
+# 前の営業日の分を処理することになる）から翌 8:45（寄り付きの 15 分前）まで。休日・週末は終日（次の寄り付きは次の取引日）。
+# GitHub の予備の定時実行は数時間〜半日遅れて動くことがある（12/1〜12/8 に 8:17〜9:00 に始まった定時実行は0回、13時間遅れもあった）
+ORDER_WINDOW_START, ORDER_WINDOW_END = dtime(15, 40), dtime(8, 45)
+
+
+def order_window(now: datetime | None = None) -> tuple[bool, str]:
+    """今の起動で注文を出す処理をしてよいか。(よいか, よくないときの理由) を返す。
+    取引日の 8:45〜15:40 JST の起動は、前の営業日の分の注文をその日の寄り付きの後に作ることになるので止める（§128）。"""
+    now = now or datetime.now(JST)
+    if now.tzinfo is not None:
+        now = now.astimezone(JST)
+    if is_trading_day(now.date()) and ORDER_WINDOW_END <= now.time() < ORDER_WINDOW_START:
+        return False, (f"{now:%Y-%m-%d %H:%M} JST の起動は、注文を出してよい時間帯（取引日の 15:40〜翌 8:45、休日は終日）の外なので、"
+                       "株価の更新・口座の処理・注文をせずに終了しました（GitHub の定時実行が遅れて動いたときの安全装置）")
+    return True, ""
 
 
 def final_attempt(day, now: datetime | None = None) -> bool:
-    """day の分の判定が最後の機会か。翌日の 7:30 JST より後の起動（寄り付き前の 8:17 の予備起動）を最後とする。
-    夕方〜夜中の起動は、指数が欠けていれば新規の買いを見送ったまま次の起動に回す（§126）。"""
+    """day の分の判定が最後の機会か。翌日の 7:30 JST より後の起動（時間帯の終わりの 8:45 まで）を最後とする。
+    夕方〜夜中の起動は、指数が欠けていれば新規の買いを見送ったまま次の起動に回す（§126）。
+    翌朝の起動があるとは限らない（決まった時刻の再確認の起動には頼らない、§128）。無ければその日は no_proxy のまま、新規の買いなしで終わる。"""
     now = now or datetime.now(JST)
     return now.replace(tzinfo=None) >= datetime.combine(pd.Timestamp(day).date() + pd.Timedelta(days=1), PROXY_FINAL_AT)
 
@@ -172,7 +189,7 @@ def final_attempt(day, now: datetime | None = None) -> bool:
 def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
     """指数（^N225）の有無から、その実行の扱いを決める（§126、ユーザーの決定 2026-12-08）。
     - buy: 新規の買いの判定をするか（指数が無ければしない。手仕舞い・損切りはいつも動かす）
-    - status: runs に書く状態。no_proxy なら「その日の分はまだ」と数え、後の予備起動（18:23・20:43・翌朝 8:17）がもう一度動く
+    - status: runs に書く状態。no_proxy なら「その日の分はまだ」と数え、同じ日の分を時間帯の中の後の起動がもう一度確かめる
     - notify: 通知するか（指数が欠けた最初の起動と最後の起動は必ず。その間の起動はログだけ）"""
     if proxy_ok:
         return dict(buy=True, status="ok", notify=True, note="")
@@ -181,7 +198,7 @@ def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
                     note="日経平均（^N225）の値が翌朝まで取れなかったため、この日は新規の買いなし（手仕舞い・損切りは実行済み）")
     return dict(buy=False, status="no_proxy", notify=prev_status != "no_proxy",
                 note="日経平均（^N225）の値がまだ無いため、新規の買いの判定を見送りました（手仕舞い・損切りは実行済み）。"
-                     "翌朝 8:17 ごろの起動でもう一度確かめます")
+                     "翌朝 8:45 までに次の起動があれば、そこでもう一度確かめます（届かなければこの日は新規の買いなし）")
 
 
 def params_path(cfg: dict):
@@ -200,6 +217,12 @@ def store_of(cfg: dict) -> data.PriceStore:
 
 def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: bool = True,
               collect: bool = True) -> dict | None:
+    ok, why = order_window()
+    if not ok:  # 時間帯の外の起動: 何もせずに終える（ログと通知だけ、§128）
+        log.warning(why)
+        if notify_on:
+            notify.send_text(cfg, "⏸ KabuScout 時間帯の外の起動", why)
+        return None
     con = connect(cfg["data"]["db_path"])
     wait_for_close_data(cfg)
     uni = data.refresh_universe(con, cfg)

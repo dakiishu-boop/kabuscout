@@ -20,6 +20,13 @@ def main(argv: list[str]) -> None:
     cfg = load_config(Path(argv[argv.index("--config") + 1]) if "--config" in argv else Path("config.yaml"))
     s = live.load_settings()
     if cmd == "daily":
+        from kabuscout import pipeline
+        ok, why = pipeline.order_window()  # 時間帯の外の起動では口座を進めず注文も出さない（kabuscout と同じ時間帯、§128）
+        if not ok:
+            logging.getLogger("autotrade").warning(why)
+            if "--no-notify" not in argv:
+                live.send(cfg, {"text": f"# 自動売買（ペーパートレード）\n⏸ {why}"})
+            return
         live.daily(cfg, s, notify="--no-notify" not in argv)
     elif cmd == "train":
         live.train(cfg, s, live.usable_end(cfg)[0])  # 株価が揃っていない最新日は使わない

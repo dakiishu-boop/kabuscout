@@ -273,12 +273,14 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
             scores, elig, reb = {c: 0.0 for c in b.positions()}, set(), False
         weak = bool(market.weak_ma.get(p.regime_ma, market.weak)[i]) if p.regime_ma else False
         no_proxy = bool(cache.get("proxy_missing"))
-        if no_proxy:  # 日経平均が欠けた日: 新規に買える銘柄を空にする（順位低下・損切・上場廃止の恐れの売りは通常どおり）。地合いは分からないので減らさない
-            elig, weak = set(), False
+        if no_proxy:  # 日経平均が欠けた日: 地合いは分からないので減らさない（地合いの売りは出さない）
+            weak = False
         danger = _danger(cfg)  # 監理・整理銘柄と上場廃止予定（kabuscout の毎日の実行が JPX から取って保存したもの）
         elig -= set(danger)
         orders = decide(b, scores, elig, crow, reb, weak, p,
                         _Row(market.turn20[i], cix) if market.turn20 is not None else None)
+        if no_proxy:  # 新規の買いだけ外す。順位は普段どおり全部の候補の中で付ける（順位低下・損切の売りは通常どおり）
+            orders = [o for o in orders if o.side != "buy"]
         have = {o.code for o in orders}
         from .broker import Order
         orders += [Order(c, "sell", ps.shares, crow.get(c) or ps.entry_px, danger[c]) for c, ps in b.positions().items()

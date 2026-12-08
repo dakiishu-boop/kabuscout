@@ -774,3 +774,30 @@ def test_earnings_react_same_as_before_without_gaps_and_uses_previous_valid_day(
     want1 = c["1000"].iloc[k] / c["1000"].iloc[g] - 1 - (mkt.iloc[k] / mkt.iloc[g - 1] - 1)
     assert e1["earn_react"]["1000"].iloc[k] == pytest.approx(want1, rel=1e-5)
     assert e1["earn_react"]["1001"].iloc[g + 11] == pytest.approx(e0["earn_react"]["1001"].iloc[g + 11])  # 欠けが区間に無い銘柄は同じ
+
+
+def test_proxy_missing_day_ranks_holdings_against_all_candidates(cfg, synth, monkeypatch):
+    """順位低下の手仕舞いは、欠けた日も普段と同じく「全部の候補の中の順位」で決める（保有どうしだけで比べると、
+    普段の keep_rank では順位低下の売りが出なくなる）。買いだけ外す。"""
+    from autotrade import live
+    from autotrade import strategy as S
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10)  # keep_rank は既定のまま
+    seen = []
+    real = S.decide
+
+    def spy(b, scores, elig, *a, **k):
+        out = real(b, scores, elig, *a, **k)
+        seen.append((set(elig), [o.side for o in out]))
+        return out
+    monkeypatch.setattr(live, "decide", spy)
+    monkeypatch.setattr(live, "send", lambda cfg, rep: None)
+    _hold_then_gap(cfg, synth, s)
+    seen.clear()
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert r["proxy_missing"]
+    elig_gap, sides = seen[0]
+    assert len(elig_gap) > 4            # 保有4銘柄だけでなく、全部の候補で順位を付けている
+    assert "buy" in sides               # 判断の中では買いも出るが
+    assert not any(x["side"] == "buy" for x in r["orders"])  # 注文からは外している

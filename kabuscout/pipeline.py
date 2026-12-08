@@ -173,9 +173,28 @@ def order_window(now: datetime | None = None) -> tuple[bool, str]:
     if now.tzinfo is not None:
         now = now.astimezone(JST)
     if is_trading_day(now.date()) and ORDER_WINDOW_END <= now.time() < ORDER_WINDOW_START:
-        return False, (f"{now:%Y-%m-%d %H:%M} JST の起動は、注文を出してよい時間帯（取引日の 15:40〜翌 8:45、休日は終日）の外なので、"
-                       "株価の更新・口座の処理・注文をせずに終了しました（GitHub の定時実行が遅れて動いたときの安全装置）")
+        return False, f"{now:%Y-%m-%d %H:%M} JST は、注文を出してよい時間帯（取引日の 15:40〜翌 8:45、休日は終日）の外です"
     return True, ""
+
+
+START_STOP = "。起動の時点で時間帯の外なので、株価の更新・口座の処理・注文をせずに終了しました（GitHub の定時実行が遅れて動いたときの安全装置）"
+LATE_STOP = ("。起動は時間帯の中でしたが、注文を出す直前の確認で時間帯の外になったので、口座の処理・注文をせずに終了しました"
+             "（この日の分は処理していない扱い。新規の注文はなし）")
+
+
+def orders_allowed(cfg: dict, con, data_date: str, notify_on: bool) -> bool:
+    """注文を出す直前の確認（§128、起動の時の確認とは別にもう一度）。時間帯の外なら runs を late にし、ログと通知を出して False。"""
+    ok, why = order_window()
+    if ok:
+        return True
+    why += LATE_STOP
+    log.warning(why)
+    if notify_on:
+        notify.send_text(cfg, "⏸ KabuScout 注文の直前で時間帯の外", why)
+    con.execute("UPDATE runs SET finished=?, status=?, message=? WHERE data_date=?",
+                (datetime.now().isoformat(timespec="seconds"), "late", why, data_date))
+    con.commit()
+    return False
 
 
 def final_attempt(day, now: datetime | None = None) -> bool:
@@ -219,6 +238,7 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
               collect: bool = True) -> dict | None:
     ok, why = order_window()
     if not ok:  # 時間帯の外の起動: 何もせずに終える（ログと通知だけ、§128）
+        why += START_STOP
         log.warning(why)
         if notify_on:
             notify.send_text(cfg, "⏸ KabuScout 時間帯の外の起動", why)
@@ -340,6 +360,8 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
     _label_live(con, ds, cfg, store)
     buy = top if po["buy"] else top.iloc[0:0]  # 新規の買いの候補（指数が無い日は空: 約定待ちの約定・手仕舞い・損切りだけ動く）
 
+    if not orders_allowed(cfg, con, data_date, notify_on):  # 注文を出す直前にもう一度（処理に時間がかかって 8:45 を過ぎたとき）
+        return None
     event = regimes.event_of([last])[0]
     crisis = bool(event) or float(ind["stress"].iloc[-1].iloc[0]) > 0.5
     regime = dict(crisis=crisis, event=event or ("市場の急変を自動検知" if crisis else ""))

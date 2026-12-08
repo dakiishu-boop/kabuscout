@@ -3179,6 +3179,9 @@
 - 調べたこと（GitHub の実行の記録）: 12/1〜12/8 に 8:17〜9:00 JST に始まった定時実行は0回。予備の定時実行は0〜約13時間遅れて動く（例: 12/7 分の起動が 12/8 5:16 に始まった）。処理をした実行の所要時間は 7〜34 分。時刻どおり動いているのは cron-job.org からの 16:47・21:17 の手動実行（workflow_dispatch）。
 - 直したこと: 取引日の 8:45〜15:40 JST に起動した `python -m kabuscout daily` と `python -m autotrade daily` は、株価の更新・口座の処理・注文をせずに、ログ（warning）と通知（⏸ の1件）だけ出して終わる（pipeline.order_window）。休日・週末は終日動く（次の寄り付きは次の取引日）。15:40 は _cutoff と同じで、これより前の起動は前の営業日の分を処理することになるため。8:45 は寄り付きの 15 分前（起動の時刻で判定。8:44 に始まった実行は 9:00 を過ぎて終わることがある）。
 - ^N225 の再確認（§126）は決まった時刻の起動に頼らない。通知の文言も「翌朝 8:17 ごろ」をやめた。
+- 注文を出す直前にも、もう一度確かめる（ユーザーの決定 2026-12-09）: run_daily は口座を進める前（paper.step の前）に pipeline.orders_allowed。時間帯の外なら runs を late にしてログと通知を出し、口座の処理・注文をせずに終わる。autotrade は口座ごとに注文を出す直前（live._account の guard.check の後）に確かめ、外なら新しい注文を出さない（約定・時価評価は済み、入れ替えは済んだことにしない）。起動の時の確認は残した。
+- 休日の出どころ: is_trading_day は jpholiday（祝日・振替休日・国民の休日を法律の決まりから計算するライブラリ。requirements.txt は版の指定なし）と 12/31・1/1〜1/3。PR 63 の dividends.jpx_business_days と同じ決まり（別の関数）。取引所の臨時の休み（システム障害の終日停止など）は入っていない。
+- 注文に至る入口（grep）: ワークフローでは daily.yml の `python -m kabuscout daily` と `python -m autotrade daily` だけ。research.yml の `python -m kabuscout "$COMMAND"` は手動の入力で daily も選べるが、run_daily の中の確認が効く。Mac の launchd（scripts/install_launchd.sh）も `python -m kabuscout daily`。paper.step を直接呼ぶのは run_daily と _rev_account（run_daily の中）だけ、live.daily を呼ぶのは autotrade/__main__ だけ。
 - 二重の処理を防ぐ既存の仕組み（変えていない）: daily.yml の check ジョブ（定時実行だけ。status.json の next_needed より前の日の分なら何もしない）、run_daily の runs テーブル（その日の分が ok なら何もしない。--force で再実行）、paper.step（同じ signal_date の注文が口座にあれば新しく注文しない）、autotrade の口座の last_date（処理済みの営業日は飛ばす。同じ日の2回目は前回の注文を残すだけ）。
 - テスト: tests/test_order_window.py。
 - daily.yml の定時実行の説明（8:17 を「場が開く前」とする書き方）は守るファイルなので変えていない。

@@ -1,0 +1,120 @@
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの決定 2026-12-08 の 2: 3列の先読み修正（§127）の前後で、
+# ゲートと止める線の候補を同じデータ・同じコードの土台で測り直す。
+# 土台: PR 63＋並び固定のコード（claude/project-thread-2stl4q-divfix の 9f6709f）。
+#   before = そのまま / after = research/measure127/fix127.patch（§126・§127 の kabuscout/ の4ファイル）を当てたもの。
+# データ: 12/7 のキャッシュ（kabuscout-data-47774660130、夜間の30回・lab-q2 と同じ）。キャッシュの保存・本番の台帳への追記はしない。
+# 回すもの: 種42〜47×並び1〜5（30回）＋並び固定 stable の種42〜48（7回）を before・after それぞれ。
+# 台帳の行は kind=bugfix_rerun（ログの P5 マーカーに出る。本番の台帳には入れない）。
+name: lab-m127
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_m127.yml"]
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: 9f6709fe75ab0daff29b5bd56c3be4a5a3cd6d75
+  CACHE_KEY: kabuscout-data-47774660130
+
+jobs:
+  prep:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - if: matrix.arm == 'after'
+        run: git apply mine/research/measure127/fix127.patch && git diff --stat
+      - run: rm -rf mine && grep -n "^POOL_VERSION" kabuscout/pool.py
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/robust_p5.py prep out
+      - uses: actions/upload-artifact@v4
+        with: {name: "m127-${{ matrix.arm }}-prep", path: out}
+  run:
+    needs: prep
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        arm: [before, after]
+        seed: [42, 43, 44, 45, 46, 47, 48]
+        order: ["1", "2", "3", "4", "5", "stable"]
+        exclude:
+          - {seed: 48, order: "1"}
+          - {seed: 48, order: "2"}
+          - {seed: 48, order: "3"}
+          - {seed: 48, order: "4"}
+          - {seed: 48, order: "5"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - if: matrix.arm == 'after'
+        run: git apply mine/research/measure127/fix127.patch
+      - run: rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: "m127-${{ matrix.arm }}-prep", path: prep}
+      - run: python research/robust_p5.py run ${{ matrix.seed }} ${{ matrix.order }} prep/pool.parquet out
+        env:
+          P5_KIND: bugfix_rerun
+          P5_SOURCE: "lab-m127:${{ matrix.arm }}"
+          P5_ORIGINAL_ID: "${{ matrix.order == 'stable' && 'lab-q2:47952303810' || 'lab-p56:47882841557' }}:s${{ matrix.seed }}_o${{ matrix.order }}"
+      - uses: actions/upload-artifact@v4
+        with: {name: "m127-${{ matrix.arm }}-run-${{ matrix.seed }}-${{ matrix.order }}", path: out}
+  aggregate:
+    needs: run
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [before, after]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - if: matrix.arm == 'after'
+        run: git apply mine/research/measure127/fix127.patch
+      - run: rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "m127-${{ matrix.arm }}-*", path: all}
+      - run: |
+          rm -f all/*/pool.parquet
+          mkdir -p p30
+          for d in all/m127-${{ matrix.arm }}-run-*; do case "$d" in *-stable) ;; *) cp -r "$d" p30/;; esac; done
+          cp -r all/m127-${{ matrix.arm }}-prep p30/
+          echo "=====ARM ${{ matrix.arm }}====="
+          python research/robust_p5.py aggregate p30 p56.json
+          python research/lines_q2.py all q2.json
+        env:
+          KABUSCOUT_TRIALS: research/ledger_snapshots/trials_393c2c5.jsonl
+      - uses: actions/upload-artifact@v4
+        with: {name: "m127-${{ matrix.arm }}-aggregate", path: "*.json"}

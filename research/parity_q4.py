@@ -111,5 +111,32 @@ if __name__ == "__main__":
         print("=====Q4CMP_BEGIN=====")
         print(json.dumps(res, ensure_ascii=False, default=str))
         print("=====Q4CMP_END=====")
+    elif len(sys.argv) >= 4 and sys.argv[1] == "extra":
+        print("=====Q4EXTRA_BEGIN=====")
+        print(json.dumps(extra(sys.argv[2], sys.argv[3]), ensure_ascii=False, default=str))
+        print("=====Q4EXTRA_END=====")
     else:
         raise SystemExit(__doc__)
+
+
+def extra(a: str, b: str) -> dict:
+    """b にだけあるずれ（3 列）と、行の比べ方の違い（共通の行が増えた・減った）を全部出す。"""
+    A, B = pd.read_parquet(a), pd.read_parquet(b)
+    key = ["date", "code", "col"]
+    out = {}
+    for c in KNOWN:
+        ma = _mismatch(A[A["col"] == c]).set_index(key)
+        mb = _mismatch(B[B["col"] == c]).set_index(key)
+        nb = mb.loc[mb.index.difference(ma.index)].reset_index()
+        rows = []
+        for _, r in nb.iterrows():
+            in_a = A[(A["date"] == r["date"]) & (A["code"] == r["code"]) & (A["col"] == c)]
+            rows.append(dict(date=r["date"], code=r["code"], prod=r["prod"], verify=r["verify"],
+                             in_a_common=bool(len(in_a)), a_prod=float(in_a["prod"].iloc[0]) if len(in_a) else None,
+                             a_verify=float(in_a["verify"].iloc[0]) if len(in_a) else None))
+        out[c] = rows
+    ka = set(map(tuple, A[["date", "code"]].drop_duplicates().to_numpy()))
+    kb = set(map(tuple, B[["date", "code"]].drop_duplicates().to_numpy()))
+    out["common_rows_only_a"] = sorted(ka - kb)
+    out["common_rows_only_b"] = sorted(kb - ka)
+    return out

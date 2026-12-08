@@ -59,7 +59,6 @@ def tick_size(price):
 
 
 STOP_MARGIN = 0.10   # 2段目は1段目（過去の最悪）からこれだけ深い所（§113）
-FALLBACK_REVIEW = 0.35  # 過去の検証がまだ無いときの1段目
 
 
 PROPOSAL_FILE = "stop_lines_proposal.json"  # 自動計算の線（提案。本番の線には使わない）
@@ -117,7 +116,7 @@ def stop_lines_auto(cfg: dict) -> tuple[float, float]:
     except Exception:
         pass
     if not review > 0:
-        review = FALLBACK_REVIEW
+        review = 0.35  # 過去の検証がまだ無いときの提案の1段目（12/8 から本番の線には使わない）
     return review, review + STOP_MARGIN
 
 

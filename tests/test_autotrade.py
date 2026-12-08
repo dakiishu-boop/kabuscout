@@ -630,3 +630,87 @@ def test_live_recreates_accounts_from_the_old_version_once(cfg, synth):
     live.daily(cfg, s, notify=False, today=c.index[851])
     st3 = json.loads(path.read_text())
     assert len(st3["equity"]) == 2 and len(st3["broker"]["positions"]) > 0  # 作り直した口座の注文が約定して続く
+
+
+# ---------------------------------------------------------------- 日経平均（^N225）が欠けた日（ユーザーの決定 2026-12-08 夜の 2）
+def _save_proxy_gap(cfg, synth, n):
+    """n 日分を保存し、最終日だけ日経平均（^N225）の値を消す（銘柄の株価は全部ある＝取引日で、指数だけ取り漏れた形）。"""
+    from kabuscout.data import PriceStore
+    _save_synth(cfg, synth, n)
+    st = PriceStore(cfg["data"]["price_dir"])
+    P = st.load(drop_closed=False)
+    for k in ("open", "high", "low", "close"):
+        P[k].iloc[-1, P[k].columns.get_loc("^N225")] = np.nan
+    P["splits"] = pd.DataFrame(np.nan, index=P["close"].index, columns=P["close"].columns)
+    P["dividends"] = pd.DataFrame()
+    st.save(P)
+
+
+def _hold_then_gap(cfg, synth, s):
+    """849日目に注文 → 850日目に約定して保有 → 851日目（最終日）は日経平均だけ欠けた日。入れ替え日にして、損切りが掛かる値段にする。"""
+    from autotrade import live
+    c = synth[3]
+    _save_synth(cfg, synth, 850)
+    live.daily(cfg, s, notify=False, today=c.index[849])
+    _save_synth(cfg, synth, 851)
+    r2 = live.daily(cfg, s, notify=False, today=c.index[850])
+    held = [x["code"] for x in r2["positions"]]
+    assert len(held) == 4
+    path = live.state_dir(cfg) / "state.json"
+    st = json.loads(path.read_text())
+    st["since_reb"] = 99  # 次の日を入れ替え日にする
+    st["broker"]["positions"][0]["entry_px"] *= 3  # 1銘柄は買値から大きく下げた形（損切りの対象）
+    path.write_text(json.dumps(st))
+    _save_proxy_gap(cfg, synth, 852)
+    return held, st["broker"]["positions"][0]["code"]
+
+
+def test_proxy_gap_is_not_filled_with_the_previous_day(cfg, synth):
+    """日経平均が欠けた日も暦には残す（保有の評価・手仕舞いのため）が、前の日の値では埋めない（NaN のまま）。"""
+    from autotrade import data as D
+    c = synth[3]
+    _save_proxy_gap(cfg, synth, 852)
+    ds, market, masks = D.build(cfg, horizons=(), start="2015-01-01")
+    assert market.cal[-1] == c.index[851]
+    assert np.isnan(masks["mkt"].iloc[-1]) and np.isfinite(masks["mkt"].iloc[-2])
+    assert not market.weak_ma[75][-1]
+    # 1日前までの地合いの判定は、欠けた日の無いデータと同じ（埋めないことで過去の判定は変わらない）
+    _save_synth(cfg, synth, 851)
+    _, m2, _ = D.build(cfg, horizons=(), start="2015-01-01")
+    assert (market.weak_ma[75][:-1] == m2.weak_ma[75]).all() and (market.weak_ma[200][:-1] == m2.weak_ma[200]).all()
+
+
+def test_proxy_missing_day_places_no_new_buys_but_sells_and_notifies(cfg, synth, monkeypatch):
+    """(a) 新規の買いは出ない (b) 損切り・手仕舞い（順位低下）は出る (c) 通知が出る。"""
+    from autotrade import live
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10, keep_rank=2)  # keep_rank を小さくして順位低下の手仕舞いも出やすくする
+    held, stopped = _hold_then_gap(cfg, synth, s)
+    sent = []
+    monkeypatch.setattr(live, "send", lambda cfg, rep: sent.append(rep))
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert r["date"] == str(c.index[851].date()) and r["new_day"] and r["proxy_missing"]
+    buys = [x for x in r["orders"] if x["side"] == "buy"]
+    sells = {x["code"]: x["reason"] for x in r["orders"] if x["side"] == "sell"}
+    assert buys == []                                    # (a)
+    assert sells.get(stopped) == "損切"                  # (b) 損切り
+    assert "順位低下" in sells.values()                  # (b) 手仕舞い
+    assert len(sent) == 1 and "日経平均（^N225）" in sent[0]["text"] and "新規の買い注文は出していません" in sent[0]["text"]  # (c)
+    # 入れ替えは「済んだ」ことにしない（次に日経平均がある日にもう一度判断する。データが古い日と同じ扱い）
+    st = json.loads((live.state_dir(cfg) / "state.json").read_text())
+    assert st["since_reb"] > 0
+
+
+def test_same_day_with_the_index_still_buys(cfg, synth, monkeypatch):
+    """比べるための対照: 同じ形で日経平均がある日は、新規の買いが出る（上のテストの買いゼロが日経平均の欠けのせいだと確かめる）。"""
+    from autotrade import live
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10, keep_rank=2)
+    _hold_then_gap(cfg, synth, s)
+    _save_synth(cfg, synth, 852)  # 日経平均もある
+    monkeypatch.setattr(live, "send", lambda cfg, rep: None)
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert not r["proxy_missing"] and "日経平均（^N225）" not in r["text"]
+    assert any(x["side"] == "buy" for x in r["orders"])

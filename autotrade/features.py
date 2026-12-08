@@ -68,7 +68,7 @@ def price_features(o: pd.DataFrame, h: pd.DataFrame, l: pd.DataFrame, c: pd.Data
     f["gap20"] = _roll(np.log(o / pc), 20, "mean")
     f["intra20"] = _roll(np.log(c / o), 20, "mean")
     f["skew60"] = _roll(r, 60, "skew")
-    m = np.log(mkt.reindex(c.index).ffill()).diff()
+    m = np.log(mkt.reindex(c.index)).diff()  # 日経平均が欠けた日は前の日の値で埋めない（その日の市場の動きは NaN）
     mm = m.rolling(120, min_periods=100).mean()
     mv = m.rolling(120, min_periods=100).var()
     rm = r.mul(m, axis=0)
@@ -100,7 +100,7 @@ def event_features(cfg: dict, c: pd.DataFrame, v: pd.DataFrame, mkt: pd.Series) 
     try:
         td = tdnet.load(cfg)
         ev = earnings.combine(earnings.load(cfg), events.earnings_dates(td))
-        out = earnings.wide_features(ev, c, v, mkt.reindex(c.index).ffill())
+        out = earnings.wide_features(ev, c, v, mkt.reindex(c.index))  # 日経平均の欠けた日を前の日の値で埋めない
         out.update(events.wide_features(td, c))
     except Exception as e:  # データが無い環境（テスト）では空にする
         log.warning("決算・適時開示の特徴量を作れませんでした: %s", e)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -108,7 +109,8 @@ def pools(out: str) -> None:
     print("=====POOLS_END=====")
 
 
-def seed(variant: str, s: int, out: str) -> None:
+def seed(variant: str, s: int, out: str, order: str = "legacy") -> None:
+    """order: 学習の行の並べ方（"legacy" = 12/6 までの本番、"stable" = (日付, 銘柄) で固定）。出力のファイル名の variant に付ける。"""
     from kabuscout import backtest, learner
     from kabuscout.data import PriceStore
     from kabuscout.pipeline import dataset
@@ -116,13 +118,18 @@ def seed(variant: str, s: int, out: str) -> None:
     pl = build(variant, cfg)
     ds = dataset(cfg, pl)
     p = dict(learner.model_params(cfg), random_state=s)
-    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=p)
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=p, order=order)
     pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
     cal = m.index[m.index >= pr["date"].min()]
     r = backtest.simulate(pr, cal, cfg, "ai")
     st, si = backtest._stats(r["equity"], r["trades"]), backtest.period_stats(r, backtest.BASE_START)
+    if order != "legacy":
+        variant = f"{variant}+{order}"
+    rep = os.environ.get("REPRO_REP")
+    if rep and rep != "1":
+        variant = f"{variant}#{rep}"
     o = Path(out)
     o.mkdir(parents=True, exist_ok=True)
     r["equity"].rename("equity").to_csv(o / f"equity_{variant}_{s}.csv")
@@ -142,7 +149,8 @@ def _seed_files(D: Path, kind: str, variant: str, s: int) -> Path | None:
     return hits[0] if hits else None
 
 
-def compare(d: str, out: str | None = None) -> dict:
+def compare(d: str, out: str | None = None, variants=("cached_old", "fresh_old", "fresh_new"),
+            pairs=(("cached_old", "fresh_new"), ("cached_old", "fresh_old"), ("fresh_old", "fresh_new"))) -> dict:
     """seed の成果物（p1-* を1つのフォルダに落としたもの）と、12/6 の stop_seeds.json（pools の成果物に写したもの）を突き合わせる。
     - 12/6 の結果（stop_seeds.json の年率・最大下落・取引数）と、各方式の各種の数字が完全に一致するか
     - cached_old（12/6 の表そのもの）と fresh_new（PR 63 のコード）: 毎日の資産・取引・予測が最初に違う日と、違う銘柄・日付"""
@@ -153,7 +161,7 @@ def compare(d: str, out: str | None = None) -> dict:
     for s in sorted(ref):
         row = dict(ref={k: ref[s].get(k) for k in ("cagr", "max_dd", "trades", "worst_year")})
         st = {}
-        for v in ("cached_old", "fresh_old", "fresh_new"):
+        for v in variants:
             f = _seed_files(D, "stats", v, s)
             if f is None:
                 st[v] = None
@@ -165,7 +173,7 @@ def compare(d: str, out: str | None = None) -> dict:
         row["runs"] = st
         # cached_old と fresh_new の詳しい違い
         det = {}
-        for a, b in (("cached_old", "fresh_new"), ("cached_old", "fresh_old"), ("fresh_old", "fresh_new")):
+        for a, b in pairs:
             fa, fb = _seed_files(D, "equity", a, s), _seed_files(D, "equity", b, s)
             if fa is None or fb is None:
                 continue
@@ -207,6 +215,10 @@ if __name__ == "__main__":
     if sys.argv[1] == "pools":
         pools(sys.argv[2])
     elif sys.argv[1] == "seed":
-        seed(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+        seed(sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else "legacy")
+    elif sys.argv[1] == "compare-fixed":  # ユーザーの決定（12/8）: PR 63＋並び固定。rep1・rep2 は同じ条件の2回
+        compare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None,
+                variants=("fresh_new+stable", "fresh_new+stable#2", "fresh_old+stable"),
+                pairs=(("fresh_new+stable", "fresh_new+stable#2"), ("fresh_old+stable", "fresh_new+stable")))
     elif sys.argv[1] == "compare":
         compare(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)

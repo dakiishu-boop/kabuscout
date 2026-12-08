@@ -360,16 +360,16 @@ def _fit(params: dict, X, y, w, reg: bool = False):
     return m
 
 
-# 学習の行の並べ方（夜間 フェーズ4、2026-12-08。§126: 並びが「隠れた乱数の種」になっていた）。
-# None（既定・本番のまま）: 日付だけで並べる（安定でない並べ替え。同じ日付の行の並びは入力しだい）
-# "stable": 日付・銘柄コードで安定に並べる（入力の並びや、後から足された行に左右されない）
-# 整数 k: "stable" の後、同じ日付の中の並びを乱数 k で入れ替える（並びの運の幅を測るため。フェーズ5）
-ROW_ORDER = None
+# 学習の行の並べ方（§126: 並びが「隠れた乱数の種」になっていた。ユーザーの決定 2026-12-08: (日付, 銘柄コード) 順で固定）
+# "stable"（既定）: 日付・銘柄コードで安定に並べる（入力の並びや、後から足された行に左右されない）
+# "legacy": 以前の本番（日付だけの安定でない並べ替え。同じ日付の行の並びは入力しだい）。12/6 以前の結果の再現用
+# 整数 k: "stable" の後、同じ日付の中の並びを乱数 k で入れ替える（並びの運の幅を測る研究用）
+ROW_ORDER = "stable"
 
 
 def order_rows(d: pd.DataFrame, order=None) -> pd.DataFrame:
     order = ROW_ORDER if order is None else order
-    if order is None:
+    if order == "legacy":
         return d.sort_values("date").reset_index(drop=True)
     d = d.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
     if d.duplicated(["date", "code"]).any():  # 一意でなければ、同じ (日付, 銘柄) の行の並びは入力しだいになる

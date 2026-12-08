@@ -52,6 +52,25 @@ def fingerprint(df: pd.DataFrame, upto=None) -> dict:
                 sha256=frame_sha256(d), inputs_sha256=frame_sha256(inputs_only(d)))
 
 
+def log_fp(df: pd.DataFrame, label: str) -> dict:
+    """本番の実行ログに data_cutoff・data_rows・data_sha256 を1行出し、以後の台帳の行にも付ける。ファイルは書かない
+    （ユーザーの決定 2026-12-08: 挙動は変えない）。同じ表なら2回目以降は計算しない。失敗しても止めない。"""
+    from . import ledger
+    key = (id(df), len(df), "log")
+    try:
+        if key not in _MEMO:
+            _MEMO.clear()
+            _MEMO[key] = fingerprint(df)
+        fp = _MEMO[key]
+        ledger.set_data_fp(fp)
+        log.info("data_cutoff=%s data_rows=%d data_sha256=%s（%s）", fp["last_date"], fp["rows"], fp["sha256"], label)
+        return fp
+    except Exception as e:
+        ledger.set_data_fp(None)
+        log.warning("データの指紋の計算に失敗: %s", e)
+        return {}
+
+
 def _dir(cfg: dict) -> Path:
     return Path(cfg["data"]["db_path"]).parent
 

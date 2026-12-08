@@ -98,7 +98,7 @@ def prep(out: str) -> None:
     print("=====PREP_END=====")
 
 
-def run(seed: int, order: int, pool_file: str, out: str) -> None:
+def run(seed: int, order, pool_file: str, out: str) -> None:
     from kabuscout import backtest, ledger, learner, snapshot
     from kabuscout.data import PriceStore
     from kabuscout.pipeline import dataset
@@ -219,6 +219,7 @@ if __name__ == "__main__":
         prep(sys.argv[2])
     elif cmd == "run":
         os.environ.setdefault("KABUSCOUT_TRIALS", str(Path(sys.argv[5]) / "trials_robustness.jsonl"))
-        run(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5])
+        o = sys.argv[3]
+        run(int(sys.argv[2]), int(o) if o.lstrip("-").isdigit() else o, sys.argv[4], sys.argv[5])
     else:
         aggregate(sys.argv[2], sys.argv[3])

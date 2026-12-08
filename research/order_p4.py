@@ -42,7 +42,7 @@ def run(name: str, out: str, order="stable") -> None:
     res = {}
     o = Path(out)
     o.mkdir(parents=True, exist_ok=True)
-    for rep, od in ((1, order), (2, order), (3, None)):  # 同じ条件で2回（完全一致の確かめ）＋対照（本番の既定の並び）
+    for rep, od in ((1, order), (2, order), (3, "legacy")):  # 同じ条件で2回（完全一致の確かめ）＋対照（以前の本番の並び）
         pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=p, order=od)
         pr = pr[pr["complete"]]
         keep = pr[["date", "code", "prob", "win_prob"]].assign(inp=_row_hash(pr[[c for c in ds.columns if c in pr.columns]])).sort_values(["date", "code"]).reset_index(drop=True)

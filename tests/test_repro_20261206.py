@@ -34,7 +34,7 @@ def test_seed42_reproduces(real):
     from kabuscout.data import PriceStore
     cfg, pl, ds = real
     p = dict(learner.model_params(cfg), random_state=42)
-    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=p)
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=p, order="legacy")  # 12/6 は以前の並び
     pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()

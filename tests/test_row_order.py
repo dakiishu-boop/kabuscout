@@ -26,9 +26,12 @@ def _pred(cfg, tr, te):
     return learner.predict(learner.fit_models(tr, cfg, params=_params(), specialists_=[]), te)[1]
 
 
-def test_default_is_production_sort():
+def test_default_is_stable_and_legacy_is_old_sort():
     d = pd.DataFrame(dict(date=pd.to_datetime(["2020-01-02", "2020-01-01", "2020-01-02"]), code=["b", "a", "a"], x=[1, 2, 3]))
-    assert learner.order_rows(d).equals(d.sort_values("date").reset_index(drop=True))  # 既定（None）は今までと同じ
+    assert learner.ROW_ORDER == "stable"  # ユーザーの決定（2026-12-08）: (日付, 銘柄コード) 順で固定
+    assert learner.order_rows(d).equals(learner.order_rows(d, "stable"))
+    assert list(learner.order_rows(d)["code"]) == ["a", "a", "b"]
+    assert learner.order_rows(d, "legacy").equals(d.sort_values("date").reset_index(drop=True))  # 以前の本番
 
 
 def test_stable_ignores_input_order(cfg):

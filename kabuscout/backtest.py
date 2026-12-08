@@ -31,7 +31,7 @@ def walk_forward(cfg: dict, ds: pd.DataFrame, start_year: int, features: list[st
                  params: dict | None = None, specialists: list[str] | None = None, order=None) -> pd.DataFrame:
     """1年ずつ、その年より前のデータだけで本番と同じAI（3つの学習目標）を作って判定する。
     返す ret / label / exit_days は、実際に使う売買ルール（戦略ごと）での結果。
-    order: 学習の行の並べ方（learner.order_rows。None = 本番のまま）。"""
+    order: 学習の行の並べ方（learner.order_rows。None = 本番の既定 learner.ROW_ORDER）。"""
     H = learner.plan_horizon(cfg)
     d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
     d = learner.order_rows(d[d["complete_plan"]], order)
@@ -332,8 +332,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     """本番と同じ設定の過去ペーパートレードを、乱数の種だけ変えて回し、種ごとの最大下落と最悪の値を返す（§117）。
     1つの種は本番の過去ペーパートレード1回と同じ手間（クラウドで約18分）。結果は data/stop_seeds.json に保存する。"""
     from .pool import POOL_VERSION
-    from .snapshot import check_and_record
-    check_and_record(cfg, ds, "stop-seeds")  # 学習・判定に使うデータの指紋（夜間 フェーズ3）
+    from .snapshot import log_fp
+    log_fp(ds, "stop-seeds")  # 学習・判定に使うデータの指紋をログと台帳に（挙動は変えない）
     bc = cfg["backtest"]
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
@@ -358,8 +358,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
 
 def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     bc = cfg["backtest"]
-    from .snapshot import check_and_record
-    check_and_record(cfg, ds, "backtest")  # 学習・判定に使うデータの指紋（夜間 フェーズ3）
+    from .snapshot import log_fp
+    log_fp(ds, "backtest")  # 学習・判定に使うデータの指紋をログと台帳に（挙動は変えない）
     if preds is None:
         preds = walk_forward(cfg, ds, bc["start_year"])
         preds = preds[preds["complete"]]

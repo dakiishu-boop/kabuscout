@@ -1,0 +1,49 @@
+# 研究用（作業ブランチだけ。ユーザーの決定 2026-12-08 の 1）: PR 63＋並び固定（(日付, 銘柄) 順）で、12/6 のデータ（キャッシュ A）の本番 AI を7種。
+# 同じ条件を2回（rep 1・2）、古い数え方＋並び固定も回し、12/6 の stop_seeds.json と突き合わせる。読むだけ。
+name: lab-q1
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q1.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  seeds:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [42, 43, 44, 45, 46, 47, 48]
+        job: ["fresh_new:1", "fresh_new:2", "fresh_old:1"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: |
+          V="${JOB%%:*}"; export REPRO_REP="${JOB##*:}"
+          python research/repro_p1.py seed "$V" ${{ matrix.seed }} out stable
+          cp data/stop_seeds.json out/
+        env: {JOB: "${{ matrix.job }}"}
+      - uses: actions/upload-artifact@v4
+        with: {name: "q1-${{ matrix.seed }}-${{ strategy.job-index }}", path: out}
+  compare:
+    needs: seeds
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas numpy
+      - uses: actions/download-artifact@v4
+        with: {pattern: "q1-*", path: all}
+      - run: python research/repro_p1.py compare-fixed all cmp.json
+      - uses: actions/upload-artifact@v4
+        with: {name: q1-compare, path: cmp.json}

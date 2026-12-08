@@ -714,3 +714,63 @@ def test_same_day_with_the_index_still_buys(cfg, synth, monkeypatch):
     r = live.daily(cfg, s, notify=True, today=c.index[851])
     assert not r["proxy_missing"] and "日経平均（^N225）" not in r["text"]
     assert any(x["side"] == "buy" for x in r["orders"])
+
+
+def test_market_return_is_from_the_previous_valid_day(synth):
+    """欠けた日だけ NaN。次の日は前の有効な日からのリターン。欠けた日が無ければ log().diff() と同じ（ユーザーの決定 2026-12-09）。"""
+    mkt = synth[5]
+    g = 700
+    assert np.allclose(F.market_return(mkt, mkt.index).to_numpy()[1:], np.log(mkt).diff().to_numpy()[1:])
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    r = F.market_return(mg, mg.index)
+    assert np.isnan(r.iloc[g])
+    assert r.iloc[g + 1] == pytest.approx(np.log(mkt.iloc[g + 1] / mkt.iloc[g - 1]))
+    assert r.iloc[g - 1] == pytest.approx(np.log(mkt.iloc[g - 1] / mkt.iloc[g - 2]))
+    mg.iloc[g + 1] = np.nan  # 2日続けて欠けても、その次の日は最後の有効な日から
+    r2 = F.market_return(mg, mg.index)
+    assert np.isnan(r2.iloc[g]) and np.isnan(r2.iloc[g + 1])
+    assert r2.iloc[g + 2] == pytest.approx(np.log(mkt.iloc[g + 2] / mkt.iloc[g - 1]))
+
+
+def test_features_next_day_after_a_gap_have_no_nan(synth):
+    """欠けた日の翌営業日の特徴量に NaN が入らない（欠けの無いデータで値がある所はすべて値がある）。"""
+    o, h, l, c, v, mkt = synth
+    g = 700
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    f0, f1 = F.price_features(o, h, l, c, v, mkt), F.price_features(o, h, l, c, v, mg)
+    for k in F.PRICE_FEATURES:
+        for t in (g + 1, g + 2, g + 60):
+            a, b = f0[k].iloc[t], f1[k].iloc[t]
+            assert not (a.notna() & b.isna()).any(), (k, t - g)
+
+
+def test_earnings_market_change_uses_the_valid_ends_of_the_window():
+    from kabuscout import earnings
+    m = np.array([100.0, 110.0, np.nan, 121.0, np.nan])
+    assert earnings.market_change(m, 0, 1) == pytest.approx(0.10)
+    assert earnings.market_change(m, 2, 3) == pytest.approx(121 / 110 - 1)  # 始まりが欠け: 前の有効な日から
+    assert np.isnan(earnings.market_change(m, 3, 4))                         # 終わりが欠け: NaN（埋めない）
+    lv = earnings.last_valid(m)
+    assert list(lv) == [0, 1, 1, 3, 3]
+    assert earnings.market_change(m, 2, 3, lv) == earnings.market_change(m, 2, 3)
+
+
+def test_earnings_react_same_as_before_without_gaps_and_uses_previous_valid_day(synth):
+    """欠けの無いデータでは前と同じ値。決算の前日に日経平均が欠けていれば、その前の有効な日からの市場の騰落率を引く。"""
+    from kabuscout import earnings
+    o, h, l, c, v, mkt = synth
+    idx = c.index
+    g = 700
+    ev = pd.DataFrame(dict(code=["1000", "1001"], date=[idx[g + 1], idx[g + 10]], surprise=[1.0, 1.0]))
+    e0 = earnings.wide_features(ev, c, v, mkt)
+    k = g + 2  # 1000: 発表日 g+1、使えるのは g+2。始まりは発表の前日 g
+    want = c["1000"].iloc[k] / c["1000"].iloc[g] - 1 - (mkt.iloc[k] / mkt.iloc[g] - 1)
+    assert e0["earn_react"]["1000"].iloc[k] == pytest.approx(want, rel=1e-5)
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    e1 = earnings.wide_features(ev, c, v, mg)
+    want1 = c["1000"].iloc[k] / c["1000"].iloc[g] - 1 - (mkt.iloc[k] / mkt.iloc[g - 1] - 1)
+    assert e1["earn_react"]["1000"].iloc[k] == pytest.approx(want1, rel=1e-5)
+    assert e1["earn_react"]["1001"].iloc[g + 11] == pytest.approx(e0["earn_react"]["1001"].iloc[g + 11])  # 欠けが区間に無い銘柄は同じ

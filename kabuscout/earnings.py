@@ -94,6 +94,22 @@ def combine(yahoo: pd.DataFrame | None, extra: pd.DataFrame | None, tol_days: in
     return pd.concat([y, e[m["ydate"].isna().to_numpy()]], ignore_index=True)
 
 
+def last_valid(m: np.ndarray) -> np.ndarray:
+    """各日について、その日以前で最後に値がある日の番号（無ければ −1）。"""
+    i = np.where(np.isfinite(np.asarray(m, dtype="float64")), np.arange(len(m)), -1)
+    return np.maximum.accumulate(i) if len(i) else i
+
+
+def market_change(m: np.ndarray, a: int, b: int, lv: np.ndarray | None = None) -> float:
+    """市場（日経平均）の a 日目の引け→ b 日目の引けの騰落率。区間の両端の有効な値から計算する（ユーザーの決定 2026-12-09）:
+    始まりの a 日目が欠けていれば a 以前で最後の有効な値から（前の有効な日からの騰落率）。終わりの b 日目が欠けていれば NaN
+    （その日の値を前の日の値で埋めない）。どちらも欠けていなければ m[b] / m[a] − 1 と同じ。lv: last_valid(m)（速くするため）"""
+    if not (m[b] == m[b]):
+        return float("nan")
+    s = (last_valid(m[:a + 1])[-1] if lv is None else lv[a]) if a >= 0 else -1
+    return float(m[b] / m[s] - 1) if s >= 0 else float("nan")
+
+
 def wide_features(ev: pd.DataFrame | None, close: pd.DataFrame, volume: pd.DataFrame, mkt: pd.Series,
                   max_age: int = 60) -> dict[str, pd.DataFrame]:
     """決算イベントを「日付×銘柄」の行列にする。値は発表日の翌営業日から max_age 営業日まで有効。
@@ -109,6 +125,7 @@ def wide_features(ev: pd.DataFrame | None, close: pd.DataFrame, volume: pd.DataF
         return out
     ev = ev[ev["code"].isin(set(cols)) & (ev["date"] >= idx[0] - pd.Timedelta(days=120))]
     c, v, m = close.to_numpy(), volume.to_numpy(), mkt.to_numpy()
+    lv = last_valid(m)
     cix = {k: i for i, k in enumerate(cols)}
     T = len(idx)
     react = np.full((T, len(cols)), np.nan, dtype="float32")
@@ -120,7 +137,7 @@ def wide_features(ev: pd.DataFrame | None, close: pd.DataFrame, volume: pd.DataF
         k = i0 + 1                        # 情報が使えるのは翌営業日の引け後から
         if i0 < 1 or k >= T:
             continue
-        r = c[k, j] / c[i0 - 1, j] - 1 - (m[k] / m[i0 - 1] - 1)
+        r = c[k, j] / c[i0 - 1, j] - 1 - market_change(m, i0 - 1, k, lv)
         react[k, j] = r
         surp[k, j] = s if s == s else np.nan
         vol[k, j] = np.nanmax([v[i0, j], v[k, j]]) / vavg[i0, j] if vavg[i0, j] and vavg[i0, j] == vavg[i0, j] else np.nan

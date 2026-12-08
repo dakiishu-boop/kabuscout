@@ -56,9 +56,10 @@ jobs:
   members:
     strategy:
       fail-fast: false
-      max-parallel: 10  # 他のスレッドの検証に枠を残す
+      max-parallel: 6  # 本番（daily-screening・autotrade）の枠を必ず残す（同時20ジョブの上限）
       matrix:
-        job: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
+        # 0〜14 は run 48070417859 で済み（成果物はその run から読む）
+        job: [15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -118,4 +119,7 @@ jobs:
         with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v4
         with: {pattern: "ens-job-*", path: sums}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "ens-job-*", path: sums_first, run-id: "48070417859", github-token: "${{ github.token }}"}
+      - run: cp -rn sums_first/* sums/ && ls sums | wc -l
       - run: python research/ensemble_lab.py ensembles ${{ matrix.size }} ${{ matrix.first }} ${{ matrix.last }} research/members.json prep sums

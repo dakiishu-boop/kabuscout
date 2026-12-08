@@ -801,3 +801,14 @@ def test_proxy_missing_day_ranks_holdings_against_all_candidates(cfg, synth, mon
     assert len(elig_gap) > 4            # 保有4銘柄だけでなく、全部の候補で順位を付けている
     assert "buy" in sides               # 判断の中では買いも出るが
     assert not any(x["side"] == "buy" for x in r["orders"])  # 注文からは外している
+
+
+def test_market_return_bitwise_same_as_before_for_float32_prices():
+    """欠けた日が無ければ、前の式 np.log(mkt.ffill()).diff() とビット単位で同じ（株価の表は float32。
+    float64 に変えて計算すると、beta120・ivol120 の順位で近い値の銘柄どうしが入れ替わった。lab-atreg 12/9）。"""
+    from autotrade.features import market_return
+    idx = pd.bdate_range("2020-01-01", periods=600)
+    m = pd.Series((np.exp(np.cumsum(np.random.default_rng(1).normal(0, .01, 600))) * 20000).astype("float32"), index=idx)
+    old = np.log(m.reindex(idx).ffill()).diff()
+    new = market_return(m, idx)
+    assert new.dtype == old.dtype and np.array_equal(old.to_numpy(), new.to_numpy(), equal_nan=True)

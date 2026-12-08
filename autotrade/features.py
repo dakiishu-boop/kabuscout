@@ -98,7 +98,7 @@ def market_return(mkt: pd.Series, index: pd.DatetimeIndex) -> pd.Series:
     """日経平均の日々の対数リターン（学習・検証・毎日の運用で同じこの関数を使う）。
     日経平均が欠けた日だけ NaN。次の有効な日は「前の有効な日からのリターン」（欠けた日を前の日の値で埋めない、ユーザーの決定 2026-12-09）。
     欠けた日が無ければ np.log(mkt).diff() と同じ。"""
-    lm = np.log(mkt.reindex(index).astype("float64"))
+    lm = np.log(mkt.reindex(index))  # 型は元のまま（float32 なら float32 で計算。前と同じ値になるように）
     return lm - lm.ffill().shift(1)
 
 

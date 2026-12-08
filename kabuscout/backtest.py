@@ -324,7 +324,7 @@ def outlook(eq: pd.Series, n: int = 4000, seed: int = 0) -> dict:
     return out
 
 
-SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種の最悪の最大下落」（ジャーナル §117。risk.stop_lines が読む）
+SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種の最悪の最大下落」（ジャーナル §117。12/8 からは提案用の risk.stop_lines_auto だけが読む。本番の線には使わない）
 STOP_SEEDS = 7  # 乱数の種 42〜48。42 は本番の過去ペーパートレードと同じ種
 
 

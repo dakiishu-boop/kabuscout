@@ -62,7 +62,10 @@ def _bcast(s: pd.Series, like: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute(panel: dict[str, pd.DataFrame], market_code: str,
-            sectors: pd.Series | None = None) -> dict[str, pd.DataFrame]:
+            sectors: pd.Series | None = None, eligible: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+    """eligible: 日付×銘柄の真偽。市場全体・業種の平均（breadth25・sector_mom20・rs_sector20）に入れる銘柄。
+    pool.build_window は「その日までに売買代金の基準を満たした銘柄」を渡す（後で基準を満たす銘柄を入れない、§127）。
+    None なら表の全銘柄（今まで通り）。"""
     c = panel["close"].ffill(limit=5)
     o = panel["open"].fillna(c)
     h = panel["high"].fillna(c)
@@ -168,13 +171,16 @@ def compute(panel: dict[str, pd.DataFrame], market_code: str,
     ind["beta60"] = cov.div(mr.rolling(60, min_periods=40).var().replace(0, np.nan), axis=0).clip(-3, 5)
     ind["rvol60"] = r1.rolling(60, min_periods=40).std() * np.sqrt(250)
     above = (c > sma[25]).where(sma[25].notna())
+    el = None if eligible is None else eligible.reindex(index=c.index, columns=c.columns).fillna(False).astype(bool)
+    if el is not None:
+        above = above.where(el)
     ind["breadth25"] = _bcast(above.mean(axis=1), c)
 
     # ---- セクター（業種の勢いと、業種内での相対強度）
     if sectors is not None:
         sec = sectors.reindex(c.columns)
         r20 = ind["ret20"]
-        sec_med = r20.T.groupby(sec).median().T  # 日付×業種
+        sec_med = (r20 if el is None else r20.where(el)).T.groupby(sec).median().T  # 日付×業種（平均に入れる銘柄だけ）
         mapped = sec_med.reindex(columns=sec.values)
         mapped.columns = c.columns
         ind["sector_mom20"] = mapped

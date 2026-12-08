@@ -19,7 +19,7 @@ PROTECTED = [
     "config.yaml",                      # 本番の設定（止める線の段数・資金・合意モードなど）
     "shadow.yaml",                      # 影の候補の事前登録（結果を見てから変えない）
     "usscout.yaml",                     # 米国版の本番設定
-    "kabuscout/risk.py",                # 止める線の計算（stop_lines・STOP_MARGIN・FALLBACK_REVIEW）
+    "kabuscout/risk.py",                # 止める線（stop_lines は config の固定値・STOP_MARGIN・提案用の stop_lines_auto）
     "data/backtest.json",               # 止める線1段目の元（stats.ai.max_dd）
     "data/stop_seeds.json",             # 止める線1段目の元（種7つの最悪 worst_dd）
     "data/strategy_params.json",        # 研究ループが採用した本番のパラメータ

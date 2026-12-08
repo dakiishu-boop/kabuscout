@@ -1,0 +1,31 @@
+# 研究用（作業ブランチだけ・読むだけ）。片側にしか無い行（lab-pall）の原因を、その日の行を残す材料（緩い網・mask）で比べる。
+# ユーザーの決定 2026-12-09 朝の 1。本番の時間帯（平日 16:30〜22:30・8:00〜8:45 JST）には始めない。キャッシュの保存はしない。
+name: lab-oneside
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_oneside.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-47774660130
+
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        day: ["2013-01-15", "2012-07-18", "2015-12-22", "2005-03-14"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: git log --oneline -1 && python research/oneside_diag.py ${{ matrix.day }}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .data import market_series
 from .regimes import market_stress
 
 # 機械学習モデルに渡す特徴量（戦略フラグ s_* は strategies.py で追加）
@@ -139,10 +140,11 @@ def compute(panel: dict[str, pd.DataFrame], market_code: str,
 
     # ---- 地合い（市場全体）
     if market_code in c.columns:
-        m = c[market_code]
+        # 途中の欠けは5営業日まで前の値で埋めるが、最新日に指数が無いときは埋めない（黙って前の日の地合いで判定しないため、§126）
+        m = market_series(panel["close"][market_code], limit=5)
     else:  # 指数ETFが無ければ等加重指数で代用
         m = (1 + c.pct_change().median(axis=1).fillna(0)).cumprod()
-    m_ret = m.pct_change()
+    m_ret = m.pct_change(fill_method=None)  # 最新日に指数が無ければ空（0 として扱わない、§126）
     ind["rs20"] = ind["ret20"].sub(m / m.shift(20) - 1, axis=0)
     ind["rs60"] = ind["ret60"].sub(m / m.shift(60) - 1, axis=0)
     ind["mkt_dev75"] = _bcast(m / m.rolling(75).mean() - 1, c)

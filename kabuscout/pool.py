@@ -73,10 +73,10 @@ def build_window(store, cfg: dict, uni: pd.DataFrame, start: str | None, end: st
     ind = compute(panel, proxy, uni.set_index("code")["sector33"])
     td = tdnet.load(cfg)
     ev = earnings.combine(earnings.load(cfg), events.earnings_dates(td))
-    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], panel["close"][proxy].ffill()))
+    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
     ind.update(events.wide_features(td, ind["close"]))
     # 比較用の口座「修正好反応」だけが使う列（本番のAIの特徴量には入れない）
-    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], panel["close"][proxy].ffill()))
+    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
     ind.update(dividends.wide_features(store.load_dividends(codes=list(ind["close"].columns)), ind["close"]))
     px = ind.get("px_actual", ind["close"])  # 1株あたりの財務の値（報告書の値）は、分割前の実際の株価と比べる
     ind.update(edinet.wide_features(edinet.load(cfg), px))

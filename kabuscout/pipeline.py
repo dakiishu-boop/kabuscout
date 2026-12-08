@@ -254,6 +254,8 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
     log.info("指標とシグナルを計算中…（データ日付 %s）", data_date)
     ind, pl = pool.refresh(store, cfg, uni, cutoff)
     ds = dataset(cfg, pl)
+    from .snapshot import log_fp
+    log_fp(ds, "daily")  # データの指紋（data_cutoff・data_rows・data_sha256）をログに（挙動は変えない）
     in_uni = ind["close"].columns.isin(uni["code"])
     n_scanned = int(((ind["turnover"].iloc[-1] >= cfg["universe"]["min_turnover_jpy"])
                      & (ind["close"].iloc[-1] >= cfg["universe"]["min_price"]) & in_uni).sum())

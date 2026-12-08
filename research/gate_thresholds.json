@@ -1,0 +1,14 @@
+{
+ "_note": "戦略検証ゲートの合格条件（ユーザーの依頼、2026-12-07）。結果を見る前に commit する。変えたら新しい試みとして数える（docs/RESEARCH_RULES.md の 1）",
+ "G1_lookahead": {"cut_dates": 5},
+ "G2_min_trades": 100,
+ "G3_cost_roundtrip": 0.004,
+ "G4_holdout_share": 0.30,
+ "G4_min_sharpe_annual": 0.5,
+ "G5_windows": 6,
+ "G5_min_positive": 5,
+ "G6_min_t": 3.0,
+ "G7_min_dsr": 0.95,
+ "base_cost_roundtrip": 0.002,
+ "days_per_year": 252
+}

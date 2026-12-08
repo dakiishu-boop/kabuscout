@@ -177,7 +177,7 @@ def train(cfg: dict, pl: pd.DataFrame, params: dict, data_end: str) -> dict | No
     c = cfg_for(cfg)
     ds = dataset(pl, params)
     d = learner.with_plan_outcomes(ds[ds["complete"]], c)
-    d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+    d = learner.order_rows(d[d["complete_plan"]])  # 本番 AI と同じ並び（12/8 ユーザーの決定）
     log.info("修正好反応の比較用AIを学習中（%d件、うち修正好反応 %d件）", len(d), int(d[FLAG].sum()))
     models = learner.fit_models(d, c, seeds=int(c["learning"].get("seeds", 1)))
     b = dict(models=models, features=learner.model_features(c), spec=_spec(cfg), data_end=data_end, metrics={}, alpha=1.0,

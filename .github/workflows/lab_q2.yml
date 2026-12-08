@@ -1,0 +1,54 @@
+# 研究用（作業ブランチだけ。ユーザーの決定 2026-12-08 の 1・2）: 12/7 のデータ（キャッシュ B）・PR 63 の表（lab-p56 の prep と同じ表）で、
+# 並び固定の本番 AI を種42〜48。夜間の30回の分布の何%点かと、全期間・ローリング1年・2年の最大下落から止める線の候補を出す（提案のみ）。読むだけ。
+name: lab-q2
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q2.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [42, 43, 44, 45, 46, 47, 48]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: p5-prep, path: prep, run-id: "47882841557", github-token: "${{ github.token }}"}
+      - run: python research/robust_p5.py run ${{ matrix.seed }} stable prep/pool.parquet out
+      - uses: actions/upload-artifact@v4
+        with: {name: "q2-run-${{ matrix.seed }}", path: out}
+  lines:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "p5-*", path: all, run-id: "47882841557", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "q2-run-*", path: all}
+      - run: rm -f all/p5-prep/pool.parquet && python research/lines_q2.py all q2.json
+        env:
+          KABUSCOUT_TRIALS: research/ledger_snapshots/trials_393c2c5.jsonl
+      - uses: actions/upload-artifact@v4
+        with: {name: q2-lines, path: q2.json}

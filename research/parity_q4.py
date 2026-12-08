@@ -103,21 +103,6 @@ def compare(paths: list[str]) -> dict:
     return res
 
 
-if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "run":
-        run(sys.argv[2])
-    elif len(sys.argv) >= 4 and sys.argv[1] == "compare":
-        res = compare(sys.argv[2:])
-        print("=====Q4CMP_BEGIN=====")
-        print(json.dumps(res, ensure_ascii=False, default=str))
-        print("=====Q4CMP_END=====")
-    elif len(sys.argv) >= 4 and sys.argv[1] == "extra":
-        print("=====Q4EXTRA_BEGIN=====")
-        print(json.dumps(extra(sys.argv[2], sys.argv[3]), ensure_ascii=False, default=str))
-        print("=====Q4EXTRA_END=====")
-    else:
-        raise SystemExit(__doc__)
-
 
 def extra(a: str, b: str) -> dict:
     """b にだけあるずれ（3 列）と、行の比べ方の違い（共通の行が増えた・減った）を全部出す。"""
@@ -140,3 +125,19 @@ def extra(a: str, b: str) -> dict:
     out["common_rows_only_a"] = sorted(ka - kb)
     out["common_rows_only_b"] = sorted(kb - ka)
     return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "run":
+        run(sys.argv[2])
+    elif len(sys.argv) >= 4 and sys.argv[1] == "compare":
+        res = compare(sys.argv[2:])
+        print("=====Q4CMP_BEGIN=====")
+        print(json.dumps(res, ensure_ascii=False, default=str))
+        print("=====Q4CMP_END=====")
+    elif len(sys.argv) >= 4 and sys.argv[1] == "extra":
+        print("=====Q4EXTRA_BEGIN=====")
+        print(json.dumps(extra(sys.argv[2], sys.argv[3]), ensure_ascii=False, default=str))
+        print("=====Q4EXTRA_END=====")
+    else:
+        raise SystemExit(__doc__)

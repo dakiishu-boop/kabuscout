@@ -1,9 +1,10 @@
-"""止める線の2段（ジャーナル §113）。"""
+"""止める線の2段（ジャーナル §113）。12/8 から本番の線は config の固定値（tests/test_stop_lines_fixed.py）。
+ここは自動計算（提案用の stop_lines_auto）の中身が以前と同じことを確かめる。"""
 import json
 from pathlib import Path
 
 from autotrade.risk import RiskLimits
-from kabuscout.risk import stop_lines
+from kabuscout.risk import stop_lines_auto as stop_lines  # 以前の stop_lines の計算そのもの
 
 
 def _cfg(tmp_path: Path, max_dd):

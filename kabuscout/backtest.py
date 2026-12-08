@@ -28,12 +28,13 @@ log = logging.getLogger(__name__)
 
 
 def walk_forward(cfg: dict, ds: pd.DataFrame, start_year: int, features: list[str] | None = None,
-                 params: dict | None = None, specialists: list[str] | None = None) -> pd.DataFrame:
+                 params: dict | None = None, specialists: list[str] | None = None, order=None) -> pd.DataFrame:
     """1年ずつ、その年より前のデータだけで本番と同じAI（3つの学習目標）を作って判定する。
-    返す ret / label / exit_days は、実際に使う売買ルール（戦略ごと）での結果。"""
+    返す ret / label / exit_days は、実際に使う売買ルール（戦略ごと）での結果。
+    order: 学習の行の並べ方（learner.order_rows。None = 本番の既定 learner.ROW_ORDER）。"""
     H = learner.plan_horizon(cfg)
     d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
-    d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+    d = learner.order_rows(d[d["complete_plan"]], order)
     out = []
     for y in range(start_year, d["date"].dt.year.max() + 1):
         y0 = pd.Timestamp(f"{y}-01-01")
@@ -323,7 +324,7 @@ def outlook(eq: pd.Series, n: int = 4000, seed: int = 0) -> dict:
     return out
 
 
-SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種の最悪の最大下落」（ジャーナル §117。risk.stop_lines が読む）
+SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種の最悪の最大下落」（ジャーナル §117。12/8 からは提案用の risk.stop_lines_auto だけが読む。本番の線には使わない）
 STOP_SEEDS = 7  # 乱数の種 42〜48。42 は本番の過去ペーパートレードと同じ種
 
 
@@ -331,6 +332,8 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     """本番と同じ設定の過去ペーパートレードを、乱数の種だけ変えて回し、種ごとの最大下落と最悪の値を返す（§117）。
     1つの種は本番の過去ペーパートレード1回と同じ手間（クラウドで約18分）。結果は data/stop_seeds.json に保存する。"""
     from .pool import POOL_VERSION
+    from .snapshot import log_fp
+    log_fp(ds, "stop-seeds")  # 学習・判定に使うデータの指紋をログと台帳に（挙動は変えない）
     bc = cfg["backtest"]
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
@@ -350,11 +353,15 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     out = dict(created=pd.Timestamp.now(tz="Asia/Tokyo").isoformat(timespec="seconds"), pool_version=POOL_VERSION,
                end=cal_end, seeds=rows, worst_dd=min(r["max_dd"] for r in rows))
     (cfg["data"]["db_path"].parent / SEED_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float))
+    from .risk import write_proposal
+    write_proposal(cfg)  # 自動計算の線は提案として別のファイルに（本番の線は config の固定値、12/8 ユーザーの決定）
     return out
 
 
 def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     bc = cfg["backtest"]
+    from .snapshot import log_fp
+    log_fp(ds, "backtest")  # 学習・判定に使うデータの指紋をログと台帳に（挙動は変えない）
     if preds is None:
         preds = walk_forward(cfg, ds, bc["start_year"])
         preds = preds[preds["complete"]]
@@ -422,6 +429,8 @@ def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     from .forward import reference
     res["forward_ref"] = reference(preds, ds)  # 全候補の順位の質の前向きの答え合わせで比べる、過去の週ごとの値（forward.py）
     (cfg["data"]["db_path"].parent / "backtest.json").write_text(json.dumps(res, ensure_ascii=False))
+    from .risk import write_proposal
+    write_proposal(cfg)  # 自動計算の線は提案として別のファイルに（本番の線は config の固定値、12/8 ユーザーの決定）
     res["_preds"], res["_cal"] = preds, cal
     log.info("過去ペーパートレード: 年率 %+.1f%%（ランダム %+.1f%% / 日経平均 %+.1f%%）最大下落 %.1f%%",
              res["stats"]["ai"]["cagr"] * 100, res["stats"]["random"]["cagr"] * 100,

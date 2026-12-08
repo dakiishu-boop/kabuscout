@@ -1,0 +1,25 @@
+# （やり直し2: pytest を入れる）lab-q4 の続き（読むだけ）: PR 63 にだけある 3 列のずれのセルの中身と、比べられた行の違いを出し、本物のデータの一致テスト（既知の不一致つき）を回す。
+name: lab-q4b
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_q4b.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  extra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt pytest
+      - uses: actions/download-artifact@v4
+        with: {pattern: "q4-*", path: all, merge-multiple: true, run-id: "47995584930", github-token: "${{ github.token }}"}
+      - run: python research/parity_q4.py extra all/main/parity_long.parquet all/pr63/parity_long.parquet
+      - run: KABUSCOUT_PARITY_FILE=all/pr63/parity_long.parquet python -m pytest -q tests/test_parity_live.py -rA
+      - run: KABUSCOUT_PARITY_FILE=all/main/parity_long.parquet python -m pytest -q tests/test_parity_live.py -rA || true

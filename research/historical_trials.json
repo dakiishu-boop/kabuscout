@@ -1,0 +1,18 @@
+{
+ "historical_trials": 89986,
+ "counted_at": "2026-12-07",
+ "research_log_cutoff": "2026-12-06T06:47:45",
+ "parts": {
+  "research_log": {
+   "trials": 88986,
+   "source": "kabuscout-backup のスナップショット（2026-12-07 12:26 UTC, run 47818481724）の kabuscout.db、SELECT SUM(trials) FROM research_log（2026-10-21〜2026-12-06T06:47:45）",
+   "breakdown": {"rule_params": 38800, "plans": 50600, "account_and_model": 346, "account_detail": "_gate 72, _portfolio 204, _model 26, _features 21, _weak_consensus 21, _specialists 2"}
+  },
+  "journal_manual": {
+   "trials": 1000,
+   "estimate": true,
+   "basis": "docs/JOURNAL.md の『N通り』の記述 51か所の合計 866 ＋ §123個・ラウンド11個の見出しを1件ずつ（134）。重複や数え漏れがあるので推定。autotrade/・usscout の研究は含まない"
+  }
+ },
+ "note": "相関があっても割り引かない（保守的）。cutoff より後の研究ループの試行は data/trials.jsonl（試行台帳）で数える。口座の形・AIの設定の研究（_gate など）は台帳に行を書かないので、cutoff より後の分は research_log から足す（kabuscout/ledger.py の n_trials）"
+}

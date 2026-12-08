@@ -1,0 +1,64 @@
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの決定 2026-12-08 夜の 1: PR 66 のコード（このブランチ）で、本番の経路と検証の経路の
+# 特徴量が全営業日で一致するかを確かめる（breadth25・sector_mom20・rs_sector20 が中心、ほかの列も数える）。
+# データは 12/7 のキャッシュ（kabuscout-data-47774660130）。キャッシュの保存・本番の台帳への追記はしない。
+name: lab-pall
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_pall.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-47774660130
+  SHARDS: "60"
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: git log --oneline -1 && python research/parity_all.py prep out
+      - uses: actions/upload-artifact@v4
+        with: {name: pall-verify, path: out}
+  shard:
+    needs: prep
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        i: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: pall-verify, path: v}
+      - run: python research/parity_all.py shard ${{ matrix.i }} ${{ env.SHARDS }} v/verify.parquet out
+      - uses: actions/upload-artifact@v4
+        with: {name: "pall-shard-${{ matrix.i }}", path: out}
+  report:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas numpy pyarrow
+      - uses: actions/download-artifact@v4
+        with: {pattern: "pall-shard-*", path: all}
+      - run: python research/parity_all.py report all

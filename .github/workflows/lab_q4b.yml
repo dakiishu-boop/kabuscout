@@ -1,4 +1,4 @@
-# （やり直し1）lab-q4 の続き（読むだけ）: PR 63 にだけある 3 列のずれのセルの中身と、比べられた行の違いを出し、本物のデータの一致テスト（既知の不一致つき）を回す。
+# （やり直し2: pytest を入れる）lab-q4 の続き（読むだけ）: PR 63 にだけある 3 列のずれのセルの中身と、比べられた行の違いを出し、本物のデータの一致テスト（既知の不一致つき）を回す。
 name: lab-q4b
 
 on:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pytest
       - uses: actions/download-artifact@v4
         with: {pattern: "q4-*", path: all, merge-multiple: true, run-id: "47995584930", github-token: "${{ github.token }}"}
       - run: python research/parity_q4.py extra all/main/parity_long.parquet all/pr63/parity_long.parquet

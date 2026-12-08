@@ -149,3 +149,29 @@ def test_autotrade_started_844_but_order_time_845_places_no_orders(cfg, synth, m
     monkeypatch.setattr(pipeline, "order_window", fake2)
     r2 = live.daily(cfg, s, notify=False, today=c.index[850])
     assert not r2["late"] and any(x["side"] == "buy" for x in r2["orders"])
+
+
+def test_run_daily_checks_the_window_again_before_each_later_account():
+    """本番の口座の後の口座（指数の部分・比較用の口座3つ）も、それぞれ進める直前に時間帯を確かめる（reviewer の指摘、§128）。"""
+    import inspect
+    src = inspect.getsource(pipeline.run_daily)
+    for name, step in [("指数の部分", "core.step("), ("比較用の口座 paper_swap", 'acct="paper_swap"'),
+                       ("比較用の口座 paper_conf", 'acct="paper_conf"'), ("比較用の口座 revnet", "_rev_account(")]:
+        chk = src.index(f'still_open("{name}")')
+        assert chk < src.index(step) and src.index("paper.step(con, cfg, ind, buy, last, crisis=crisis)") < chk
+
+
+def test_autotrade_no_late_notice_when_there_were_no_orders(cfg, synth, monkeypatch):
+    """出す注文が無い日は、時間帯の外でも「注文を止めた」とは言わない（通知が増えないように）。"""
+    from autotrade import live
+    c = synth[3]
+    from tests.test_autotrade import _save_synth, _small_settings
+    s = _small_settings()
+    _save_synth(cfg, synth, 850)
+    live.daily(cfg, s, notify=False, today=c.index[849])  # 時間帯の中で買う
+    _save_synth(cfg, synth, 851)
+    monkeypatch.setattr(live, "decide", lambda *a, **k: [])  # 次の日は出す注文が無い
+    fake, _ = _clock("08:45")
+    monkeypatch.setattr(pipeline, "order_window", fake)
+    r = live.daily(cfg, s, notify=False, today=c.index[850])
+    assert r["orders"] == [] and not r["late"]

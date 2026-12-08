@@ -277,7 +277,7 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
         now = today or pd.Timestamp(datetime.now(JST).date())
         age = _busdays_between(cal[i], now)
         orders, blocked = guard.check(orders, eq, st["peak"], {c: crow.get(c) for c in {o.code for o in orders}}, age)
-        late = _late(cache)  # 注文を出す直前にもう一度、時間帯を確かめる（kabuscout と同じ時間帯、§128）
+        late = _late(cache) if orders else ""  # 出す注文があるときだけ、注文を出す直前にもう一度、時間帯を確かめる（kabuscout と同じ時間帯、§128）
         if late:
             blocked = {**blocked, **{o.code: "時間帯の外（注文の直前の確認）" for o in orders}}
             orders = []

@@ -67,11 +67,12 @@ PROPOSAL_FILE = "stop_lines_proposal.json"  # 自動計算の線（提案。本�
 
 def stop_lines(cfg: dict) -> tuple[float, float]:
     """本番の止める線（正の数、1段目・2段目）。ユーザーの決定（2026-12-08）: config.yaml の paper_trading.stop_lines_fixed の
-    固定値を使い、変えるのは人が承認した PR だけ。固定値が無いときだけ、以前どおり自動計算（stop_lines_auto）"""
+    固定値だけを使い、変えるのは人が承認した PR だけ。計算結果（backtest.json・stop_seeds.json）は読まない。
+    固定値が無ければ止まる（自動計算に戻さない）。自動計算は提案用の stop_lines_auto・write_proposal だけ"""
     fx = (cfg.get("paper_trading") or {}).get("stop_lines_fixed")
-    if fx:
-        return float(fx["review"]), float(fx["stop"])
-    return stop_lines_auto(cfg)
+    if not fx:
+        raise ValueError("config.yaml の paper_trading.stop_lines_fixed（本番の止める線）がありません")
+    return float(fx["review"]), float(fx["stop"])
 
 
 def write_proposal(cfg: dict) -> dict | None:
@@ -80,13 +81,16 @@ def write_proposal(cfg: dict) -> dict | None:
     from datetime import datetime, timezone
     try:
         review, stop = stop_lines_auto(cfg)
-        cur = stop_lines(cfg)
+        try:
+            cur = stop_lines(cfg)
+        except ValueError:
+            cur = (None, None)
         out = dict(created=datetime.now(timezone.utc).isoformat(timespec="seconds"), proposal=dict(review=review, stop=stop),
                    production=dict(review=cur[0], stop=cur[1]), fixed=bool((cfg.get("paper_trading") or {}).get("stop_lines_fixed")),
                    note="提案のみ。本番の線は config.yaml の paper_trading.stop_lines_fixed（人が承認した PR だけで変える）")
         (cfg["data"]["db_path"].parent / PROPOSAL_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1))
-        log.info("止める線の提案（自動計算）: 1段目 %.1f%%・2段目 %.1f%%（本番は %.1f%%・%.1f%% のまま）",
-                 review * 100, stop * 100, cur[0] * 100, cur[1] * 100)
+        log.info("止める線の提案（自動計算）: 1段目 %.1f%%・2段目 %.1f%%（本番の線は %s・%s のまま）",
+                 review * 100, stop * 100, cur[0], cur[1])
         return out
     except Exception as e:
         log.warning("止める線の提案の書き出しに失敗: %s", e)

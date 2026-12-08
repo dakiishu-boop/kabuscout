@@ -39,6 +39,12 @@ def test_new_results_do_not_move_production_lines_and_go_to_proposal(tmp_path):
     assert out == p
 
 
-def test_without_fixed_values_lines_are_automatic_as_before(tmp_path):
+def test_without_fixed_values_production_lines_stop_instead_of_reading_results(tmp_path):
+    """固定値が無いときに計算結果へ戻らない（本番の線は人が承認した PR だけで決まる）。提案は書ける。"""
+    import pytest
     _write(tmp_path, -0.3059, -0.25)
-    assert risk.stop_lines(_cfg(tmp_path, fixed=False)) == (0.3059, 0.3059 + risk.STOP_MARGIN)
+    cfg = _cfg(tmp_path, fixed=False)
+    with pytest.raises(ValueError):
+        risk.stop_lines(cfg)
+    assert risk.stop_lines_auto(cfg) == (0.3059, 0.3059 + risk.STOP_MARGIN)
+    assert risk.write_proposal(cfg)["production"] == {"review": None, "stop": None}

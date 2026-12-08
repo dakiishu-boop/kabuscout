@@ -85,7 +85,7 @@ def market_stress(m: pd.Series) -> pd.Series:
     """市場の値動きから「平常時と違う」局面を自動判定する（カレンダーに無い未知の急変にも反応）。
     - 20日の変動率（年率）が30%超、または過去1年の中央値の2倍超
     - 120日高値から15%以上の下落"""
-    r = m.pct_change()
+    r = m.pct_change(fill_method=None)  # 最新日に指数が無ければ空のまま（§126）
     vol = r.rolling(20, min_periods=15).std() * np.sqrt(250)
     base = vol.rolling(250, min_periods=120).median()
     dd = m / m.rolling(120, min_periods=60).max() - 1

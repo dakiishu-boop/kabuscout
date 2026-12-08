@@ -1,0 +1,29 @@
+# 研究用（作業ブランチだけ・読むだけ）: ^N225 が欠けた日の調査と、breadth25・sector_mom20・rs_sector20 の本番／検証のずれの調査（2026-12-08 の依頼）。
+# 本番のキャッシュは restore だけ（保存しない）。台帳・バックアップ・Discord・Webページには書かない。結果はログの JSON。
+name: lab-n225
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_n225.yml", "research/n225_audit.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        cmd: [dump, three, impact]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-none, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: python research/n225_audit.py ${{ matrix.cmd }}
+        env: {PYTHONWARNINGS: ignore}

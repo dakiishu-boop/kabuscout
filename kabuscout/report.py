@@ -7,7 +7,7 @@ import pandas as pd
 from .strategies import STRATEGY_NAMES, plan_for
 
 WEEKDAYS = "月火水木金土日"
-MOOD_COLOR = {"強気": 0xD9534F, "中立": 0xF0AD4E, "弱気": 0x337AB7}  # 日本式: 上げ=赤
+MOOD_COLOR = {"強気": 0xD9534F, "中立": 0xF0AD4E, "弱気": 0x337AB7, "不明": 0x777777}  # 日本式: 上げ=赤
 MEDALS = ["🥇", "🥈", "🥉"]
 
 
@@ -113,7 +113,8 @@ def answer_lines(a: dict | None, max_rows: int = 8) -> list[str]:
 
 def market_stats(ind: dict) -> dict:
     r = {k: float(ind[k].iloc[-1].iloc[0]) for k in ("mkt_dev75", "mkt_ret20", "breadth25")}
-    r["mood"] = "強気" if r["mkt_dev75"] > 0 and r["breadth25"] > 0.5 else "弱気" if r["mkt_dev75"] < 0 else "中立"
+    r["mood"] = ("不明" if r["mkt_dev75"] != r["mkt_dev75"]  # 日経平均（^N225）が無い日（§126）
+                 else "強気" if r["mkt_dev75"] > 0 and r["breadth25"] > 0.5 else "弱気" if r["mkt_dev75"] < 0 else "中立")
     return r
 
 
@@ -268,6 +269,8 @@ def to_markdown(rep: dict) -> str:
         L[2:2] = [f"⚠️ データの遅れ: {s}" for s in rep["stale"]] + [""]
     if coverage_line(rep):
         L[2:2] = [coverage_line(rep), ""]
+    if rep.get("proxy_note"):  # 日経平均（^N225）が無い日（§126）
+        L[2:2] = [f"⚠️ {rep['proxy_note']}", ""]
     for p in rep["picks"]:
         L.append(f"{p['rank']}. **{p['code']} {p['name']}**【{'・'.join(p['strategies'])}】{_prob_text(rep, p)} {_earn(p)}")
         L.append(f"   終値 {p['close']:,.0f} → 利確 {p['tp']:,.0f} ({_pct(p['tp'], p['close']):+.1%}) / "
@@ -318,7 +321,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
     head = dict(
         title=f"📈 KabuScout {rep['date_label']} 引け後スクリーニング",
         url=url, color=0x8B0000 if crisis_line(rep) else MOOD_COLOR[m["mood"]],
-        description=(f"**{crisis_line(rep)}**\n\n" if crisis_line(rep) else "")
+        description=(f"⚠️ **{rep['proxy_note']}**\n\n" if rep.get("proxy_note") else "")
+                    + (f"**{crisis_line(rep)}**\n\n" if crisis_line(rep) else "")
                     + "".join(f"⚠️ **データの遅れ**: {s}\n" for s in rep.get("stale") or [])
                     + (f"{coverage_line(rep)}\n" if coverage_line(rep) else "")
                     + f"**{rep['n_scanned']:,}** 銘柄を走査 → シグナル **{rep['n_signals']}** 件"
@@ -388,7 +392,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
 # ---------------------------------------------------------------- ntfy（短く）
 def ntfy_text(rep: dict, n: int = 5) -> str:
     m = rep["market"]
-    L = [f"地合い {m['mood']} / シグナル{rep['n_signals']}件"] + ([crisis_line(rep)] if crisis_line(rep) else []) \
+    L = ([f"⚠️ {rep['proxy_note']}"] if rep.get("proxy_note") else []) \
+        + [f"地合い {m['mood']} / シグナル{rep['n_signals']}件"] + ([crisis_line(rep)] if crisis_line(rep) else []) \
         + [f"⚠️ データの遅れ: {s}" for s in rep.get("stale") or []] \
         + ([coverage_line(rep, warn_only=True)] if coverage_line(rep, warn_only=True) else [])
     for p in rep["picks"][:n]:

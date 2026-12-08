@@ -1,0 +1,48 @@
+# 研究用（作業ブランチだけ・読むだけ）。lab-pall（run 48047019114）で残ったずれの全件を出し、原因（data.clean_panel の
+# 前後1週間の中央値が、検証の経路では先の日を見る）を確かめる: その日たちを clean_panel を止めて比べ直し、ずれが消えるか。
+# データは lab-pall と同じ 12/7 のキャッシュ。キャッシュの保存・本番の台帳への追記はしない。
+name: lab-pdiag
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_pdiag.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CACHE_KEY: kabuscout-data-47774660130
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas numpy pyarrow
+      - uses: actions/download-artifact@v4
+        with: {pattern: "pall-shard-*", path: all, run-id: "48047019114", github-token: "${{ github.token }}"}
+      - run: python research/parity_diag.py list all out
+      - uses: actions/upload-artifact@v4
+        with: {name: pdiag-days, path: out}
+  check:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: pdiag-days, path: d}
+      - run: git log --oneline -1 && python research/parity_diag.py check d/days.json ${{ matrix.part }} 8 out --noclean

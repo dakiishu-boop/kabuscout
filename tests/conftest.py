@@ -53,3 +53,11 @@ def _fresh_close_cache():
     backtest._CLOSE.clear()
     yield
     backtest._CLOSE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _inside_order_window(monkeypatch):
+    """注文の時間帯（§128）はテストでは「中」に固定する（昼間にテストを回しても、時計で結果が変わらないように）。
+    時間帯そのものを確かめるテスト（tests/test_order_window.py）は、自分で時計を差し替えるか REAL_ORDER_WINDOW を使う。"""
+    from kabuscout import pipeline
+    monkeypatch.setattr(pipeline, "order_window", lambda now=None: (True, ""))

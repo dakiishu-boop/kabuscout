@@ -159,12 +159,52 @@ def _refetch_if_incomplete(store, codes: list[str], cfg: dict, cutoff: pd.Timest
     return False
 
 
-PROXY_FINAL_AT = dtime(7, 30)  # 指数（^N225）が欠けた日の最後の判定: 翌日のこの時刻（JST）より後の起動（daily.yml の 8:17 の起動）
+PROXY_FINAL_AT = dtime(7, 30)  # 指数（^N225）が欠けた日の最後の判定: 翌日のこの時刻（JST）より後の起動（時間帯の終わり 8:45 まで）
+# 注文を出す処理（口座を進める・翌朝の注文を作る）を動かしてよい時間帯（JST、§128）。取引日は 15:40（_cutoff と同じ。これより前は
+# 前の営業日の分を処理することになる）から翌 8:45（寄り付きの 15 分前）まで。休日・週末は終日（次の寄り付きは次の取引日）。
+# GitHub の予備の定時実行は数時間〜半日遅れて動くことがある（12/1〜12/8 に 8:17〜9:00 に始まった定時実行は0回、13時間遅れもあった）
+ORDER_WINDOW_START, ORDER_WINDOW_END = dtime(15, 40), dtime(8, 45)
+
+
+def order_window(now: datetime | None = None) -> tuple[bool, str]:
+    """今の起動で注文を出す処理をしてよいか。(よいか, よくないときの理由) を返す。
+    取引日の 8:45〜15:40 JST の起動は、前の営業日の分の注文をその日の寄り付きの後に作ることになるので止める（§128）。"""
+    now = now or datetime.now(JST)
+    if now.tzinfo is not None:
+        now = now.astimezone(JST)
+    if is_trading_day(now.date()) and ORDER_WINDOW_END <= now.time() < ORDER_WINDOW_START:
+        return False, f"{now:%Y-%m-%d %H:%M} JST は、注文を出してよい時間帯（取引日の 15:40〜翌 8:45、休日は終日）の外です"
+    return True, ""
+
+
+START_STOP = "。起動の時点で時間帯の外なので、株価の更新・口座の処理・注文をせずに終了しました（GitHub の定時実行が遅れて動いたときの安全装置）"
+LATE_STOP = ("。起動は時間帯の中でしたが、注文を出す直前の確認で時間帯の外になったので、口座の処理・注文をせずに終了しました"
+             "（この日の分は処理していない扱い。新規の注文はなし）")
+
+
+class _Skip(Exception):
+    """時間帯の外で口座を飛ばすときの印（失敗ではない）。"""
+
+
+def orders_allowed(cfg: dict, con, data_date: str, notify_on: bool) -> bool:
+    """注文を出す直前の確認（§128、起動の時の確認とは別にもう一度）。時間帯の外なら runs を late にし、ログと通知を出して False。"""
+    ok, why = order_window()
+    if ok:
+        return True
+    why += LATE_STOP
+    log.warning(why)
+    if notify_on:
+        notify.send_text(cfg, "⏸ KabuScout 注文の直前で時間帯の外", why)
+    con.execute("UPDATE runs SET finished=?, status=?, message=? WHERE data_date=?",
+                (datetime.now().isoformat(timespec="seconds"), "late", why, data_date))
+    con.commit()
+    return False
 
 
 def final_attempt(day, now: datetime | None = None) -> bool:
-    """day の分の判定が最後の機会か。翌日の 7:30 JST より後の起動（寄り付き前の 8:17 の予備起動）を最後とする。
-    夕方〜夜中の起動は、指数が欠けていれば新規の買いを見送ったまま次の起動に回す（§126）。"""
+    """day の分の判定が最後の機会か。翌日の 7:30 JST より後の起動（時間帯の終わりの 8:45 まで）を最後とする。
+    夕方〜夜中の起動は、指数が欠けていれば新規の買いを見送ったまま次の起動に回す（§126）。
+    翌朝の起動があるとは限らない（決まった時刻の再確認の起動には頼らない、§128）。無ければその日は no_proxy のまま、新規の買いなしで終わる。"""
     now = now or datetime.now(JST)
     return now.replace(tzinfo=None) >= datetime.combine(pd.Timestamp(day).date() + pd.Timedelta(days=1), PROXY_FINAL_AT)
 
@@ -172,7 +212,7 @@ def final_attempt(day, now: datetime | None = None) -> bool:
 def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
     """指数（^N225）の有無から、その実行の扱いを決める（§126、ユーザーの決定 2026-12-08）。
     - buy: 新規の買いの判定をするか（指数が無ければしない。手仕舞い・損切りはいつも動かす）
-    - status: runs に書く状態。no_proxy なら「その日の分はまだ」と数え、後の予備起動（18:23・20:43・翌朝 8:17）がもう一度動く
+    - status: runs に書く状態。no_proxy なら「その日の分はまだ」と数え、同じ日の分を時間帯の中の後の起動がもう一度確かめる
     - notify: 通知するか（指数が欠けた最初の起動と最後の起動は必ず。その間の起動はログだけ）"""
     if proxy_ok:
         return dict(buy=True, status="ok", notify=True, note="")
@@ -181,7 +221,7 @@ def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
                     note="日経平均（^N225）の値が翌朝まで取れなかったため、この日は新規の買いなし（手仕舞い・損切りは実行済み）")
     return dict(buy=False, status="no_proxy", notify=prev_status != "no_proxy",
                 note="日経平均（^N225）の値がまだ無いため、新規の買いの判定を見送りました（手仕舞い・損切りは実行済み）。"
-                     "翌朝 8:17 ごろの起動でもう一度確かめます")
+                     "翌朝 8:45 までに次の起動があれば、そこでもう一度確かめます（届かなければこの日は新規の買いなし）")
 
 
 def params_path(cfg: dict):
@@ -200,6 +240,13 @@ def store_of(cfg: dict) -> data.PriceStore:
 
 def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: bool = True,
               collect: bool = True) -> dict | None:
+    ok, why = order_window()
+    if not ok:  # 時間帯の外の起動: 何もせずに終える（ログと通知だけ、§128）
+        why += START_STOP
+        log.warning(why)
+        if notify_on:
+            notify.send_text(cfg, "⏸ KabuScout 時間帯の外の起動", why)
+        return None
     con = connect(cfg["data"]["db_path"])
     wait_for_close_data(cfg)
     uni = data.refresh_universe(con, cfg)
@@ -317,26 +364,42 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
     _label_live(con, ds, cfg, store)
     buy = top if po["buy"] else top.iloc[0:0]  # 新規の買いの候補（指数が無い日は空: 約定待ちの約定・手仕舞い・損切りだけ動く）
 
+    if not orders_allowed(cfg, con, data_date, notify_on):  # 注文を出す直前にもう一度（処理に時間がかかって 8:45 を過ぎたとき）
+        return None
     event = regimes.event_of([last])[0]
     crisis = bool(event) or float(ind["stress"].iloc[-1].iloc[0]) > 0.5
     regime = dict(crisis=crisis, event=event or ("市場の急変を自動検知" if crisis else ""))
     pt = paper.step(con, cfg, ind, buy, last, crisis=crisis) if cfg["paper_trading"]["enabled"] else None
+    late_skipped: list[str] = []
+
+    def still_open(name: str) -> bool:
+        """本番の口座の後の口座（指数の部分・比較用の口座）も、それぞれ注文の直前に時間帯を確かめる。外なら飛ばしてログに残す。"""
+        ok, why = order_window()
+        if not ok:
+            log.warning("%s: %s。この口座はこの実行では進めません", name, why)
+            late_skipped.append(name)
+        return ok
     if pt is not None:
         from . import core, health
         pt["health"] = health.check(con, cfg)
-        pt["core"] = core.step(cfg, last)  # 資金の一部を指数に固定する設定のとき（既定はなし）
+        if still_open("指数の部分"):
+            pt["core"] = core.step(cfg, last)  # 資金の一部を指数に固定する設定のとき（既定はなし）
         try:  # 比較用の口座（決算好反応の入れ替え）。同じ候補を見て、口座全体のルールの違いだけを前向きに比べる（本番の判断には使わない。ジャーナル 64）
+            if not still_open("比較用の口座 paper_swap"):
+                raise _Skip
             first = paper.start_from(con, "paper", "paper_swap")
             sw = paper.step(con, cfg, ind, buy, last, crisis=crisis, acct="paper_swap", swap=True)
             sw["events"] = first + sw["events"]
             sw["swaps"] = con.execute("SELECT COUNT(*) FROM paper_swap_positions WHERE reason LIKE '入れ替え%'").fetchone()[0]
             pt["swap"] = sw
+        except _Skip:
+            pass
         except Exception as e:
             log.warning("比較用の口座の更新に失敗（本番は続行）: %s", e)
         try:  # 比較用の口座その2（合意が高い候補を多めに買う）。倍率は shadow.yaml に事前登録したものだけを使う（本番の判断には使わない。ジャーナル 82・83）
             from . import shadow
             tiers = shadow.account("paper_conf").get("size_by_agreement")
-            if tiers:
+            if tiers and still_open("比較用の口座 paper_conf"):
                 first = paper.start_from(con, "paper", "paper_conf")
                 cf = paper.step(con, cfg, ind, buy, last, crisis=crisis, acct="paper_conf", sizing=tiers)
                 cf["events"] = first + cf["events"]
@@ -346,12 +409,16 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
         except Exception as e:
             log.warning("比較用の口座（自信で買う量を変える）の更新に失敗（本番は続行）: %s", e)
         try:  # 比較用の口座その3（修正好反応の網を足したAI）。過去の題名がそろい、比較用のAIができてから始める（本番の判断には使わない。ジャーナル 84・85）
-            pt.update(_rev_account(cfg, con, ind, pl, last, excluded, bundle, weights, names, uni, crisis, buy=po["buy"]))
+            if still_open("比較用の口座 revnet"):
+                pt.update(_rev_account(cfg, con, ind, pl, last, excluded, bundle, weights, names, uni, crisis, buy=po["buy"]))
         except Exception as e:
             log.warning("比較用の口座（修正好反応）の更新に失敗（本番は続行）: %s", e)
     rep = report.build(cfg, con, ind, top, len(today), n_scanned, bundle, weights, pt, data_date, regime)
     rep["coverage"] = cov
     rep["proxy_note"] = po["note"]
+    if late_skipped:  # 時間帯の終わり（8:45）を途中で過ぎた: 本番の口座は進めたが、後の口座を飛ばした
+        msg = "8:45 を過ぎたので、次の口座はこの実行で進めていません: " + "・".join(late_skipped)
+        rep["proxy_note"] = f"{rep['proxy_note']}\n{msg}" if rep["proxy_note"] else msg
     try:  # 取得に失敗しても実行は成功扱いになるデータ（適時開示など）の遅れを、通知の先頭で知らせる
         from . import freshness
         rep["stale"] = freshness.check(cfg, ind["close"].index)

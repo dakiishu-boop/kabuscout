@@ -14,12 +14,18 @@ permissions:
 jobs:
   run:
     strategy:
+      max-parallel: 10
       fail-fast: false
       matrix:
         seed: [42, 43, 44, 45, 46, 47, 48]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 240
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}
@@ -37,6 +43,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 60
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}

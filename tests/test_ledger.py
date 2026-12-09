@@ -225,3 +225,74 @@ def test_only_trial_kind_is_counted():
     assert ledger.sharpe_variance(rows)[1] == 2
     with pytest.raises(ValueError):
         ledger.trial_row("a", {}, None, 0, {}, kind="other")
+
+
+# ---------------------------------------------------------------- 系統ごとの N と V（§132）
+def _fam_base(f):
+    h = ledger.historical()["families"]
+    return h["distinct"][f] + h["journal_manual_each"]
+
+
+def test_family_distinct_counts_add_up_to_research_log():
+    h = ledger.historical()
+    d = h["families"]["distinct"]
+    assert sum(v for k, v in d.items() if k.startswith("rule:")) == 37_400
+    assert d["plan"] == 14 * 280 and d["account"] == 17 + 6 + 3 and d["ai"] == 26 + 21 + 2
+
+
+def test_family_of_old_rows():
+    f = ledger.family_of
+    assert f(dict(strategy_name="golden_cross", source="research:params")) == "rule:golden_cross"
+    assert f(dict(strategy_name="golden_cross", source="research:plan")) == "plan"
+    assert f(dict(strategy_name="_plan:squeeze", source="")) == "plan"
+    assert f(dict(strategy_name="_portfolio")) == "account"
+    assert f(dict(strategy_name="production_ai", source="gates")) == "ai"
+    assert f(dict(strategy_name="something_else")) is None
+    assert ledger.trial_row("golden_cross", {}, None, 0, {}, source="research:params")["family"] == "rule:golden_cross"
+
+
+def test_same_setting_twice_adds_one_to_n():
+    r = lambda: ledger.trial_row("golden_cross", {"a": 1, "b": 2}, None, 0, {}, source="research:params")
+    ledger.append([r(), r()])
+    ledger.append([ledger.trial_row("golden_cross", {"b": 2, "a": 1}, None, 0, {}, source="research:params")])  # 並びだけ違う
+    n = ledger.n_trials(family="rule:golden_cross")
+    assert n["per_family"]["rule:golden_cross"]["ledger_distinct"] == 1
+    assert n["N"] == _fam_base("rule:golden_cross") + 1
+
+
+def test_v_sample_and_bugfix_rerun_are_not_in_n():
+    ledger.append([ledger.trial_row("golden_cross", {"i": i}, None, 0, dict(sharpe_daily=0.01 * i), source="gates:v_sample")
+                   for i in range(40)])
+    ledger.append([ledger.trial_row("golden_cross", {"x": 1}, None, 0, {}, source="gates", kind="bugfix_rerun", original_id="o")])
+    assert ledger.n_trials(family="rule:golden_cross")["N"] == _fam_base("rule:golden_cross")
+    V, n, src = ledger.sharpe_variance(ledger.read(), family="rule:golden_cross")  # v_sample は V には入る
+    assert n == 40 and src == "family"
+
+
+def test_combined_family_n_is_the_sum():
+    ledger.append([ledger.trial_row("_portfolio", {"k": 1}, None, 0, {})])
+    n = ledger.n_trials(family=["plan", "account"])
+    assert n["N"] == ledger.n_trials(family="plan")["N"] + ledger.n_trials(family="account")["N"]
+    assert n["per_family"]["account"]["ledger_distinct"] == 1
+
+
+def test_variance_uses_only_the_family_and_falls_back_below_30_rows():
+    ledger.append([ledger.trial_row("golden_cross", {"i": i}, None, 0, dict(sharpe_daily=0.001 * (i % 2)), source="gates:v_sample")
+                   for i in range(30)])
+    ledger.append([ledger.trial_row("squeeze", {"i": i}, None, 0, dict(sharpe_daily=0.1 * (i % 2)), source="gates:v_sample")
+                   for i in range(30)])
+    ledger.append([ledger.trial_row("_gate", {"i": i}, None, 0, dict(sharpe_daily=0.5 * i)) for i in range(3)])
+    rows = ledger.read()
+    V, n, src = ledger.sharpe_variance(rows, family="rule:golden_cross")
+    assert src == "family" and n == 30
+    assert V == pytest.approx(np.var([0.001 * (i % 2) for i in range(30)], ddof=1))
+    Va, na, srca = ledger.sharpe_variance(rows, family="account")
+    assert srca == "fallback_global" and na == 63 and Va == pytest.approx(ledger.sharpe_variance(rows)[0])
+    assert ledger.sharpe_variance(rows) == ledger._variance(rows)  # family を省けば今までどおり (V, 行数)
+
+
+def test_unknown_family_falls_back_to_global_n():
+    ledger.append([ledger.trial_row("a", {}, None, 0, {})])
+    n = ledger.n_trials(family="rule:no_such_rule")
+    assert n["N"] == ledger.n_trials()["N"] and n["per_family"]["rule:no_such_rule"]["source"] == "fallback_global"
+    assert n["unassigned_rows"] == 1

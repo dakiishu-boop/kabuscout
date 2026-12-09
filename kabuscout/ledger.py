@@ -137,8 +137,9 @@ def set_data_fp(fp: dict | None) -> None:
 
 def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict, verdict: str = "untested",
               failed_gate: str | None = None, source: str = "", now: datetime | None = None,
-              kind: str = "trial", original_id: str | None = None) -> dict:
-    """kind は KINDS のどれか。trial 以外は N に数えない（bugfix_rerun は original_id に元の試行の id）。"""
+              kind: str = "trial", original_id: str | None = None, family: str | None = None) -> dict:
+    """kind は KINDS のどれか。trial 以外は N に数えない（bugfix_rerun は original_id に元の試行の id）。
+    family: 系統（§132）。省くと strategy_name と source から割り当てる（割り当てられなければ書かない）。"""
     if kind not in KINDS:
         raise ValueError(f"kind は {KINDS} のどれか: {kind}")
     now = now or datetime.now(timezone.utc)
@@ -147,7 +148,8 @@ def trial_row(strategy_name: str, params, data_range, n_trades: int, stats: dict
                 params=params, data_range=list(data_range) if data_range else None, n_trades=int(n_trades),
                 sharpe_daily=stats.get("sharpe_daily"), sharpe_annual=stats.get("sharpe_annual"), t_stat=stats.get("t_stat"),
                 verdict=verdict, failed_gate=failed_gate, git_commit=git_commit(), source=source,
-                n_days=stats.get("n_days"), **({"data": dict(_DATA_FP)} if _DATA_FP else {}))
+                n_days=stats.get("n_days"), **({"data": dict(_DATA_FP)} if _DATA_FP else {}),
+                **({"family": fam} if (fam := family or family_of(dict(strategy_name=strategy_name, source=source))) else {}))
 
 
 def append(rows: list[dict], cfg: dict | None = None) -> int:
@@ -195,9 +197,12 @@ def historical() -> dict:
 ACCOUNT_KEYS = ("_gate", "_portfolio", "_model", "_features", "_specialists", "_weak_consensus")
 
 
-def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None) -> dict:
+def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None, family=None) -> dict:
     """N = historical_trials + 台帳の行数（相関で割り引かない）。
-    con を渡すと、台帳に行を書かない口座の形・AIの設定の研究（ACCOUNT_KEYS）の cutoff より後の試行数を research_log から足す。"""
+    con を渡すと、台帳に行を書かない口座の形・AIの設定の研究（ACCOUNT_KEYS）の cutoff より後の試行数を research_log から足す。
+    family（§132）を渡すと系統の中で数える（n_family。リストなら系統ごとの和）。省くと今までの数え方。"""
+    if family is not None:
+        return n_family(family, cfg=cfg, rows=rows, con=con)
     hist = historical()
     h = int(hist["historical_trials"])
     rows = read(cfg) if rows is None else rows
@@ -214,13 +219,26 @@ def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None) 
     return dict(historical=h, ledger=len(rows), account_after_cutoff=acc, not_counted=skipped, N=h + len(rows) + acc)
 
 
-def sharpe_variance(rows: list[dict]) -> tuple[float | None, int]:
-    """台帳の全試行の「日次 Sharpe」の分散（年率は混ぜない）と、その計算に使った行数。"""
+def _variance(rows: list[dict]) -> tuple[float | None, int]:
     x = np.array([r["sharpe_daily"] for r in rows if r.get("sharpe_daily") is not None and counted(r)], dtype="float64")
     x = x[np.isfinite(x)]
     if len(x) < 2:
         return None, int(len(x))
     return float(x.var(ddof=1)), int(len(x))
+
+
+def sharpe_variance(rows: list[dict], family=None):
+    """台帳の全試行の「日次 Sharpe」の分散（年率は混ぜない）と、その計算に使った行数。
+    family（§132）を渡すと、その系統（リストなら系統の和）の行だけで分散を出し、(V, 行数, v_source) を返す。
+    V を測るための行（v_sample）も V には入れる。MIN_V_ROWS 行に満たなければ全体の V で代え、v_source=fallback_global。"""
+    if family is None:
+        return _variance(rows)
+    fams = _families(family)
+    V, n = _variance([r for r in rows if _member(r, fams)])
+    if V is None or n < MIN_V_ROWS:
+        Vg, ng = _variance(rows)
+        return Vg, ng, "fallback_global"
+    return V, n, "family"
 
 
 # ---------------------------------------------------------------- 研究ループからの記録
@@ -259,3 +277,94 @@ class Recorder:
         if n:
             log.info("試行台帳に %d 行を追記（%s）", n, path(self.cfg))
         return n
+
+
+# ---------------------------------------------------------------- 系統ごとの N と V（ジャーナル §132、ユーザーの決定 2026-12-09）
+# 系統: rule:<戦略名>（売買ルールの条件）・plan（手仕舞いの形）・account（口座の形）・ai（AI の設定と特徴量）。
+# 同じ (系統, strategy_name, params) は1回。V を測るためだけの行（source=gates:v_sample）は N に入れない。
+MIN_V_ROWS = 30
+V_SAMPLE_SOURCE = "gates:v_sample"
+_ACCOUNT = ("_gate", "_portfolio", "_weak_consensus")
+_AI = ("_model", "_features", "_specialists", "production_ai")
+_WARNED: set = set()
+
+
+def _families(family) -> list[str]:
+    return [family] if isinstance(family, str) else list(dict.fromkeys(family))
+
+
+def rule_names() -> set[str]:
+    try:
+        return {k.split(":", 1)[1] for k in historical()["families"]["distinct"] if k.startswith("rule:")}
+    except Exception:
+        return set()
+
+
+def family_of(r: dict) -> str | None:
+    """行の系統。family があればそれ（組み合わせの候補はリスト）、無ければ strategy_name と source から（古い行）。
+    割り当てられなければ None。"""
+    f = r.get("family")
+    if f:
+        return f
+    name, src = str(r.get("strategy_name") or ""), str(r.get("source") or "")
+    if src == "research:plan" or name.startswith("_plan"):
+        return "plan"
+    if name in _ACCOUNT:
+        return "account"
+    if name in _AI:
+        return "ai"
+    if name in rule_names():
+        return f"rule:{name}"
+    return None
+
+
+def _member(r: dict, fams) -> bool:
+    """行がどれかの系統に入るか。組み合わせの候補の行（family がリスト）は、その全部の系統に入る。"""
+    f = family_of(r)
+    if f is None:
+        return False
+    return any(x in fams for x in (f if isinstance(f, list) else [f]))
+
+
+def _norm(params) -> str:
+    try:
+        return json.dumps(params, sort_keys=True, ensure_ascii=False, default=_jsonable)
+    except Exception:
+        return str(params)
+
+
+def n_family(family, cfg: dict | None = None, rows: list[dict] | None = None, con=None) -> dict:
+    """系統の中の N = historical の違う設定の数 ＋ 手作業の推定（どの系統にも）＋ 台帳の違う設定の数（v_sample・NOT_COUNTED を除く）
+    ＋（con があれば）cutoff より後の口座・AI の研究の試行数（research_log。違う設定かは見ずに全部足す＝保守的）。
+    リストなら系統ごとの和。historical に無い系統は今までの全体の N で代える（警告）。"""
+    hist = historical()
+    fam = hist.get("families", {})
+    distinct, manual = fam.get("distinct", {}), int(fam.get("journal_manual_each", 0))
+    rows = read(cfg) if rows is None else rows
+    unassigned = sum(counted(r) and family_of(r) is None for r in rows)
+    if unassigned and "unassigned" not in _WARNED:
+        _WARNED.add("unassigned")
+        log.warning("試行台帳に系統を割り当てられない行が %d 行（全体の N・V にだけ入ります）", unassigned)
+    per = {}
+    for f in _families(family):
+        if f not in distinct:
+            g = n_trials(cfg, rows=rows, con=con)
+            log.warning("系統 %s は historical_trials.json に無いので、今までの全体の N（%d）で代えます", f, g["N"])
+            per[f] = dict(historical=g["historical"], journal_manual=0, ledger_distinct=g["ledger"],
+                          account_after_cutoff=g["account_after_cutoff"], N=g["N"], source="fallback_global")
+            continue
+        keys = {(f, r.get("strategy_name"), _norm(r.get("params"))) for r in rows
+                if counted(r) and r.get("source") != V_SAMPLE_SOURCE and _member(r, [f])}
+        acc = 0
+        names = _ACCOUNT if f == "account" else ("_model", "_features", "_specialists") if f == "ai" else ()
+        if con is not None and names:
+            try:
+                q = ",".join("?" * len(names))
+                acc = int(con.execute(f"SELECT COALESCE(SUM(trials),0) FROM research_log WHERE run_at > ? AND strategy IN ({q})",
+                                      (hist["research_log_cutoff"], *names)).fetchone()[0])
+            except Exception as e:
+                log.warning("research_log が読めません（口座・AI の研究の数を足さずに数えます）: %s", e)
+        n = int(distinct[f]) + manual + len(keys) + acc
+        per[f] = dict(historical=int(distinct[f]), journal_manual=manual, ledger_distinct=len(keys),
+                      account_after_cutoff=acc, N=n, source="family")
+    return dict(family=_families(family), per_family=per, unassigned_rows=int(unassigned), N=sum(p["N"] for p in per.values()))

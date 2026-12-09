@@ -115,6 +115,7 @@ class Candidate:
     extra: dict = field(default_factory=dict)
     daily: pd.Series | None = None  # 口座の日次損益（本番の AI など）。渡すと G4〜G7 はこれで判定する（closes は使わない）
     entry_next_day: bool | None = None  # 取引の記録に判定日が無いとき、作りで翌営業日の寄付に決まっているなら True
+    family: str | list | None = None  # 系統（§132）。渡すと run は G7 を系統の中の N・V で判定する（省くと今までの全体の N・V）
 
 
 def _daily(c: Candidate, cost: float) -> pd.Series:
@@ -144,8 +145,10 @@ def _gate(ok: bool, value, need: str, **kw) -> dict:
     return dict(result="PASS" if ok else "FAIL", value=value, need=need, **kw)
 
 
-def evaluate(c: Candidate, N: int, V: float | None, th: dict | None = None, now: datetime | None = None) -> dict:
-    """7つのゲートを判定する（ファイルには書かない）。N・V は試行台帳から（ledger.n_trials・ledger.sharpe_variance）。"""
+def evaluate(c: Candidate, N: int, V: float | None, th: dict | None = None, now: datetime | None = None,
+             reference: dict | None = None) -> dict:
+    """7つのゲートを判定する（ファイルには書かない）。N・V は試行台帳から（ledger.n_trials・ledger.sharpe_variance）。
+    reference=dict(N=…, V=…) を渡すと、その N・V での DSR も G7 の記録に参考として書く（合否には使わない。§132）。"""
     th = th or thresholds()
     now = now or datetime.now(timezone.utc)
     dpy = th["days_per_year"]
@@ -214,6 +217,10 @@ def evaluate(c: Candidate, N: int, V: float | None, th: dict | None = None, now:
         d = deflated_sharpe(sr, T, sk, ku, sr0)
         g["G7"] = _gate(np.isfinite(d) and d >= th["G7_min_dsr"], d, f"DSR ≥ {th['G7_min_dsr']}",
                         N=N, V=V, sr0_daily=sr0, sr_daily=sr, skew=sk, kurtosis=ku, T=T)
+        if reference and reference.get("V") is not None and reference.get("N", 0) >= 2:
+            r0 = expected_max_sharpe(reference["N"], reference["V"])
+            g["G7"]["reference"] = dict(N=reference["N"], V=reference["V"], sr0_daily=r0,
+                                        DSR=deflated_sharpe(sr, T, sk, ku, r0), note="参考（今までの全体の N・V）。合否には使わない")
 
     failed = [k for k in ORDER if g[k]["result"] != "PASS"]
     return dict(strategy_name=c.name, params=c.params, note=c.note, evaluated_at=now.isoformat(timespec="seconds"),
@@ -231,13 +238,24 @@ def run(c: Candidate, cfg: dict | None = None, out_dir: Path | None = None, con=
     V, nv = ledger.sharpe_variance(rows)
     n = ledger.n_trials(cfg, rows=rows, con=con)
     rerun = kind in ledger.NOT_COUNTED
-    N = n["N"] + (0 if rerun else 1)  # この判定の分（バグ修正のやり直しは新しい試行ではないので数えない）
-    res = evaluate(c, N, V, th)
-    res["N_detail"] = dict(n, this_trial=0 if rerun else 1, V_rows=nv)
+    this = 0 if rerun else 1  # この判定の分（バグ修正のやり直しは新しい試行ではないので数えない）
+    N = n["N"] + this
+    if c.family:  # §132: 合否は系統の中の N・V、今までの全体の N・V は参考
+        nf = ledger.n_trials(cfg, rows=rows, con=con, family=c.family)
+        Vf, nvf, vsrc = ledger.sharpe_variance(rows, family=c.family)
+        Nf = nf["N"] + this
+        res = evaluate(c, Nf, Vf, th, reference=dict(N=N, V=V))
+        res["N_detail"] = dict(nf, this_trial=this, V_rows=nvf, v_source=vsrc, global_detail=dict(n, V_rows=nv))
+        res["family_gate"] = dict(family=nf["family"], N_f=Nf, V_f=Vf, V_rows=nvf, v_source=vsrc,
+                                  reference_N=N, reference_V=V, reference_DSR=res["gates"]["G7"].get("reference", {}).get("DSR"))
+    else:
+        res = evaluate(c, N, V, th)
+        res["N_detail"] = dict(n, this_trial=this, V_rows=nv)
     res.update(kind=kind, original_id=original_id)
     st = dict(sharpe_daily=res["sharpe_daily"], sharpe_annual=res["sharpe_annual"], t_stat=res["t_stat"], n_days=res["T"])
     row = ledger.trial_row(c.name, c.params, res["data_range"], res["n_trades"], st, verdict=res["verdict"],
-                           failed_gate=res["failed_gate"], source="gates", kind=kind, original_id=original_id)
+                           failed_gate=res["failed_gate"], source="gates", kind=kind, original_id=original_id,
+                           family=c.family if isinstance(c.family, str) else (list(c.family) if c.family else None))
     ledger.append([row], cfg)
     res["id"], res["git_commit"] = row["id"], row["git_commit"]
     d = out_dir or VERDICT_DIR

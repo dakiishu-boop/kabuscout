@@ -453,11 +453,9 @@ def load_panel(store: PriceStore, start: str | None = None, end: str | None = No
 def clean_panel(panel: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     """Yahoo の記録ミス（1日だけ価格が1/10になる等）を除去する。
     東証には値幅制限があり、数日で2.5倍/0.4倍以上動くことはまずないので、
-    その日より前の7本（3本以上）の中央値から2.5倍以上離れた足を欠損扱いにする。
-    その日までのデータだけを見る（後ろ向きの窓、§129）。前は前後1週間の中央値（center=True）で、検証の表（先の日まである）と
-    本番の表（その日で終わる）で消す足が変わり、市場全体・業種の平均がずれていた（lab-pdiag、2026-12-09）。"""
+    前後1週間の中央値から2.5倍以上離れた足を欠損扱いにする。"""
     c = panel["close"]
-    med = c.rolling(7, min_periods=3).median().shift(1)
+    med = c.rolling(7, center=True, min_periods=3).median()
     ratio = (c / med).abs()
     bad = (ratio > 2.5) | (ratio < 0.4) | (c <= 0)
     n = int(bad.to_numpy().sum())

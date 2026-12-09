@@ -630,3 +630,185 @@ def test_live_recreates_accounts_from_the_old_version_once(cfg, synth):
     live.daily(cfg, s, notify=False, today=c.index[851])
     st3 = json.loads(path.read_text())
     assert len(st3["equity"]) == 2 and len(st3["broker"]["positions"]) > 0  # 作り直した口座の注文が約定して続く
+
+
+# ---------------------------------------------------------------- 日経平均（^N225）が欠けた日（ユーザーの決定 2026-12-08 夜の 2）
+def _save_proxy_gap(cfg, synth, n):
+    """n 日分を保存し、最終日だけ日経平均（^N225）の値を消す（銘柄の株価は全部ある＝取引日で、指数だけ取り漏れた形）。"""
+    from kabuscout.data import PriceStore
+    _save_synth(cfg, synth, n)
+    st = PriceStore(cfg["data"]["price_dir"])
+    P = st.load(drop_closed=False)
+    for k in ("open", "high", "low", "close"):
+        P[k].iloc[-1, P[k].columns.get_loc("^N225")] = np.nan
+    P["splits"] = pd.DataFrame(np.nan, index=P["close"].index, columns=P["close"].columns)
+    P["dividends"] = pd.DataFrame()
+    st.save(P)
+
+
+def _hold_then_gap(cfg, synth, s):
+    """849日目に注文 → 850日目に約定して保有 → 851日目（最終日）は日経平均だけ欠けた日。入れ替え日にして、損切りが掛かる値段にする。"""
+    from autotrade import live
+    c = synth[3]
+    _save_synth(cfg, synth, 850)
+    live.daily(cfg, s, notify=False, today=c.index[849])
+    _save_synth(cfg, synth, 851)
+    r2 = live.daily(cfg, s, notify=False, today=c.index[850])
+    held = [x["code"] for x in r2["positions"]]
+    assert len(held) == 4
+    path = live.state_dir(cfg) / "state.json"
+    st = json.loads(path.read_text())
+    st["since_reb"] = 99  # 次の日を入れ替え日にする
+    st["broker"]["positions"][0]["entry_px"] *= 3  # 1銘柄は買値から大きく下げた形（損切りの対象）
+    path.write_text(json.dumps(st))
+    _save_proxy_gap(cfg, synth, 852)
+    return held, st["broker"]["positions"][0]["code"]
+
+
+def test_proxy_gap_is_not_filled_with_the_previous_day(cfg, synth):
+    """日経平均が欠けた日も暦には残す（保有の評価・手仕舞いのため）が、前の日の値では埋めない（NaN のまま）。"""
+    from autotrade import data as D
+    c = synth[3]
+    _save_proxy_gap(cfg, synth, 852)
+    ds, market, masks = D.build(cfg, horizons=(), start="2015-01-01")
+    assert market.cal[-1] == c.index[851]
+    assert np.isnan(masks["mkt"].iloc[-1]) and np.isfinite(masks["mkt"].iloc[-2])
+    assert not market.weak_ma[75][-1]
+    # 1日前までの地合いの判定は、欠けた日の無いデータと同じ（埋めないことで過去の判定は変わらない）
+    _save_synth(cfg, synth, 851)
+    _, m2, _ = D.build(cfg, horizons=(), start="2015-01-01")
+    assert (market.weak_ma[75][:-1] == m2.weak_ma[75]).all() and (market.weak_ma[200][:-1] == m2.weak_ma[200]).all()
+
+
+def test_proxy_missing_day_places_no_new_buys_but_sells_and_notifies(cfg, synth, monkeypatch):
+    """(a) 新規の買いは出ない (b) 損切り・手仕舞い（順位低下）は出る (c) 通知が出る。"""
+    from autotrade import live
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10, keep_rank=2)  # keep_rank を小さくして順位低下の手仕舞いも出やすくする
+    held, stopped = _hold_then_gap(cfg, synth, s)
+    sent = []
+    monkeypatch.setattr(live, "send", lambda cfg, rep: sent.append(rep))
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert r["date"] == str(c.index[851].date()) and r["new_day"] and r["proxy_missing"]
+    buys = [x for x in r["orders"] if x["side"] == "buy"]
+    sells = {x["code"]: x["reason"] for x in r["orders"] if x["side"] == "sell"}
+    assert buys == []                                    # (a)
+    assert sells.get(stopped) == "損切"                  # (b) 損切り
+    assert "順位低下" in sells.values()                  # (b) 手仕舞い
+    assert len(sent) == 1 and "日経平均（^N225）" in sent[0]["text"] and "新規の買い注文は出していません" in sent[0]["text"]  # (c)
+    # 入れ替えは「済んだ」ことにしない（次に日経平均がある日にもう一度判断する。データが古い日と同じ扱い）
+    st = json.loads((live.state_dir(cfg) / "state.json").read_text())
+    assert st["since_reb"] > 0
+
+
+def test_same_day_with_the_index_still_buys(cfg, synth, monkeypatch):
+    """比べるための対照: 同じ形で日経平均がある日は、新規の買いが出る（上のテストの買いゼロが日経平均の欠けのせいだと確かめる）。"""
+    from autotrade import live
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10, keep_rank=2)
+    _hold_then_gap(cfg, synth, s)
+    _save_synth(cfg, synth, 852)  # 日経平均もある
+    monkeypatch.setattr(live, "send", lambda cfg, rep: None)
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert not r["proxy_missing"] and "日経平均（^N225）" not in r["text"]
+    assert any(x["side"] == "buy" for x in r["orders"])
+
+
+def test_market_return_is_from_the_previous_valid_day(synth):
+    """欠けた日だけ NaN。次の日は前の有効な日からのリターン。欠けた日が無ければ log().diff() と同じ（ユーザーの決定 2026-12-09）。"""
+    mkt = synth[5]
+    g = 700
+    assert np.allclose(F.market_return(mkt, mkt.index).to_numpy()[1:], np.log(mkt).diff().to_numpy()[1:])
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    r = F.market_return(mg, mg.index)
+    assert np.isnan(r.iloc[g])
+    assert r.iloc[g + 1] == pytest.approx(np.log(mkt.iloc[g + 1] / mkt.iloc[g - 1]))
+    assert r.iloc[g - 1] == pytest.approx(np.log(mkt.iloc[g - 1] / mkt.iloc[g - 2]))
+    mg.iloc[g + 1] = np.nan  # 2日続けて欠けても、その次の日は最後の有効な日から
+    r2 = F.market_return(mg, mg.index)
+    assert np.isnan(r2.iloc[g]) and np.isnan(r2.iloc[g + 1])
+    assert r2.iloc[g + 2] == pytest.approx(np.log(mkt.iloc[g + 2] / mkt.iloc[g - 1]))
+
+
+def test_features_next_day_after_a_gap_have_no_nan(synth):
+    """欠けた日の翌営業日の特徴量に NaN が入らない（欠けの無いデータで値がある所はすべて値がある）。"""
+    o, h, l, c, v, mkt = synth
+    g = 700
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    f0, f1 = F.price_features(o, h, l, c, v, mkt), F.price_features(o, h, l, c, v, mg)
+    for k in F.PRICE_FEATURES:
+        for t in (g + 1, g + 2, g + 60):
+            a, b = f0[k].iloc[t], f1[k].iloc[t]
+            assert not (a.notna() & b.isna()).any(), (k, t - g)
+
+
+def test_earnings_market_change_uses_the_valid_ends_of_the_window():
+    from kabuscout import earnings
+    m = np.array([100.0, 110.0, np.nan, 121.0, np.nan])
+    assert earnings.market_change(m, 0, 1) == pytest.approx(0.10)
+    assert earnings.market_change(m, 2, 3) == pytest.approx(121 / 110 - 1)  # 始まりが欠け: 前の有効な日から
+    assert np.isnan(earnings.market_change(m, 3, 4))                         # 終わりが欠け: NaN（埋めない）
+    lv = earnings.last_valid(m)
+    assert list(lv) == [0, 1, 1, 3, 3]
+    assert earnings.market_change(m, 2, 3, lv) == earnings.market_change(m, 2, 3)
+
+
+def test_earnings_react_same_as_before_without_gaps_and_uses_previous_valid_day(synth):
+    """欠けの無いデータでは前と同じ値。決算の前日に日経平均が欠けていれば、その前の有効な日からの市場の騰落率を引く。"""
+    from kabuscout import earnings
+    o, h, l, c, v, mkt = synth
+    idx = c.index
+    g = 700
+    ev = pd.DataFrame(dict(code=["1000", "1001"], date=[idx[g + 1], idx[g + 10]], surprise=[1.0, 1.0]))
+    e0 = earnings.wide_features(ev, c, v, mkt)
+    k = g + 2  # 1000: 発表日 g+1、使えるのは g+2。始まりは発表の前日 g
+    want = c["1000"].iloc[k] / c["1000"].iloc[g] - 1 - (mkt.iloc[k] / mkt.iloc[g] - 1)
+    assert e0["earn_react"]["1000"].iloc[k] == pytest.approx(want, rel=1e-5)
+    mg = mkt.copy()
+    mg.iloc[g] = np.nan
+    e1 = earnings.wide_features(ev, c, v, mg)
+    want1 = c["1000"].iloc[k] / c["1000"].iloc[g] - 1 - (mkt.iloc[k] / mkt.iloc[g - 1] - 1)
+    assert e1["earn_react"]["1000"].iloc[k] == pytest.approx(want1, rel=1e-5)
+    assert e1["earn_react"]["1001"].iloc[g + 11] == pytest.approx(e0["earn_react"]["1001"].iloc[g + 11])  # 欠けが区間に無い銘柄は同じ
+
+
+def test_proxy_missing_day_ranks_holdings_against_all_candidates(cfg, synth, monkeypatch):
+    """順位低下の手仕舞いは、欠けた日も普段と同じく「全部の候補の中の順位」で決める（保有どうしだけで比べると、
+    普段の keep_rank では順位低下の売りが出なくなる）。買いだけ外す。"""
+    from autotrade import live
+    from autotrade import strategy as S
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10)  # keep_rank は既定のまま
+    seen = []
+    real = S.decide
+
+    def spy(b, scores, elig, *a, **k):
+        out = real(b, scores, elig, *a, **k)
+        seen.append((set(elig), [o.side for o in out]))
+        return out
+    monkeypatch.setattr(live, "decide", spy)
+    monkeypatch.setattr(live, "send", lambda cfg, rep: None)
+    _hold_then_gap(cfg, synth, s)
+    seen.clear()
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert r["proxy_missing"]
+    elig_gap, sides = seen[0]
+    assert len(elig_gap) > 4            # 保有4銘柄だけでなく、全部の候補で順位を付けている
+    assert "buy" in sides               # 判断の中では買いも出るが
+    assert not any(x["side"] == "buy" for x in r["orders"])  # 注文からは外している
+
+
+def test_market_return_bitwise_same_as_before_for_float32_prices():
+    """欠けた日が無ければ、前の式 np.log(mkt.ffill()).diff() とビット単位で同じ（株価の表は float32。
+    float64 に変えて計算すると、beta120・ivol120 の順位で近い値の銘柄どうしが入れ替わった。lab-atreg 12/9）。"""
+    from autotrade.features import market_return
+    idx = pd.bdate_range("2020-01-01", periods=600)
+    m = pd.Series((np.exp(np.cumsum(np.random.default_rng(1).normal(0, .01, 600))) * 20000).astype("float32"), index=idx)
+    old = np.log(m.reindex(idx).ffill()).diff()
+    new = market_return(m, idx)
+    assert new.dtype == old.dtype and np.array_equal(old.to_numpy(), new.to_numpy(), equal_nan=True)

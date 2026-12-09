@@ -21,7 +21,7 @@ from .indicators import CANDIDATE_FEATURES, FEATURES, RAW_FIELDS, compute
 from .strategies import detect_all, loose_params
 
 log = logging.getLogger(__name__)
-POOL_VERSION = 16   # 16: 異常値の足を消す判定を、その日より前の7本の中央値（後ろ向きの窓）に（§129）。15: 市場全体・業種の平均に入れる銘柄を「その日までに基準を満たした銘柄」に（先読みの修正、§127）。14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
+POOL_VERSION = 15   # 15: 市場全体・業種の平均に入れる銘柄を「その日までに基準を満たした銘柄」に（先読みの修正、§127）。14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
 FIELDS = list(dict.fromkeys(FEATURES + RAW_FIELDS + earnings.EARN_FEATURES + events.EVENT_FEATURES
                             + dividends.DIV_FEATURES + edinet.FIN_FEATURES + forecast.FC_FEATURES + macro.MACRO_FEATURES + jquants.JQ_FEATURES + CANDIDATE_FEATURES + revnet.REV_FEATURES))
 WARMUP_DAYS = 600   # 250日線などの計算に必要な助走（暦日）

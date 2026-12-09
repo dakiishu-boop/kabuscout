@@ -1,0 +1,75 @@
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの指示 2026-12-10 の 3: PR 70 で増える「消える足」の内訳（JOURNAL §129 追記の読み方）。
+# コードは main 557f3a7（§129 の前）、データは 12/7 のキャッシュ。保有・上位2は種 42〜48（並び stable）を回し直して取る。
+# キャッシュの保存・本番の台帳への追記はしない。
+name: lab-drops
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_drops.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-47774660130
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: git log --oneline -1 && python research/pr70_drops.py masks out && python research/pr70_drops.py prep out
+      - uses: actions/upload-artifact@v4
+        with: {name: drops-prep, path: out}
+  run:
+    needs: prep
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        seed: [42, 43, 44, 45, 46, 47, 48]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 45
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: drops-prep, path: prep}
+      - run: python research/pr70_drops.py run ${{ matrix.seed }} prep/pool.parquet out
+      - uses: actions/upload-artifact@v4
+        with: {name: "drops-run-${{ matrix.seed }}", path: out}
+  report:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas numpy pyarrow
+      - uses: actions/download-artifact@v4
+        with: {path: all}
+      - run: python research/pr70_drops.py report all

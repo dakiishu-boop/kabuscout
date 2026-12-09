@@ -175,3 +175,26 @@ def test_autotrade_no_late_notice_when_there_were_no_orders(cfg, synth, monkeypa
     monkeypatch.setattr(pipeline, "order_window", fake)
     r = live.daily(cfg, s, notify=False, today=c.index[850])
     assert r["orders"] == [] and not r["late"]
+
+
+def test_autotrade_proxy_missing_and_outside_window_does_not_count_as_rebalanced(cfg, synth, monkeypatch):
+    """^N225 が欠けていて、しかも注文の直前が時間帯の外の日: 注文は出ず、入れ替えたことにもしない（since_reb を 0 に戻さない）。
+    通知には両方の理由が出る。PR 68（^N225）と §128（時間帯）を main で合わせた所の確認（ユーザーの段取り 2026-12-09 の段3）。"""
+    import json
+    from autotrade import live
+    from tests.test_autotrade import _hold_then_gap, _small_settings
+    c = synth[3]
+    s = _small_settings()
+    s["strategy"].update(stop_loss=0.10, keep_rank=2)  # 損切り・順位低下の売りが出る形（出す注文があるので時間帯の確認が走る）
+    _hold_then_gap(cfg, synth, s)
+    before = json.loads((live.state_dir(cfg) / "state.json").read_text())["since_reb"]
+    fake, _ = _clock("08:45")
+    monkeypatch.setattr(pipeline, "order_window", fake)
+    sent = []
+    monkeypatch.setattr(live, "send", lambda cfg, rep: sent.append(rep["text"]))
+    r = live.daily(cfg, s, notify=True, today=c.index[851])
+    assert r["new_day"] and r["proxy_missing"] and r["late"]
+    assert r["orders"] == []
+    st = json.loads((live.state_dir(cfg) / "state.json").read_text())
+    assert st["since_reb"] > 0 and st["since_reb"] >= before  # 入れ替えは済んだことにしない
+    assert len(sent) == 1 and "日経平均（^N225）" in sent[0] and "⏸" in sent[0]

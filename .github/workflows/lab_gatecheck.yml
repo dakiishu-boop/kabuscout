@@ -1,0 +1,26 @@
+# 研究用（作業ブランチだけ）。研究用の時間帯の確認（§130）が Actions の上で動くか（API を読めるか、止める・通すの判定）を試すだけ。
+name: lab-gatecheck
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_gatecheck.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（今）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 10
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - name: 止める例（15:30 から 30 分）
+        run: "! python3 _gate/.github/scripts/research_gate.py --minutes 30 --now 2026-12-09T15:30 --no-api"
+      - uses: actions/checkout@v5
+      - run: ls _gate 2>/dev/null && echo "_gate が残っている" || echo "_gate は消えた（後の checkout で消える）"; git log --oneline -1

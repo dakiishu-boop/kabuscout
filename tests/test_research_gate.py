@@ -50,3 +50,30 @@ def test_runs_check_stops_while_production_is_queued_or_research_is_full(monkeyp
     monkeypatch.setattr(g, "_api", lambda path: {"workflow_runs": runs.get(path.split("status=")[1].split("&")[0], [])}
                         if path.startswith("actions/runs?") else {"jobs": [dict(status="in_progress")] * 9})
     assert g.runs_ok(10)[0] is True
+
+
+def test_does_not_start_when_the_api_cannot_be_read(monkeypatch, capsys):
+    """本番の状態を GitHub の API で読めないとき（通信の失敗・権限なしなど）は「始めない」（ユーザーの指示 2026-12-09）。"""
+    def boom(path):
+        raise OSError("HTTP 403")
+    monkeypatch.setattr(g, "_api", boom)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    assert g.main(["--minutes", "30", "--now", "2026-12-09T23:00"]) == 1   # 時刻は問題ない時間帯
+    assert "読めませんでした" in capsys.readouterr().out
+
+
+def test_does_not_start_without_a_token(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
+    assert g.main(["--minutes", "30", "--now", "2026-12-09T23:00"]) == 1
+    assert "止めます" in capsys.readouterr().out
+
+
+def test_default_cap_is_8(monkeypatch):
+    runs = {"in_progress": [dict(name="lab-pall", id=2)]}
+    monkeypatch.setattr(g, "_api", lambda path: {"workflow_runs": runs.get(path.split("status=")[1].split("&")[0], [])}
+                        if path.startswith("actions/runs?") else {"jobs": [dict(status="in_progress")] * 8})
+    monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    assert g.main(["--minutes", "30", "--now", "2026-12-09T23:00"]) == 1

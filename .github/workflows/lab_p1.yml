@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: {path: _gate, sparse-checkout: .github/scripts}
-      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         run: python3 _gate/.github/scripts/research_gate.py --minutes 120
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
@@ -34,7 +34,7 @@ jobs:
         with: {name: p1-pools, path: out}
   seeds:
     strategy:
-      max-parallel: 10
+      max-parallel: 8
       fail-fast: false
       matrix:
         variant: [cached_old, fresh_old, fresh_new]
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: {path: _gate, sparse-checkout: .github/scripts}
-      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         run: python3 _gate/.github/scripts/research_gate.py --minutes 240
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5

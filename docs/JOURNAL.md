@@ -3192,12 +3192,14 @@
   1. 今が本番の時間帯（平日 15:40〜22:30 JST・平日 8:00〜8:45 JST）の中。
   2. 今からそのジョブの timeout-minutes の間に本番の時間帯が始まる（終わりが本番にかかる見込み）。
   3. 本番（daily-screening）が待ち・実行中（GitHub の定時は遅れて時間帯の外で動くことがあるため、時刻だけでは足りない）。
-  4. 研究用のジョブが既に 10 本以上動いている。
+  4. 研究用のジョブが既に 8 本以上動いている（ユーザーの任意の指示で 10→8、同時に始まって少し超えても本番用の枠が十分残るように）。
+  5. GitHub の API で本番の状態を読めない（通信の失敗・権限なし）ときも始めない。
 - 止まり方: lab などは「失敗」で止まる（後のステップは動かない）。research.yml は research・deploy を skipped にする（失敗にすると upkeep の失敗の調べが動くため）。
-- 全ジョブに timeout-minutes（無かったジョブは 30 分）、マトリクスは max-parallel 10 以下。
-- 本番用の枠: 無料の同時 20 本のうち、研究は最大 10 本。本番側で同時に動くのは daily-screening の shadow と deploy の 2 本が最大で、upkeep・tests・backup-drill・us-monthly を足しても 10 本を超えない。
-- 限界: 同じ瞬間に始まったジョブどうしは互いを数え損ねることがある（10 本を少し超えうる）。research.yml は daily.yml と同じ concurrency（kabuscout-data）なので、土日の研究の間は本番が待つ（平日は gate で始まらない）。
+- 全ジョブに timeout-minutes（無かったジョブは 30 分）、マトリクスは max-parallel 8 以下。
+- 本番用の枠: 無料の同時 20 本のうち、研究は最大 8 本（残り 12 本）。本番側で同時に動くのは daily-screening の shadow と deploy の 2 本が最大で、upkeep・tests・backup-drill・us-monthly を足しても 10 本を超えない。
+- 限界: 同じ瞬間に始まったジョブどうしは互いを数え損ねることがある（8 本を少し超えうる。10 本台前半でも本番用の 2 本は残る）。research.yml は daily.yml と同じ concurrency（kabuscout-data）なので、土日の研究の間は本番が待つ（平日は gate で始まらない）。
 - 重い計算の段取り: lab-pall 規模（60 区画 × 約 90 分）は同時 10 本だと約 9 時間かかり、平日の夜（22:30〜8:00）に収まらない。区画を分けて二晩に分けるか、土日に回す。
+- 動作確認での誤起動（2026-12-09 11:38 JST）: 研究用のブランチへの push で lab-m127・lab-pdiag・lab-pall・lab-n225・lab-atreg が起動し、11:38〜11:40 JST に取り消した（本番の時間帯の外）。どれもキャッシュの保存・git push の手順が無く（permissions は contents: read）、本番の台帳（data/trials.jsonl はキャッシュとバックアップにだけある）・結果ファイル・提案ファイルには書けない。残ったのは lab-pdiag の pdiag-days（調べる日の一覧）だけ。kabuscout-backup にもこの時刻の commit は無い。
 
 ### 試して効かなかったこと（同じことを繰り返さないための記録）
 - 手仕舞いの工夫（トレーリングストップ・建値への損切移動）、指値での買い、乱数の種の平均（バギング）、特徴量の順位化、

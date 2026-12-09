@@ -42,8 +42,11 @@ def load_panel(cfg: dict, start: str = "2002-01-01", end: str | None = None):
     # 前は ffill の後に dropna していたので、日経平均が空の日も外れず、102日のうち99日が暦に残っていた
     panel = store.load(start=start, end=end)
     proxy = cfg["universe"]["market_proxy"]
-    mkt = panel["close"][proxy].ffill()
-    cal = mkt.dropna().index
+    # 暦は日経平均の最初の値がある日から（前と同じ日の並び）。日経平均が欠けた日も、株価があれば暦に残す（保有の評価・手仕舞いのため）。
+    # 欠けた日の日経平均は前の日の値で埋めない（NaN のまま。毎日の運用では、その日は新規の買い注文を出さない。live.daily）
+    mkt = panel["close"][proxy]
+    first = mkt.first_valid_index()
+    cal = mkt.index[:0] if first is None else mkt.index[mkt.index >= first]
     codes = [c for c in panel["close"].columns if not c.startswith("^")]
     px = {k: v.reindex(index=cal, columns=codes).astype("float32") for k, v in panel.items()}
     fac = store.split_factor(cal, codes).astype("float32")
@@ -96,8 +99,9 @@ def build_core(cfg: dict, px: dict, mkt: pd.Series, fac: pd.DataFrame, splits, d
         ds[f"y{H}"] = fwd.rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
     log.info("学習表: %d行（新規に買える行 %d）", len(ds), int(ds["elig"].sum()))
     ma = {}
+    known = mkt.dropna()  # 日経平均が欠けた日は除いて移動平均を取る（埋めない）。欠けた日の「地合いが弱い」は False（その日は新規の買いを出さない）
     for n in (75, 200):
-        ma[n] = (mkt < mkt.rolling(n).mean()).to_numpy()
+        ma[n] = (known < known.rolling(n).mean()).reindex(mkt.index, fill_value=False).to_numpy(dtype=bool)
     market = Market(cal=c.index, codes=list(c.columns), open=(o * fac).to_numpy("float64"),
                     close=raw_c.ffill(limit=5).to_numpy("float64"),
                     splits=(splits.to_numpy("float64") if splits is not None else np.ones(c.shape)),

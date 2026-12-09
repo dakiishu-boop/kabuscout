@@ -68,7 +68,7 @@ def price_features(o: pd.DataFrame, h: pd.DataFrame, l: pd.DataFrame, c: pd.Data
     f["gap20"] = _roll(np.log(o / pc), 20, "mean")
     f["intra20"] = _roll(np.log(c / o), 20, "mean")
     f["skew60"] = _roll(r, 60, "skew")
-    m = np.log(mkt.reindex(c.index).ffill()).diff()
+    m = market_return(mkt, c.index)
     mm = m.rolling(120, min_periods=100).mean()
     mv = m.rolling(120, min_periods=100).var()
     rm = r.mul(m, axis=0)
@@ -94,13 +94,21 @@ def price_features(o: pd.DataFrame, h: pd.DataFrame, l: pd.DataFrame, c: pd.Data
     return {k: x.replace([np.inf, -np.inf], np.nan).astype("float32") for k, x in f.items()}
 
 
+def market_return(mkt: pd.Series, index: pd.DatetimeIndex) -> pd.Series:
+    """日経平均の日々の対数リターン（学習・検証・毎日の運用で同じこの関数を使う）。
+    日経平均が欠けた日だけ NaN。次の有効な日は「前の有効な日からのリターン」（欠けた日を前の日の値で埋めない、ユーザーの決定 2026-12-09）。
+    欠けた日が無ければ np.log(mkt).diff() と同じ。"""
+    lm = np.log(mkt.reindex(index))  # 型は元のまま（float32 なら float32 で計算。前と同じ値になるように）
+    return lm - lm.ffill().shift(1)
+
+
 def event_features(cfg: dict, c: pd.DataFrame, v: pd.DataFrame, mkt: pd.Series) -> dict[str, pd.DataFrame]:
     """決算発表への反応と適時開示（kabuscout の計算をそのまま使う。先読みになる earn_to_next は使わない）。"""
     from kabuscout import earnings, events, tdnet
     try:
         td = tdnet.load(cfg)
         ev = earnings.combine(earnings.load(cfg), events.earnings_dates(td))
-        out = earnings.wide_features(ev, c, v, mkt.reindex(c.index).ffill())
+        out = earnings.wide_features(ev, c, v, mkt.reindex(c.index))  # 日経平均の欠けた日を前の日の値で埋めない
         out.update(events.wide_features(td, c))
     except Exception as e:  # データが無い環境（テスト）では空にする
         log.warning("決算・適時開示の特徴量を作れませんでした: %s", e)

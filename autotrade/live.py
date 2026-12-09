@@ -127,8 +127,18 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
     end, note = usable_end(cfg)
     start = (end - pd.Timedelta(days=900)).strftime("%Y-%m-%d")  # 特徴量に1年強の履歴が要る（データの最終日から数える）
     ds, market, masks = D.build(cfg, horizons=(), start=start, end=end.strftime("%Y-%m-%d"))
-    cache: dict = {"end": end}
+    proxy = cfg["universe"]["market_proxy"]
+    mk = masks["mkt"]
+    # 判断する日（暦の最後の日）に日経平均の値が無い: 新規の買い注文だけ出さない（手仕舞い・損切りは通常どおり）。前の日の値では判断しない
+    proxy_missing = bool(len(mk)) and not np.isfinite(float(mk.iloc[-1]))
+    cache: dict = {"end": end, "proxy_missing": proxy_missing}
+    if proxy_missing:
+        pm = (f"⚠️ 日経平均（{proxy}）の {mk.index[-1].date()} の値がありません。新規の買い注文は出していません"
+              f"（手仕舞い・損切りの注文は通常どおり）。前の日の値で埋めて判断はしていません")
+        log.warning(pm)
+        note = f"{note}\n{pm}" if note else pm
     rep = _account(cfg, s, params_of(s), "state.json", "report", ds, market, cache, today)
+    rep["proxy_missing"] = proxy_missing
     if cache.get("late"):
         log.warning(cache["late"])
         note = f"{note}\n⏸ {cache['late']}" if note else f"⏸ {cache['late']}"
@@ -266,10 +276,15 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
         else:
             scores, elig, reb = {c: 0.0 for c in b.positions()}, set(), False
         weak = bool(market.weak_ma.get(p.regime_ma, market.weak)[i]) if p.regime_ma else False
+        no_proxy = bool(cache.get("proxy_missing"))
+        if no_proxy:  # 日経平均が欠けた日: 地合いは分からないので減らさない（地合いの売りは出さない）
+            weak = False
         danger = _danger(cfg)  # 監理・整理銘柄と上場廃止予定（kabuscout の毎日の実行が JPX から取って保存したもの）
         elig -= set(danger)
         orders = decide(b, scores, elig, crow, reb, weak, p,
                         _Row(market.turn20[i], cix) if market.turn20 is not None else None)
+        if no_proxy:  # 新規の買いだけ外す。順位は普段どおり全部の候補の中で付ける（順位低下・損切の売りは通常どおり）
+            orders = [o for o in orders if o.side != "buy"]
         have = {o.code for o in orders}
         from .broker import Order
         orders += [Order(c, "sell", ps.shares, crow.get(c) or ps.entry_px, danger[c]) for c, ps in b.positions().items()
@@ -282,8 +297,8 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
             blocked = {**blocked, **{o.code: "時間帯の外（注文の直前の確認）" for o in orders}}
             orders = []
         b.submit(orders)
-        if reb and age <= guard.limits.data_max_age_days and not late:
-            st["since_reb"] = 0  # 古いデータで止めた日は入れ替えたことにしない（次の実行でもう一度判断する）
+        if reb and age <= guard.limits.data_max_age_days and not no_proxy and not late:
+            st["since_reb"] = 0  # 古いデータ・^N225 が欠けた日・時間帯の外で止めた日は入れ替えたことにしない（次の実行でもう一度判断する）
     else:
         orders = list(b.open_orders())  # 新しい営業日が無い: 前回に出した翌朝の注文がそのまま残っている
     st["broker"], st["guard"] = b.to_dict(), guard.to_dict()

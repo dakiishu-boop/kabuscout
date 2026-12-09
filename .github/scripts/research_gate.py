@@ -4,10 +4,10 @@
 1. 今が本番の時間帯（平日 15:40〜22:30 JST、平日 8:00〜8:45 JST）の中。
 2. 今から --minutes 分（そのジョブの timeout-minutes）以内に本番の時間帯が始まる（終わりが本番にかかる見込み）。
 3. 本番（daily-screening）の実行が待ち・実行中。
-4. 研究用のジョブが、このジョブを除いて既に --max-research 本（既定 10）以上動いている（本番用の枠を残す。無料の枠は同時 20 本）。
+4. 研究用のジョブが、このジョブを除いて既に --max-research 本（既定 8）以上動いている（本番用の枠を残す。無料の枠は同時 20 本）。
 3・4 は GitHub の API を読むので、ワークフローに permissions: actions: read が要る。読めないときは止める側に倒す。
 
-  python3 .github/scripts/research_gate.py --minutes 90 [--max-research 10] [--now 2026-12-09T15:00]
+  python3 .github/scripts/research_gate.py --minutes 90 [--max-research 8] [--now 2026-12-09T15:00]
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def runs_ok(max_research: int) -> tuple[bool, str]:
 def main(argv=None) -> int:
     a = argparse.ArgumentParser()
     a.add_argument("--minutes", type=int, required=True)
-    a.add_argument("--max-research", type=int, default=10)
+    a.add_argument("--max-research", type=int, default=8)
     a.add_argument("--now")
     a.add_argument("--no-api", action="store_true")
     o = a.parse_args(argv)

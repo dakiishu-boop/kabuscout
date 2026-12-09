@@ -6,7 +6,12 @@
   "research_log": {
    "trials": 88986,
    "source": "kabuscout-backup のスナップショット（2026-12-07 12:26 UTC, run 47818481724）の kabuscout.db、SELECT SUM(trials) FROM research_log（2026-10-21〜2026-12-06T06:47:45）",
-   "breakdown": {"rule_params": 38800, "plans": 50600, "account_and_model": 346, "account_detail": "_gate 72, _portfolio 204, _model 26, _features 21, _weak_consensus 21, _specialists 2"}
+   "breakdown": {
+    "rule_params": 38800,
+    "plans": 50600,
+    "account_and_model": 346,
+    "account_detail": "_gate 72, _portfolio 204, _model 26, _features 21, _weak_consensus 21, _specialists 2"
+   }
   },
   "journal_manual": {
    "trials": 1000,
@@ -14,5 +19,45 @@
    "basis": "docs/JOURNAL.md の『N通り』の記述 51か所の合計 866 ＋ §123個・ラウンド11個の見出しを1件ずつ（134）。重複や数え漏れがあるので推定。autotrade/・usscout の研究は含まない"
   }
  },
- "note": "相関があっても割り引かない（保守的）。cutoff より後の研究ループの試行は data/trials.jsonl（試行台帳）で数える。口座の形・AIの設定の研究（_gate など）は台帳に行を書かないので、cutoff より後の分は research_log から足す（kabuscout/ledger.py の n_trials）"
+ "note": "相関があっても割り引かない（保守的）。cutoff より後の研究ループの試行は data/trials.jsonl（試行台帳）で数える。口座の形・AIの設定の研究（_gate など）は台帳に行を書かないので、cutoff より後の分は research_log から足す（kabuscout/ledger.py の n_trials）",
+ "families": {
+  "distinct": {
+   "rule:breakout_52w": 3000,
+   "rule:box_breakout": 3000,
+   "rule:golden_cross": 3000,
+   "rule:oversold_rebound": 3000,
+   "rule:pullback_25": 3000,
+   "rule:pullback_75": 3000,
+   "rule:rs_dip": 3000,
+   "rule:squeeze": 3000,
+   "rule:volume_ignition": 3000,
+   "rule:buyback": 2600,
+   "rule:dividend_runup": 2600,
+   "rule:earnings_drift": 2600,
+   "rule:forecast_up": 2600,
+   "plan": 3920,
+   "account": 26,
+   "ai": 49
+  },
+  "journal_manual_each": 1000,
+  "members": {
+   "plan": [
+    "_plan",
+    "_plan:<戦略>"
+   ],
+   "account": [
+    "_gate",
+    "_portfolio",
+    "_weak_consensus"
+   ],
+   "ai": [
+    "_model",
+    "_features",
+    "_specialists",
+    "production_ai"
+   ]
+  },
+  "source": "kabuscout-backup の snapshot d150721（2026-12-08T13:13:15Z, run 48058057632）の kabuscout.db。SELECT strategy, SUM(trials) FROM research_log WHERE run_at <= '2026-12-06T06:47:45' GROUP BY strategy（合計 88,986）",
+  "rule": "ジャーナル §132（ユーザーの決定 2026-12-09）: 違う設定の数。売買ルールの条件は乱数で選ぶので全部（戦略ごとの SUM(trials)）。plan は 14 区分（_plan と _plan:<13戦略>）× 280 通り（毎週の測り直しは数えない）。account は _portfolio 17・_gate 6・_weak_consensus 3。ai は _model 26・_features 21・_specialists 2 を全部新しい候補として数える（保守的）。手作業の推定 1,000 は系統に分けられないので、どの系統にも足す（journal_manual_each）"
+ }
 }

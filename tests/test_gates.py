@@ -193,3 +193,39 @@ def test_bugfix_rerun_does_not_add_to_n(tmp_path):
     row = ledger.read()[-1]
     assert row["kind"] == "bugfix_rerun" and row["original_id"] == "orig1"
     assert ledger.n_trials()["N"] == ledger.historical()["historical_trials"] + 3
+
+
+# ---------------------------------------------------------------- 系統ごとの G7（§132）
+def test_run_with_family_judges_g7_on_family_n_and_v_and_records_reference(tmp_path):
+    ledger.append([ledger.trial_row("golden_cross", {"i": i}, None, 0, dict(sharpe_daily=0.002 * (i % 5)), source="gates:v_sample")
+                   for i in range(40)])
+    ledger.append([ledger.trial_row("squeeze", {"i": i}, None, 0, dict(sharpe_daily=0.05 * (i % 5)), source="gates:v_sample")
+                   for i in range(40)])
+    t, cl = _trades(3000, 0.004)
+    c = gates.Candidate("golden_cross", {"p": 1}, t, cl, CAL, lookahead=OK_LOOK, family="rule:golden_cross")
+    r = gates.run(c, out_dir=tmp_path)
+    fg, g7 = r["family_gate"], r["gates"]["G7"]
+    h = ledger.historical()["families"]
+    assert fg["N_f"] == h["distinct"]["rule:golden_cross"] + h["journal_manual_each"] + 0 + 1  # v_sample は数えず、この判定の分 +1
+    assert g7["N"] == fg["N_f"] and g7["V"] == pytest.approx(np.var([0.002 * (i % 5) for i in range(40)], ddof=1))
+    assert fg["v_source"] == "family" and fg["V_rows"] == 40
+    assert g7["reference"]["N"] == ledger.historical()["historical_trials"] + 80 + 1  # 今までの数え方（v_sample も数える）
+    assert fg["reference_DSR"] == g7["reference"]["DSR"]
+    assert ledger.read()[-1]["family"] == "rule:golden_cross"
+
+
+def test_reference_dsr_does_not_change_the_verdict():
+    t, cl = _trades(3000, 0.001)  # 系統の N・V では G7 合格、今までの全体の N・V なら不合格になる強さ
+    c = gates.Candidate("x", {}, t, cl, CAL, lookahead=OK_LOOK)
+    a = gates.evaluate(c, N=10, V=0.0001)
+    b = gates.evaluate(c, N=10, V=0.0001, reference=dict(N=92_600, V=0.00139))
+    assert a["verdict"] == b["verdict"] == "approved" and a["gates"]["G7"]["value"] == b["gates"]["G7"]["value"]
+    assert b["gates"]["G7"]["reference"]["DSR"] < 0.95 <= b["gates"]["G7"]["value"]
+    assert "reference" not in a["gates"]["G7"]
+
+
+def test_family_with_few_rows_records_fallback_global(tmp_path):
+    ledger.append([ledger.trial_row("old", {}, None, 0, dict(sharpe_daily=x)) for x in (0.01, -0.02, 0.005)])
+    t, cl = _trades(3000, 0.004)
+    r = gates.run(gates.Candidate("production_ai", {}, t, cl, CAL, lookahead=OK_LOOK, family="ai"), out_dir=tmp_path)
+    assert r["family_gate"]["v_source"] == "fallback_global" and r["family_gate"]["V_rows"] == 3

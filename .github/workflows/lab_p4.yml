@@ -1,0 +1,61 @@
+# 研究用（作業ブランチだけ。夜間の自律実行 フェーズ4）: 学習の行を安定に並べたとき、同じ条件の2回が一致するか・
+# 2回目（レビュー1回目の指摘を直した後に回し直す。1回目は結果を見る前に取り消した）
+# 1日分のデータが足されたときそれより前の予測が変わるかを、12/6（A）と 12/7（B）のキャッシュで確かめる。読むだけ。
+name: lab-p4
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_p4.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  run:
+    strategy:
+      max-parallel: 8
+      fail-fast: false
+      matrix:
+        include:
+          - {name: A, key: "47656661657"}
+          - {name: B, key: "47774660130"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 240
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.key }}", fail-on-cache-miss: true}
+      - run: python research/order_p4.py run ${{ matrix.name }} out
+      - uses: actions/upload-artifact@v4
+        with: {name: "p4-${{ matrix.name }}", path: out}
+  compare:
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install pandas numpy
+      - uses: actions/download-artifact@v4
+        with: {name: p4-A, path: a}
+      - uses: actions/download-artifact@v4
+        with: {name: p4-B, path: b}
+      - run: python research/order_p4.py compare a b cmp.json
+      - uses: actions/upload-artifact@v4
+        with: {name: p4-compare, path: cmp.json}

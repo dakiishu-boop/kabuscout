@@ -1,0 +1,58 @@
+# 研究用（作業ブランチだけ。夜間の自律実行 フェーズ1）: 12/6 のキャッシュ（A）を読むだけで、PR 63 のコードの結果を 12/6 の結果と比べる。
+# 保存（キャッシュ・バックアップ）・Web ページの更新・台帳への追記はしない。本番の線・設定は読むだけ。
+name: lab-p1
+
+on:
+  push:
+    branches: ["claude/project-thread-2stl4q-divfix"]
+    paths: [".github/workflows/lab_p1.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  pools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 120
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: python research/repro_p1.py pools out
+      # 12/6 の結果そのもの（§117 の種7つ・本番の過去ペーパートレード）を読むだけで写す
+      - run: cp data/stop_seeds.json data/backtest.json out/ && (sha256sum data/*.parquet data/*.json || true) | tee out/sha256_A.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: p1-pools, path: out}
+  seeds:
+    strategy:
+      max-parallel: 8
+      fail-fast: false
+      matrix:
+        variant: [cached_old, fresh_old, fresh_new]
+        seed: [42, 43, 44, 45, 46, 47, 48]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 240
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47656661657, fail-on-cache-miss: true}
+      - run: python research/repro_p1.py seed ${{ matrix.variant }} ${{ matrix.seed }} out
+      - uses: actions/upload-artifact@v4
+        with: {name: "p1-${{ matrix.variant }}-${{ matrix.seed }}", path: out}

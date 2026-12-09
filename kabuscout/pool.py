@@ -21,11 +21,15 @@ from .indicators import CANDIDATE_FEATURES, FEATURES, RAW_FIELDS, compute
 from .strategies import detect_all, loose_params
 
 log = logging.getLogger(__name__)
-POOL_VERSION = 14   # 14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
+POOL_VERSION = 15   # 15: 市場全体・業種の平均に入れる銘柄を「その日までに基準を満たした銘柄」に（先読みの修正、§127）。14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
 FIELDS = list(dict.fromkeys(FEATURES + RAW_FIELDS + earnings.EARN_FEATURES + events.EVENT_FEATURES
                             + dividends.DIV_FEATURES + edinet.FIN_FEATURES + forecast.FC_FEATURES + macro.MACRO_FEATURES + jquants.JQ_FEATURES + CANDIDATE_FEATURES + revnet.REV_FEATURES))
 WARMUP_DAYS = 600   # 250日線などの計算に必要な助走（暦日）
 RECENT_DAYS = 200    # 毎日計算し直す直近期間（暦日）
+# 市場全体・業種の平均（breadth25・sector_mom20・rs_sector20）に入れる銘柄: その日までの直近この暦日数のうちに、
+# 売買代金の基準を一度でも満たした銘柄（§127）。本番の経路（その日までの約800日）と検証の経路（3年ごとの区切り、
+# 助走600日）のどちらでも、残す行には必ずこの期間＋売買代金の20日平均の助走がそろう長さにする（600 − 30 日より短く）
+LIQ_LOOKBACK_DAYS = 540
 
 
 def _lookahead(cfg: dict) -> int:
@@ -64,19 +68,25 @@ def build_window(store, cfg: dict, uni: pd.DataFrame, start: str | None, end: st
     if panel["close"].empty:
         return None, pd.DataFrame()
     # メモリ節約: この期間に一度も流動性基準を満たさなかった銘柄は除外
-    tv = (panel["close"] * panel["volume"]).rolling(20, min_periods=10).mean().max()
+    tvd = (panel["close"] * panel["volume"]).rolling(20, min_periods=10).mean()
+    tv = tvd.max()
     keep = [c for c in panel["close"].columns if tv.get(c, 0) >= cfg["universe"]["min_turnover_jpy"] or c == proxy]
+    # 市場全体・業種の平均に入れる銘柄は、その日までに基準を満たした銘柄だけ（期間の後ろで基準を満たす銘柄を入れない、§127）。
+    # 前は上の keep（期間のどこかで一度でも満たした銘柄）をそのまま平均に入れていたので、検証の表（3年ごとの区切り、
+    # 最大で約3年先まで読む）では後で売買代金が増える銘柄が平均に入っていた
+    eligible = tvd[keep].rolling(f"{LIQ_LOOKBACK_DAYS}D").max() >= cfg["universe"]["min_turnover_jpy"]
+    eligible[proxy] = True  # 今まで通り、日経平均の列も 25日線の割合に入れる
     panel = {k: v[keep].astype("float32") for k, v in panel.items()}
     if hasattr(store, "split_factor"):
         panel["split_factor"] = store.split_factor(panel["close"].index, panel["close"].columns)
 
-    ind = compute(panel, proxy, uni.set_index("code")["sector33"])
+    ind = compute(panel, proxy, uni.set_index("code")["sector33"], eligible=eligible)
     td = tdnet.load(cfg)
     ev = earnings.combine(earnings.load(cfg), events.earnings_dates(td))
-    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], panel["close"][proxy].ffill()))
+    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
     ind.update(events.wide_features(td, ind["close"]))
     # 比較用の口座「修正好反応」だけが使う列（本番のAIの特徴量には入れない）
-    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], panel["close"][proxy].ffill()))
+    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
     ind.update(dividends.wide_features(store.load_dividends(codes=list(ind["close"].columns)), ind["close"]))
     px = ind.get("px_actual", ind["close"])  # 1株あたりの財務の値（報告書の値）は、分割前の実際の株価と比べる
     ind.update(edinet.wide_features(edinet.load(cfg), px))

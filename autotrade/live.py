@@ -139,6 +139,9 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
         note = f"{note}\n{pm}" if note else pm
     rep = _account(cfg, s, params_of(s), "state.json", "report", ds, market, cache, today)
     rep["proxy_missing"] = proxy_missing
+    if cache.get("late"):
+        log.warning(cache["late"])
+        note = f"{note}\n⏸ {cache['late']}" if note else f"⏸ {cache['late']}"
     if note:
         head, _, rest = rep["text"].partition("\n")
         rep["text"] = f"{head}\n{note}\n{rest}"
@@ -168,7 +171,8 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
         rep["text"] = f"{head}\n⚠️ 使える最新の株価が {end.date()}（{age}営業日前）のまま。新しい営業日を処理できていません\n{rest}"
     rep["stale"] = stale
     print(rep["text"])
-    if notify and (rep.get("new_day") or stale):
+    rep["late"] = bool(cache.get("late"))
+    if notify and (rep.get("new_day") or stale or rep["late"]):
         send(cfg, rep)
     elif notify:
         log.info("新しく処理した営業日が無いので、通知は送りません（同じ日の2回目以降の実行）")
@@ -288,9 +292,13 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
         now = today or pd.Timestamp(datetime.now(JST).date())
         age = _busdays_between(cal[i], now)
         orders, blocked = guard.check(orders, eq, st["peak"], {c: crow.get(c) for c in {o.code for o in orders}}, age)
+        late = _late(cache) if orders else ""  # 出す注文があるときだけ、注文を出す直前にもう一度、時間帯を確かめる（kabuscout と同じ時間帯、§128）
+        if late:
+            blocked = {**blocked, **{o.code: "時間帯の外（注文の直前の確認）" for o in orders}}
+            orders = []
         b.submit(orders)
-        if reb and age <= guard.limits.data_max_age_days and not no_proxy:
-            st["since_reb"] = 0  # 古いデータで止めた日は入れ替えたことにしない（次の実行でもう一度判断する）
+        if reb and age <= guard.limits.data_max_age_days and not no_proxy and not late:
+            st["since_reb"] = 0  # 古いデータ・^N225 が欠けた日・時間帯の外で止めた日は入れ替えたことにしない（次の実行でもう一度判断する）
     else:
         orders = list(b.open_orders())  # 新しい営業日が無い: 前回に出した翌朝の注文がそのまま残っている
     st["broker"], st["guard"] = b.to_dict(), guard.to_dict()
@@ -305,6 +313,16 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
     rep["new_day"] = bool(todo)
     (sd / f"{report_name}.md").write_text(rep["text"])
     return rep
+
+
+def _late(cache: dict) -> str:
+    """注文を出す直前の時間帯の確認。外なら理由（cache["late"] にも残す）、中なら ""。"""
+    from kabuscout import pipeline
+    ok, why = pipeline.order_window()
+    if ok:
+        return ""
+    cache["late"] = why + "。注文を出す直前の確認で時間帯の外になったので、新しい注文は出していません（約定・時価評価は済み）"
+    return cache["late"]
 
 
 def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=None) -> dict:

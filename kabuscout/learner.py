@@ -360,6 +360,27 @@ def _fit(params: dict, X, y, w, reg: bool = False):
     return m
 
 
+# 学習の行の並べ方（§126: 並びが「隠れた乱数の種」になっていた。ユーザーの決定 2026-12-08: (日付, 銘柄コード) 順で固定）
+# "stable"（既定）: 日付・銘柄コードで安定に並べる（入力の並びや、後から足された行に左右されない）
+# "legacy": 以前の本番（日付だけの安定でない並べ替え。同じ日付の行の並びは入力しだい）。12/6 以前の結果の再現用
+# 整数 k: "stable" の後、同じ日付の中の並びを乱数 k で入れ替える（並びの運の幅を測る研究用）
+ROW_ORDER = "stable"
+
+
+def order_rows(d: pd.DataFrame, order=None) -> pd.DataFrame:
+    order = ROW_ORDER if order is None else order
+    if order is None or order == "legacy":  # ROW_ORDER を None にしたときも以前の並び
+        return d.sort_values("date").reset_index(drop=True)
+    d = d.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
+    if d.duplicated(["date", "code"]).any():  # 一意でなければ、同じ (日付, 銘柄) の行の並びは入力しだいになる
+        log.warning("学習の行に (日付, 銘柄) の重複が %d 行あります。並びが完全には決まりません", int(d.duplicated(["date", "code"]).sum()))
+    if order == "stable":
+        return d
+    rng = np.random.default_rng(int(order))
+    key = rng.random(len(d))
+    return d.assign(_k=key).sort_values(["date", "_k"], kind="mergesort").drop(columns="_k").reset_index(drop=True)
+
+
 def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     lc = cfg["learning"]
     H = plan_horizon(cfg)
@@ -368,7 +389,7 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
         log.warning("学習データ不足: %d 件", len(d))
         return None
     d = with_plan_outcomes(d, cfg)
-    d = d[d["complete_plan"]].sort_values("date").reset_index(drop=True)
+    d = order_rows(d[d["complete_plan"]])
     # 成績は実際に使う売買ルールでのリターンで測る
     ev = lambda df: df.assign(ret=df["ret_plan"])
 

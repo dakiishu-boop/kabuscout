@@ -100,6 +100,22 @@ def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIn
     return close.index[bad.to_numpy()]
 
 
+def market_series(s: pd.Series, limit: int | None = None) -> pd.Series:
+    """指数（^N225）の列を前の値で埋める。埋めるのは途中の欠けだけで、最後に値がある日より後（最新日に指数が無い）は空のまま。
+    前は最新日の指数が無くても前の営業日の値で埋まり、地合い・日経平均に対する強さが黙って1日古い値になっていた（2026-11-30、§126）。"""
+    f = s.ffill(limit=limit)
+    last = s.last_valid_index()
+    return f if last is None else f.where(f.index <= last)
+
+
+def proxy_has(store: "PriceStore", day, proxy: str = MARKET_PROXY) -> bool:
+    """保存した株価で、day の日に指数（^N225）の終値があるか。"""
+    day = pd.Timestamp(day).normalize()
+    c = store.load(start=day.strftime("%Y-%m-%d"), end=day.strftime("%Y-%m-%d"), fields=["close"], codes=[proxy],
+                   drop_closed=False)["close"]
+    return bool(proxy in c.columns and day in c.index and pd.notna(c.at[day, proxy]))
+
+
 class PriceStore:
     """株価を「日付×銘柄」のワイド行列として項目ごとに Parquet 保存する（25年×全銘柄でも数百MB）。"""
 

@@ -1,0 +1,19 @@
+{
+ "source": "run 47838936949（2026-12-07、command=gates）の data/gates.json の rows[].id",
+ "ids": {
+  "pullback_25": "0b0684b3307844cd",
+  "pullback_75": "45cf8462ee3c4d80",
+  "breakout_52w": "9c811167fa314bc8",
+  "box_breakout": "726a2a6019a24896",
+  "volume_ignition": "125c343adeab462c",
+  "golden_cross": "b554e1bfc44d4f47",
+  "oversold_rebound": "b7491f8749cf4e8b",
+  "squeeze": "6451b7a4f7834e58",
+  "rs_dip": "4ff691947fae43ae",
+  "earnings_drift": "719489cad5034071",
+  "buyback": "a97f97a4466d4a73",
+  "dividend_runup": "00c15e02f77a410d",
+  "forecast_up": "b2849703d82e4c74",
+  "production_ai": "f176355a8b6a4291"
+ }
+}

@@ -1,0 +1,45 @@
+# 研究用（作業ブランチだけ・読むだけ・main にはマージしない）。ジャーナル §134、ユーザーの決定 2026-12-10。
+# 週次レポートの「選ぶ力 🔴」が種42だけの話か、その時期全体の話かを、lab-m127 の修正後の側（run 48002434385）の
+# equity_*.csv で確かめる。キャッシュは使わない。本番のデータ・台帳・通知には触れない。
+# 結果: ログの SEEDWIN / SEEDWIN_SUMMARY 行、注記（seedwin）、成果物 seedwin（90日）。
+name: lab-seedwin
+
+on:
+  push:
+    branches: ["claude/project-thread-3t23ov"]
+    paths: [".github/workflows/lab_seedwin.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  seedwin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 20
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "m127-after-run-*"
+          run-id: "48002434385"
+          github-token: ${{ github.token }}
+          path: runs
+      - run: find runs -name 'equity_*.csv' | sort | tee files.txt && echo "files=$(wc -l < files.txt)"
+      - name: 計算
+        run: |
+          mkdir -p out
+          python mine/research/seedwin_m127.py runs out/seedwin.json
+          echo "::notice title=seedwin::$(cat out/notice.txt)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: seedwin, path: "out/", retention-days: 90}

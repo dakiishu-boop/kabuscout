@@ -28,12 +28,31 @@ on:
 concurrency: kabuscout-data
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
 
 jobs:
+  # 研究用の時間帯の確認（ユーザーの決定 2026-12-09 昼、§130）。だめなら research・deploy は動かない（skipped。失敗にしないので upkeep の
+  # 失敗の調べは動かない）。上限の分は research の timeout-minutes と同じ 350
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ok: ${{ steps.g.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v5
+        with: {sparse-checkout: .github/scripts}
+      - id: g
+        name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本）
+        run: |
+          if python3 .github/scripts/research_gate.py --minutes 350; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+
   research:
+    needs: gate
+    if: ${{ needs.gate.outputs.ok == 'true' }}
     runs-on: ubuntu-latest
     env:
       HAS_BACKUP_KEY: ${{ secrets.BACKUP_DEPLOY_KEY != '' }}   # バックアップ用の鍵が登録されているか（docs/RESTORE.md）
@@ -115,6 +134,7 @@ jobs:
     needs: research
     if: ${{ !cancelled() && needs.research.outputs.pages == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

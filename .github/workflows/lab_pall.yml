@@ -9,6 +9,7 @@ on:
     paths: [".github/workflows/lab_pall.yml"]
 
 permissions:
+  actions: read
   contents: read
 
 env:
@@ -20,6 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 120
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}
@@ -33,12 +39,17 @@ jobs:
     needs: prep
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 10
       matrix:
         i: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 360
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}
@@ -54,7 +65,13 @@ jobs:
     needs: shard
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行10本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: {python-version: "3.11"}

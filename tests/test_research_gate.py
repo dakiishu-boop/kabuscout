@@ -1,0 +1,52 @@
+"""研究用の実行の時間帯の確認（.github/scripts/research_gate.py、§130、ユーザーの決定 2026-12-09 昼）。"""
+import importlib.util
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+spec = importlib.util.spec_from_file_location("research_gate", Path(__file__).resolve().parents[1] / ".github/scripts/research_gate.py")
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+
+
+def at(s):
+    return datetime.fromisoformat(s).replace(tzinfo=g.JST)
+
+
+@pytest.mark.parametrize("now,minutes,ok", [
+    ("2026-12-09T11:40", 90, True),     # 水曜の昼: 13:10 に終わる
+    ("2026-12-09T14:10", 90, True),     # 15:40 ちょうどに終わる（重ならない）
+    ("2026-12-09T14:11", 90, False),    # 終わりが 15:41 で本番にかかる → 始めない
+    ("2026-12-09T15:40", 5, False),     # 本番の時間帯の中
+    ("2026-12-09T22:29", 5, False),
+    ("2026-12-09T22:30", 330, True),    # 22:30 から翌 4:00 まで
+    ("2026-12-09T22:30", 600, False),   # 翌朝 8:00 にかかる
+    ("2026-12-10T08:44", 1, False),
+    ("2026-12-10T08:45", 60, True),
+    ("2026-12-12T09:00", 350, True),    # 土曜の研究（週末は終日よい）
+    ("2026-12-13T22:00", 601, False),   # 日曜の夜から月曜 8:00 にかかる（600 分ならちょうど 8:00 に終わる）
+])
+def test_time_window(now, minutes, ok):
+    assert g.time_ok(at(now), minutes)[0] is ok
+
+
+def test_main_prints_reason_and_exit_code(capsys):
+    assert g.main(["--minutes", "90", "--now", "2026-12-09T14:30", "--no-api"]) == 1
+    assert "始めません" in capsys.readouterr().out
+    assert g.main(["--minutes", "60", "--now", "2026-12-09T23:00", "--no-api"]) == 0
+
+
+def test_runs_check_stops_while_production_is_queued_or_research_is_full(monkeypatch):
+    runs = {"queued": [dict(name="daily-screening", id=1)], "in_progress": []}
+    monkeypatch.setattr(g, "_api", lambda path: {"workflow_runs": runs.get(path.split("status=")[1].split("&")[0], [])}
+                        if path.startswith("actions/runs?") else {"jobs": []})
+    assert g.runs_ok(10)[0] is False
+    runs["queued"] = []
+    runs["in_progress"] = [dict(name="lab-pall", id=2)]
+    monkeypatch.setattr(g, "_api", lambda path: {"workflow_runs": runs.get(path.split("status=")[1].split("&")[0], [])}
+                        if path.startswith("actions/runs?") else {"jobs": [dict(status="in_progress")] * 10})
+    assert g.runs_ok(10)[0] is False
+    monkeypatch.setattr(g, "_api", lambda path: {"workflow_runs": runs.get(path.split("status=")[1].split("&")[0], [])}
+                        if path.startswith("actions/runs?") else {"jobs": [dict(status="in_progress")] * 9})
+    assert g.runs_ok(10)[0] is True

@@ -3248,6 +3248,44 @@
   - 本番の AI（年率 Sharpe 0.5〜0.8、t 2.6〜3.5。§131 の前の記録 gates.md・decision-20261208.md から）は、この物差しでは実力 0.5〜1.0 の帯にあり、そこでは G4・G6 の合格率も 2〜9 割と運に左右される。
 - 4. 後でやること（今回はしない）: モデル同士の比較の物差しに §111 の置き換えの仕組み（102 回、Mac で約 24 時間）を使い回すこと、アンサンブル（指示 A）で種のぶれが小さくなるかを物差しの改善として見ること。
 
+### 132. G7（DSR）の N と V を系統ごとに数える（ユーザーの決定、2026-12-09 夕方。§131 の結果を見た後の変更なので、RESEARCH_RULES の 1 に沿って新しい決まりとして扱う）
+- **使う範囲**: この commit より後にゲートにかける候補から。本番の AI の「G7 不合格」など、今までの判定は書き換えない。この commit より前に、どの候補の DSR も新しい決まりで計算していない。
+- **決まり**
+  1. 同じ設定は1回と数える。(系統, strategy_name, params を正規化した JSON) が同じ行は1回。毎週の測り直しは数えない。V を測るためだけの行（source=gates:v_sample）は N に入れない。NOT_COUNTED（bugfix_rerun・eval_variant・robustness_run）は今までどおり数えない。
+  2. N はその候補を選んだ系統の中で数える。系統は4つ: 売買ルールの条件（戦略ごと、rule:<名前>）・手仕舞いの形（plan）・口座の形（account: _gate・_portfolio・_weak_consensus）・AI の設定と特徴量（ai: _model・_features・_specialists、production_ai）。複数の系統を組み合わせた候補は系統ごとの N を足す。ジャーナルの手作業の推定 1,000 は系統に分けられないので、どの系統にも足す（保守的）。ai の 49 は全部新しい候補として数える（保守的）。
+  3. V は N と同じ系統の試行（v_sample の行も含む）の日次 Sharpe の分散。作り方は今と同じ資金の制約を外した簡易版。30 行に満たない系統は全体の V で代え、判定の記録に v_source=fallback_global と書く。
+  4. 今の数え方（全部の合計の N・全体の V）の DSR も参考として判定の記録に並べる。合否には使わない。
+  - 弱点: 系統の中だけで数えると「ルールがだめだったので AI に移る」といった系統をまたぐ選び方を数えない。そのため 4 の全体の値を必ず並べる。
+- **系統ごとの historical の数**（kabuscout-backup の snapshot d150721（2026-12-08 13:13 UTC）の kabuscout.db、`SELECT strategy, SUM(trials) FROM research_log WHERE run_at <= '2026-12-06T06:47:45' GROUP BY strategy`。合計 88,986 は historical_trials.json と一致）
+  - 売買ルールの条件: 乱数で選んだ条件なので全部数える。breakout_52w・box_breakout・golden_cross・oversold_rebound・pullback_25・pullback_75・rs_dip・squeeze・volume_ignition が各 3,000、buyback・dividend_runup・earnings_drift・forecast_up が各 2,600（合計 37,400）。
+  - plan: _plan と _plan:<13戦略> の 14 区分 × 280 通り = 3,920（同じ 280 通りの表を毎週測り直したもの。合計 51,240 回）。
+  - account: _portfolio 17・_gate 6・_weak_consensus 3 = 26。
+  - ai: _model 26・_features 21・_specialists 2 = 49。
+- **今の値**（台帳の写し research/ledger_snapshots/trials_393c2c5.jsonl 2,614 行で。本番の台帳 data/trials.jsonl はキャッシュにだけあり、12/7 より後に行が増えたかは未確認）。N_f = historical の系統の数 ＋ 手作業 1,000 ＋ 台帳の違う設定の数。要る年率 Sharpe は T=4,618・歪度 0・尖度 3 で DSR=0.95 になる値（候補ごとの T で変わる）。
+
+  | 系統 | N_f | V_f | V の行数 | v_source | 要る年率 Sharpe |
+  |---|---|---|---|---|---|
+  | rule:breakout_52w | 4,001 | 0.000007 | 201 | family | 0.54 |
+  | rule:golden_cross | 4,001 | 0.000009 | 201 | family | 0.56 |
+  | rule:squeeze | 4,001 | 0.000013 | 201 | family | 0.59 |
+  | rule:box_breakout | 4,001 | 0.000015 | 201 | family | 0.61 |
+  | rule:pullback_75 | 4,001 | 0.000020 | 201 | family | 0.64 |
+  | rule:earnings_drift | 3,601 | 0.000030 | 201 | family | 0.70 |
+  | rule:buyback | 3,601 | 0.000041 | 201 | family | 0.75 |
+  | rule:oversold_rebound | 4,001 | 0.000049 | 201 | family | 0.79 |
+  | rule:rs_dip | 4,001 | 0.000089 | 201 | family | 0.93 |
+  | rule:forecast_up | 3,601 | 0.000094 | 201 | family | 0.94 |
+  | rule:pullback_25 | 4,001 | 0.000157 | 201 | family | 1.11 |
+  | rule:volume_ignition | 4,001 | 0.000350 | 201 | family | 1.46 |
+  | rule:dividend_runup | 3,601 | 0.001369 | 165 | family | 2.50 |
+  | plan | 4,920 | 0.00139 | 2,578 | fallback_global | 2.57 |
+  | account | 1,026 | 0.00139 | 2,578 | fallback_global | 2.32 |
+  | ai | 1,050 | 0.00139 | 2,578 | fallback_global | 2.32 |
+  | 参考: 今の数え方 | 92,600 | 0.00139 | 2,578 | global | 2.98 |
+
+  - ai の V は台帳に production_ai の行が1行しかないので全体で代えている。30 回（種42〜47 × 並び1〜5）の取引から簡易版の日次 Sharpe を出し直す予定（重いなら研究用の時間帯に、回す前にユーザーに確認）。
+  - V が小さい系統（breakout_52w など）は、条件を変えても Sharpe があまり動かない＝ SR0 が低い、という意味で、その系統の平均がマイナスでも要る値は下がる（13 戦略の平均の年率 Sharpe は −1.33〜+0.28、ユーザーのまとめから）。
+
 ### 試して効かなかったこと（同じことを繰り返さないための記録）
 - 手仕舞いの工夫（トレーリングストップ・建値への損切移動）、指値での買い、乱数の種の平均（バギング）、特徴量の順位化、
   先読みなしの戦略の絞り込み、予想手取りリターンのしきい値、決算好反応だけ・優先、損切1%で株数を揃える方式、

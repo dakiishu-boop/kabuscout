@@ -1,0 +1,137 @@
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの依頼 2026-12-08 の 4: 1本固定とアンサンブル（10本・30本）の比較。
+# 事前の取り決め: research/ensemble/PLAN.md・members.json（05d8358 で結果を見る前に commit）。
+# 土台: 9f6709f（PR 63＋並び固定）＋ research/ensemble/fix127.patch ＝ lab-m127 の after 側。
+# データ: lab-m127（run 48002434385）の m127-after-prep（pool.parquet）と 12/7 のキャッシュ。キャッシュの保存・本番の台帳への追記はしない。
+name: lab-ens
+
+on:
+  push:
+    branches: ["claude/project-thread-svaaf7"]
+    paths: [".github/workflows/lab_ens.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SHA: 9f6709fe75ab0daff29b5bd56c3be4a5a3cd6d75
+  CACHE_KEY: kabuscout-data-47774660130
+  PREP_RUN: "48002434385"
+
+jobs:
+  check:
+    # 確認の2本は run 48048368452 で済み（lab-m127 と完全一致）。2回目からは回さない
+    if: false
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["stable", "1"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MODE: check
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: |
+          git apply mine/research/ensemble/fix127.patch && git diff --stat
+          cp mine/research/ensemble/ensemble_lab.py mine/research/ensemble/members.json research/
+          rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
+      - if: env.MODE == 'check'
+        run: python research/ensemble_lab.py check 42 ${{ matrix.order }} prep
+      - if: env.MODE == 'members'
+        run: python research/ensemble_lab.py members ${{ matrix.job }} research/members.json prep out
+      - if: env.MODE == 'members'
+        uses: actions/upload-artifact@v4
+        with: {name: "ens-job-${{ matrix.job }}", path: out, retention-days: 30}
+  members:
+    strategy:
+      fail-fast: false
+      max-parallel: 10  # 同時20ジョブの上限のうち半分は残す
+      matrix:
+        # 0〜14 は run 48070417859 で済み（成果物はその run から読む）
+        job: [15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      MODE: members
+    steps:
+      - name: 本番の時間帯には始めない（ユーザーの決定 2026-12-09 の 4・6）
+        run: |
+          # 平日 16:30〜22:30・8:00〜8:45 JST は本番の時間帯。ジョブ（約75分）がそこにかからないよう、
+          # 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ。外なら何もせずに失敗で終わる（後で失敗分だけ回し直す）
+          t=$(TZ=Asia/Tokyo date +%H%M)
+          if { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"; else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: |
+          git apply mine/research/ensemble/fix127.patch && git diff --stat
+          cp mine/research/ensemble/ensemble_lab.py mine/research/ensemble/members.json research/
+          rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
+      - if: env.MODE == 'check'
+        run: python research/ensemble_lab.py check 42 ${{ matrix.order }} prep
+      - if: env.MODE == 'members'
+        run: python research/ensemble_lab.py members ${{ matrix.job }} research/members.json prep out
+      - if: env.MODE == 'members'
+        uses: actions/upload-artifact@v4
+        with: {name: "ens-job-${{ matrix.job }}", path: out, retention-days: 30}
+  ensembles:
+    needs: members
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {size: 10, first: 0, last: 9}
+          - {size: 10, first: 10, last: 19}
+          - {size: 10, first: 20, last: 29}
+          - {size: 30, first: 0, last: 4}
+          - {size: 30, first: 5, last: 9}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: 本番の時間帯には始めない（ユーザーの決定 2026-12-09 の 4・6）
+        run: |
+          # 平日 16:30〜22:30・8:00〜8:45 JST は本番の時間帯。ジョブ（約75分）がそこにかからないよう、
+          # 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ。外なら何もせずに失敗で終わる（後で失敗分だけ回し直す）
+          t=$(TZ=Asia/Tokyo date +%H%M)
+          if { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"; else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: |
+          git apply mine/research/ensemble/fix127.patch
+          cp mine/research/ensemble/ensemble_lab.py mine/research/ensemble/members.json research/
+          rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "ens-job-*", path: sums}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "ens-job-*", path: sums_first, run-id: "48070417859", github-token: "${{ github.token }}"}
+      - run: cp -rn sums_first/* sums/ && ls sums | wc -l
+      - run: python research/ensemble_lab.py ensembles ${{ matrix.size }} ${{ matrix.first }} ${{ matrix.last }} research/members.json prep sums

@@ -1,0 +1,32 @@
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの指示 2026-12-10 夜の 1b〜e: lab-pall（PR 70、run 48314060443）の days_to_ex のずれの一覧と原因の候補の照合。
+# データは 12/7 のキャッシュ。lab-pall の区画の成果物（mism_*.parquet）を読む。キャッシュの保存・台帳への追記はしない。
+name: lab-dte
+
+on:
+  push:
+    branches: ["claude/project-thread-rvebwx"]
+    paths: [".github/workflows/lab_dte.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  dte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-47774660130, fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "pall-shard-*", path: pall, run-id: "48314060443", github-token: "${{ github.token }}"}
+      - run: ls pall | wc -l && python research/dte_diag.py pall

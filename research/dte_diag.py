@@ -64,16 +64,28 @@ def main(d: str) -> None:
             continue
         E = jpx[k - 1]  # 本番が数えた推定権利落ち日
         n_act = int(((cal > day) & (cal <= E)).sum())
+        # 推定日そのものが株価の暦から外された日なら、検証は次の日に送るので1日多く数える（ユーザーの決定 2026-12-11: 合っているとみなす）
+        want = n_act if E in calset else n_act + 1
         check.append(dict(date=str(day.date()), code=str(r["code"]), prod=k, verify=float(r["verify"]), est=str(E.date()),
-                          act_count=n_act, matches_cal=bool(n_act == r["verify"]), est_in_cal=E in calset))
+                          act_count=n_act, matches_cal=bool(want == r["verify"]), est_in_cal=E in calset))
     C = pd.DataFrame(check)
     year = M.groupby(M["date"].dt.year).size().to_dict()
+    # 書き換えた止める線（ユーザーの決定 2026-12-11）: 暦の違う日を含まない日のずれ・暦の違いの数と合わないずれ・検証の側が多い向きのずれ
+    no_gap_days = set(D.loc[~explained, "date"])
+    stop = dict(rows_on_days_without_gap=int(M["date"].dt.strftime("%Y-%m-%d").isin(no_gap_days).sum()),
+                rows_count_mismatch=int((~C["matches_cal"]).sum()) if len(C) else 0,
+                rows_verify_larger=int((both["diff"] < 0).sum()) + int((M["kind"] == "verify_nan").sum()))
+    stop["stop"] = any(v > 0 for v in stop.values())
+    pn = M[M["kind"] == "prod_nan"]
+    prod_nan = dict(rows=len(pn), verify_values=pn["verify"].value_counts().sort_index().to_dict(),
+                    in_59_60=int(pn["verify"].isin([59, 60]).sum()))
     res = dict(rows=len(M), days=int(M["date"].nunique()), codes=int(M["code"].nunique()),
                kinds=M["kind"].value_counts().to_dict(), diff_values=both["diff"].value_counts().sort_index().to_dict(),
                abs_diff_max=float(both["diff"].abs().max()) if len(both) else None,
                by_year=year, days_with_calendar_gap=int(explained.sum()), days_without_calendar_gap=int((~explained).sum()),
                days_without_gap_list=D.loc[~explained, "date"].tolist()[:50],
-               per_day=D.sort_values("date").to_dict("records")[:200],
+               per_day=D.sort_values("date").to_dict("records")[:400],
+               stop_lines=stop, prod_nan=prod_nan,
                cand1_rowcheck=dict(rows=len(C), matches=int(C["matches_cal"].sum()) if len(C) else 0,
                                    mismatch_sample=C[~C["matches_cal"]].head(30).to_dict("records") if len(C) else []))
     print("=====DTE_BEGIN=====")

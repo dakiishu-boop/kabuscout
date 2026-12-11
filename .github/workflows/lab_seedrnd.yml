@@ -1,0 +1,56 @@
+# 研究用（作業ブランチだけ・読むだけ・main にはマージしない）。ジャーナル §135、ユーザーの指示 2026-12-10。
+# 週次レポートの 🔴（104週の「AI − ランダム」）がほかの種・並びでも出るかを、edge_report と同じ物差しで確かめる。
+# AI の側: lab-m127 の修正後の側（run 48002434385）の equity_*.csv 37本。ランダムの側: 土台（9f6709f＋fix127.patch）・
+# 12/7 のキャッシュ・m127-after-prep の pool.parquet で1回だけ作る。キャッシュは読むだけで保存しない。台帳には書かない。
+# 結果: ログの SEEDRND / SEEDRND_SUMMARY 行、注記（seedrnd）、成果物 seedrnd（90日）。
+name: lab-seedrnd
+
+on:
+  push:
+    branches: ["claude/project-thread-3t23ov"]
+    paths: [".github/workflows/lab_seedrnd.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  BASE_SHA: 9f6709fe75ab0daff29b5bd56c3be4a5a3cd6d75
+  CACHE_KEY: kabuscout-data-47774660130
+
+jobs:
+  seedrnd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 60
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: git apply mine/research/measure127/fix127.patch && git diff --stat
+      - run: cp mine/research/seedrnd_m127.py research/ && rm -rf mine
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {name: m127-after-prep, run-id: "48002434385", github-token: "${{ github.token }}", path: prep}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "m127-after-run-*", run-id: "48002434385", github-token: "${{ github.token }}", path: runs}
+      - run: find runs -name 'equity_*.csv' | sort | tee files.txt && echo "files=$(wc -l < files.txt)"
+      - name: ランダムを1回作る（種42・stable の preds から、5回の平均）
+        env: {KABUSCOUT_TRIALS: /tmp/seedrnd_trials_discard.jsonl}
+        run: mkdir -p out && python research/seedrnd_m127.py random prep/pool.parquet out
+      - name: 判定
+        run: |
+          python research/seedrnd_m127.py judge runs out
+          echo "::notice title=seedrnd::$(cat out/notice.txt)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: seedrnd, path: "out/", retention-days: 90}

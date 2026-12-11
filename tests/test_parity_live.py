@@ -7,19 +7,22 @@ research/parity_q4.py run が書き出した parity_long.parquet がある所（
 小さく残る（breadth25 最大 0.0021、lab-pall）。残りの原因は data.clean_panel の外れ値の判定（前後1週間の中央値）が
 窓の端で違うこと（検証の経路は先の日を見る）。両方の経路で clean_panel を止めると 45 日とも一致した（lab-pdiag、2026-12-09）。
 ユーザーの決定 2026-12-09: この印を付けたまま PR 66 をマージし、clean_panel を後ろ向きの窓にそろえる修正は別の PR。消さずにここに残し、
-「この 3 列以外は完全に一致」と「この 3 列はまだずれている（直ったら知らせる）」の両方を確かめる。"""
+「この 3 列以外は完全に一致」と「この 3 列はまだずれている（直ったら知らせる）」の両方を確かめる。
+
+2026-12-12: PR 70（§129、clean_panel を後ろ向き7本に）で lab-pall（run 48314060443、60 区画・6,033 日）の 3 列のずれが 0 になったので、
+ユーザーの決定（2026-12-09）どおり印を外した。今は 3 列も含めて一致を確かめる。"""
 import os
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research"))
 import parity_q4 as pq  # noqa: E402
 
-KNOWN_MISMATCH = tuple(pq.KNOWN)
+KNOWN_MISMATCH: tuple[str, ...] = ()  # 外した（§129、PR 70）。前は pq.KNOWN の 3 列
+THREE = tuple(pq.KNOWN)
 FILE = os.environ.get("KABUSCOUT_PARITY_FILE")
 pytestmark = pytest.mark.skipif(not FILE, reason="本物のデータの書き出しがある所（lab）だけ")
 
@@ -38,9 +41,8 @@ def test_days_to_ex_equal_around_holidays(mism):
     assert (mism["col"] == "days_to_ex").sum() == 0
 
 
-@pytest.mark.parametrize("col", KNOWN_MISMATCH)
-def test_known_mismatch_still_present(col, mism):
-    """既知の不一致が直ったら、ここが失敗して知らせる（その時に KNOWN_MISMATCH から外す）。"""
+@pytest.mark.parametrize("col", THREE)
+def test_three_columns_now_equal(col, mism):
+    """前の既知の不一致（breadth25・sector_mom20・rs_sector20）は、PR 70 の後は一致する。"""
     m = mism[mism["col"] == col]
-    assert len(m) > 0
-    assert np.isfinite(m["prod"]).any()
+    assert m.empty, m.head().to_dict("records")

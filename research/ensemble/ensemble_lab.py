@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -192,6 +193,12 @@ def cmd_members(job: int, members_json: str, prep: str, out: str) -> None:
         spec = {k: _spec_full(v, n_rows_by_year) for k, v in r["spec"].items()}
         wall = time.time() - t0
         single = account(cfg, te, r["main"], spec)
+        if os.environ.get("ENS_SAVE_MEMBERS") == "1":  # 3本・10本の比較（PLAN_3v10.md）: メンバーごとの予測も残す
+            np.save(o / f"m{i}_main.npy", r["main"])
+            for k, (mask, p) in spec.items():
+                np.save(o / f"m{i}_spec_{k}_mask.npy", mask)
+                if p is not None:
+                    np.save(o / f"m{i}_spec_{k}.npy", p)
         tot_main = r["main"].copy() if tot_main is None else tot_main + r["main"]
         for k, (mask, p) in spec.items():
             if k in tot_spec:
@@ -251,6 +258,35 @@ def cmd_ensembles(size: int, first: int, last: int, members_json: str, prep: str
         _marker("ENS_STATS", dict(id=e["id"], size=size, members=e["members"], **st, sim_sec=time.time() - t0, data=fp))
 
 
+def cmd_groups(key: str, first: int, last: int, groups_json: str, prep: str, mems: str) -> None:
+    """メンバーごとに保存した予測から、groups_json[key] の組（重ならないメンバーの組）の口座を回す（PLAN_3v10.md）。"""
+    cfg = _cfg()
+    G = json.loads(Path(groups_json).read_text())[key][first:last + 1]
+    base, fp = _base(cfg, prep)
+    te = _test_rows(cfg, base)
+    files = {int(f.name[1:].split("_")[0]): f.parent for f in Path(mems).rglob("m*_main.npy")}
+    for g in G:
+        miss = [i for i in g["members"] if i not in files]
+        if miss:
+            _marker("ENS_GROUP", dict(id=g["id"], key=key, incomplete=True, missing=miss))
+            continue
+        n = len(g["members"])
+        main = sum(np.load(files[i] / f"m{i}_main.npy") for i in g["members"]) / n
+        spec = {}
+        first_dir = files[g["members"][0]]
+        for mf in sorted(first_dir.glob(f"m{g['members'][0]}_spec_*_mask.npy")):
+            k = mf.name[len(f"m{g['members'][0]}_spec_"):-len("_mask.npy")]
+            mask = np.load(mf)
+            ps = [files[i] / f"m{i}_spec_{k}.npy" for i in g["members"]]
+            for i in g["members"]:
+                if not np.array_equal(np.load(files[i] / f"m{i}_spec_{k}_mask.npy"), mask):
+                    raise SystemExit(f"専門モデル {k} の行がメンバーで違う")
+            spec[k] = (mask, sum(np.load(f) for f in ps) / n if all(f.exists() for f in ps) else None)
+        t0 = time.time()
+        st = account(cfg, te, main, spec)
+        _marker("ENS_GROUP", dict(id=g["id"], key=key, members=g["members"], **st, sim_sec=time.time() - t0, data=fp))
+
+
 if __name__ == "__main__":
     c = sys.argv[1]
     if c == "members":
@@ -260,3 +296,5 @@ if __name__ == "__main__":
         cmd_check(int(sys.argv[2]), int(o) if o.lstrip("-").isdigit() else o, sys.argv[4])
     elif c == "ensembles":
         cmd_ensembles(int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7])
+    elif c == "groups":
+        cmd_groups(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7])

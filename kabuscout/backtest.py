@@ -328,6 +328,28 @@ SEED_FILE = "stop_seeds.json"  # 止める線の1段目に使う「複数の種�
 STOP_SEEDS = 7  # 乱数の種 42〜48。42 は本番の過去ペーパートレードと同じ種
 
 
+def weekly_curve(s: pd.Series) -> list:
+    """週（金曜）の最後の資産を整数に丸めた [[日付, 値], ...]（backtest.json の curve と同じ形）"""
+    return [[d.strftime("%Y-%m-%d"), round(float(v))] for d, v in s.resample("W-FRI").last().dropna().items()]
+
+
+def random_equity(preds: pd.DataFrame, cal: pd.DatetimeIndex, cfg: dict) -> pd.Series:
+    """同じ候補から乱数で選ぶ口座を5回回した資産の平均（backtest.run の比べる相手）"""
+    rnd = [simulate(preds, cal, cfg, "random", seed=s)["equity"] for s in range(5)]
+    return pd.concat(rnd, axis=1).mean(axis=1)
+
+
+def curve_check(curve: list, bt: dict, key: str = "ai") -> dict:
+    """種42 の週の資産（key="random" ならランダム）が backtest.json の curve と同じか（§137）。終わりの日・週の数・最大の相対差"""
+    a = pd.Series({d: float(v) for d, v in curve})
+    b = pd.Series({d: float(v) for d, v in (bt.get("curve") or {}).get(key) or []})
+    j = a.index.intersection(b.index)
+    rel = float((a[j] / b[j] - 1).abs().max()) if len(j) else float("nan")
+    same = bool(len(a) == len(b) == len(j) and len(j) > 0 and a.index[-1] == b.index[-1] and rel <= 1e-6)
+    return dict(match=same, weeks=int(len(a)), weeks_backtest=int(len(b)), end=a.index[-1] if len(a) else None,
+                end_backtest=bt.get("end"), max_rel_diff=rel)
+
+
 def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict:
     """本番と同じ設定の過去ペーパートレードを、乱数の種だけ変えて回し、種ごとの最大下落と最悪の値を返す（§117）。
     1つの種は本番の過去ペーパートレード1回と同じ手間（クラウドで約18分）。結果は data/stop_seeds.json に保存する。"""
@@ -337,7 +359,7 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
     bc = cfg["backtest"]
     proxy = cfg["universe"]["market_proxy"]
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
-    rows = []
+    rows, curves, rnd_curve = [], {}, None
     for k in range(seeds):
         p = dict(learner.model_params(cfg), random_state=42 + k)
         pr = walk_forward(cfg, ds, bc["start_year"], params=p)
@@ -347,12 +369,23 @@ def seed_drawdowns(cfg: dict, ds: pd.DataFrame, seeds: int = STOP_SEEDS) -> dict
         st, si = _stats(r["equity"], r["trades"]), period_stats(r, BASE_START)
         rows.append(dict(seed=42 + k, cagr=st["cagr"], max_dd=st["max_dd"], worst_year=st["worst_year"], trades=st["trades"],
                          since_cagr=si["cagr"], since_max_dd=si["max_dd"]))
+        curves[str(42 + k)] = weekly_curve(r["equity"])  # §137: 見張り（upkeep.edge_report）の7本の判定に使う
+        if rnd_curve is None:  # ランダムは AI の種によらない（prob を使わない）ので1回だけ。backtest.run と同じ5回の平均
+            rnd_curve = weekly_curve(random_equity(pr, cal, cfg))
         log.info("  止める線の種 %d: 年率 %+.1f%%・最大下落 %.1f%%（2019年〜 %+.1f%%・%.1f%%）", 42 + k, st["cagr"] * 100,
                  st["max_dd"] * 100, si["cagr"] * 100, si["max_dd"] * 100)
         cal_end = str(cal[-1].date())
+    check = None
+    try:  # 種42 は本番の過去ペーパートレード（backtest.json）と同じ種・同じ道具なので、一致するはず
+        bt = json.loads((cfg["data"]["db_path"].parent / "backtest.json").read_text())
+        check = curve_check(curves.get("42") or [], bt)
+        check["random_match"] = curve_check(rnd_curve or [], bt, "random")["match"]
+        log.info("  種42 と backtest.json: %s", "一致" if check["match"] else f"不一致（{check}）")
+    except Exception as e:
+        log.warning("  種42 と backtest.json を比べられません: %s", e)
     out = dict(created=pd.Timestamp.now(tz="Asia/Tokyo").isoformat(timespec="seconds"), pool_version=POOL_VERSION,
-               end=cal_end, seeds=rows, worst_dd=min(r["max_dd"] for r in rows))
-    (cfg["data"]["db_path"].parent / SEED_FILE).write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float))
+               end=cal_end, seeds=rows, worst_dd=min(r["max_dd"] for r in rows), curves=curves, random=rnd_curve, check=check)
+    (cfg["data"]["db_path"].parent / SEED_FILE).write_text(json.dumps(out, ensure_ascii=False, default=float))
     from .risk import write_proposal
     write_proposal(cfg)  # 自動計算の線は提案として別のファイルに（本番の線は config の固定値、12/8 ユーザーの決定）
     return out
@@ -370,8 +403,7 @@ def run(cfg: dict, ds: pd.DataFrame, preds: pd.DataFrame | None = None) -> dict:
     m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
     cal = m.index[m.index >= preds["date"].min()]
     ai = simulate(preds, cal, cfg, "ai")
-    rnd = [simulate(preds, cal, cfg, "random", seed=s)["equity"] for s in range(5)]
-    rnd_eq = pd.concat(rnd, axis=1).mean(axis=1)
+    rnd_eq = random_equity(preds, cal, cfg)
     index = m.reindex(cal).ffill() / m.reindex(cal).ffill().iloc[0] * cfg["paper_trading"]["capital_jpy"]
 
     eq = ai["equity"]

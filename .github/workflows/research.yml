@@ -141,3 +141,47 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  # 見張り（週次レポートの「AI の効き（選ぶ力）」）を種7本の中央値で判断するための計算（ジャーナル §137、ユーザーの決定 2026-12-13）。
+  # 日曜の研究（research-ai）が成功した後だけ、別のジョブで回す。研究の結果（保存・Webページ・バックアップ・通知）は先に済んでいるので、
+  # ここが失敗・時間切れになっても失わない。失敗した週は stop_seeds.json が古いままになり、週次レポートは1本の判定に戻って
+  # 「種7本の計算が失敗」と書き添える（upkeep.seeds_job_failure）。本番の止める線（config.yaml の固定値）は変えない（提案の値だけ変わる）。
+  seeds:
+    needs: research
+    if: ${{ needs.research.result == 'success' && github.event.schedule == '0 0 * * 0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150   # 種7本で約117分（run 47656661657）
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - id: g
+        name: 研究用の時間帯の確認（月曜の本番の時間帯にかからないか、§130）
+        run: |
+          if python3 _gate/.github/scripts/research_gate.py --minutes 150; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; echo "::warning::時間帯の門で止めたので、今週の種7本は回していません（週次レポートは1本の判定に戻る）"; fi
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - if: steps.g.outputs.ok == 'true'
+        uses: actions/checkout@v5
+      - if: steps.g.outputs.ok == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - if: steps.g.outputs.ok == 'true'
+        run: pip install -r requirements.txt
+      # 同じ実行の research ジョブが保存したキャッシュ（研究の後のデータ）をそのまま使う
+      - if: steps.g.outputs.ok == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: data
+          key: kabuscout-data-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - if: steps.g.outputs.ok == 'true'
+        name: 種7本（止める線の提案と見張りの判定）
+        env: {PYTHONWARNINGS: ignore}
+        run: python -m kabuscout stop-seeds --no-notify
+      # 成功したときだけ保存する（名前を変えて新しいキャッシュにする。翌日の本番は新しい方を読む）
+      - if: steps.g.outputs.ok == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: data
+          key: kabuscout-data-${{ github.run_id }}-seeds

@@ -625,21 +625,25 @@ def runtime_item(cloud: list[str], local: str, today: date | None = None, eol=No
 
 
 # ============================================================== AI の効きの衰え（§105 で先に決めた基準）
-def edge_report(bt: dict | None) -> dict:
-    if not bt or not (bt.get("curve") or {}).get("ai") or not bt["curve"].get("random"):
-        return item("edge", "AI の効き（選ぶ力）", "info", "過去ペーパートレード（backtest.json）が無いので判定しない")
+EDGE_SEEDS = 7  # §137: 7本（種42〜48、stop_seeds.json）の中央値で判定する。そろわない週は1本（backtest.json）に戻る
+_RANK = {"ok": 0, "caution": 1, "alert": 2}
 
-    def series(k):
-        s = pd.Series({pd.Timestamp(d): float(v) for d, v in bt["curve"][k]}).sort_index()
+
+def _edge_status(pct: float) -> str:
+    return "alert" if pct < 0.025 else "caution" if pct < 0.10 else "ok"
+
+
+def _edge_windows(ai_curve: list, rnd_curve: list, idx_curve: list | None = None) -> list[dict]:
+    """週ごとの AI とランダムの資産から、EDGE_WINDOWS の窓ごとに「AI − ランダム」（対数の差）と過去の窓の中の位置を出す（§105 の式）。"""
+    def series(c):
+        s = pd.Series({pd.Timestamp(d): float(v) for d, v in c}).sort_index()
         return np.log(s.where(s > 0))
 
-    ai, rnd = series("ai"), series("random")
-    idx = series("index") if bt["curve"].get("index") else None
-    rows, worst = [], "ok"
-    rank = {"ok": 0, "caution": 1, "alert": 2}
+    ai, rnd = series(ai_curve), series(rnd_curve)
+    idx = series(idx_curve) if idx_curve else None
+    rows = []
     for w in EDGE_WINDOWS:
-        d = (ai - ai.shift(w)) - (rnd - rnd.shift(w))
-        d = d.dropna()
+        d = ((ai - ai.shift(w)) - (rnd - rnd.shift(w))).dropna()
         if len(d) < w + EDGE_MIN_PAST:
             rows.append(dict(weeks=w, status="ok", note="過去の窓が足りない"))
             continue
@@ -647,25 +651,109 @@ def edge_report(bt: dict | None) -> dict:
         start = d.index[-1] - pd.Timedelta(weeks=w)
         past = d[d.index <= start]
         pct = float((past < latest).mean())
-        st = "alert" if pct < 0.025 else "caution" if pct < 0.10 else "ok"
-        r = dict(weeks=w, status=st, latest=latest, percentile=pct, n_past=int(len(past)), median=float(past.median()))
+        r = dict(weeks=w, status=_edge_status(pct), latest=latest, percentile=pct, n_past=int(len(past)), median=float(past.median()))
         if idx is not None:
             di = ((ai - ai.shift(w)) - (idx - idx.shift(w))).dropna()
             r["vs_index"] = float(di.iloc[-1]) if len(di) else None
         rows.append(r)
-        worst = st if rank[st] > rank[worst] else worst
+    return rows
+
+
+def edge_seeds_usable(bt: dict, seeds: dict | None, pool_version: int | None = None) -> tuple[bool, str]:
+    """7本の判定に使えるか（§137）。使えなければ、その理由（週次レポートに書き添える）"""
+    if pool_version is None:
+        from .pool import POOL_VERSION as pool_version
+    if not seeds:
+        return False, "種7本のファイル（stop_seeds.json）が無い"
+    curves, rnd = seeds.get("curves") or {}, seeds.get("random")
+    if not curves or not rnd:
+        return False, "種7本のファイルに資産の曲線が無い（曲線を保存する前の版）"
+    if seeds.get("pool_version") != pool_version:
+        return False, f"種7本のシグナル表の版（{seeds.get('pool_version')}）が今の版（{pool_version}）と違う"
+    if seeds.get("end") != bt.get("end"):
+        return False, f"種7本の終わりの日（{seeds.get('end')}）が backtest.json（{bt.get('end')}）と違う"
+    if len(curves) < EDGE_SEEDS:
+        return False, f"種が {len(curves)}本しかない（{EDGE_SEEDS}本が要る）"
+    return True, ""
+
+
+def seeds_job_failure(gh) -> str | None:
+    """日曜の研究の最後の「種7本」のジョブ（research.yml の seeds）が直近で失敗・時間切れ・取り消しなら、その一言（§137）。読めなければ None"""
+    try:
+        runs = gh.get(f"repos/{gh.repo}/actions/workflows/research.yml/runs", per_page=10).get("workflow_runs") or []
+        for r in runs:
+            jobs = gh.get(f"repos/{gh.repo}/actions/runs/{r['id']}/jobs").get("jobs") or []
+            j = next((j for j in jobs if j.get("name") == "seeds"), None)
+            if j is None or j.get("status") != "completed":
+                continue
+            if j.get("conclusion") in ("failure", "cancelled", "timed_out"):
+                return f"種7本の計算が失敗（run {r['id']}、{j.get('conclusion')}）"
+            return None
+    except Exception as e:
+        log.warning("種7本のジョブの状態を読めません: %s", e)
+    return None
+
+
+def edge_report(bt: dict | None, seeds: dict | None = None, seeds_failed: str | None = None, pool_version: int | None = None) -> dict:
+    """AI の効き（選ぶ力）。§137: 種7本（stop_seeds.json）の「下から何%か」の中央値で 🔴/🟡 を決める。
+    7本が使えない週（ファイルが無い・版や終わりの日がずれた・計算が失敗した）は、今までの1本（backtest.json）の判定に戻り、理由を書き添える。"""
+    if not bt or not (bt.get("curve") or {}).get("ai") or not bt["curve"].get("random"):
+        return item("edge", "AI の効き（選ぶ力）", "info", "過去ペーパートレード（backtest.json）が無いので判定しない")
+    idx_curve = bt["curve"].get("index")
+    ok, why = edge_seeds_usable(bt, seeds, pool_version)
+    if not ok and seeds_failed:  # 7本のファイルが今週の backtest.json に追いついていない理由が「計算の失敗」と分かるとき
+        why = f"{seeds_failed}（{why}）"
+    one = _edge_windows(bt["curve"]["ai"], bt["curve"]["random"], idx_curve)
     details = []
-    for r in rows:
-        if "latest" not in r:
-            details.append(f"{r['weeks']}週: {r['note']}")
-            continue
-        details.append(f"{STATUS_ICON[r['status']]} {r['weeks']}週: AI − ランダム {math.expm1(r['latest']):+.1%}（過去の同じ長さの窓 {r['n_past']}個の中で下から {r['percentile']:.0%}、"
-                       f"中央値 {math.expm1(r['median']):+.1%}）" + (f"・参考 AI − 日経平均 {math.expm1(r['vs_index']):+.1%}" if r.get("vs_index") is not None else ""))
-    details.append(f"材料: 週ごとの過去ペーパートレード {bt.get('start')}〜{bt.get('end')}（毎週の研究で種が引き直されるので値は動く）")
+    if ok:
+        per = {str(s): _edge_windows(c, seeds["random"]) for s, c in sorted(seeds["curves"].items(), key=lambda kv: int(kv[0]))}
+        rows, worst = [], "ok"
+        for i, w in enumerate(EDGE_WINDOWS):
+            got = [(s, r[i]) for s, r in per.items() if "latest" in r[i]]
+            if len(got) < EDGE_SEEDS:
+                rows.append(dict(weeks=w, status="ok", note="過去の窓が足りない"))
+                details.append(f"{w}週: 過去の窓が足りない")
+                continue
+            pct = float(np.median([r["percentile"] for _, r in got]))
+            lat = float(np.median([r["latest"] for _, r in got]))
+            st = _edge_status(pct)
+            row = dict(weeks=w, status=st, percentile=pct, latest=lat, n_past=got[0][1]["n_past"], seeds=len(got),
+                       per_seed={s: dict(latest=r["latest"], percentile=r["percentile"]) for s, r in got},
+                       one_seed=dict(latest=one[i].get("latest"), percentile=one[i].get("percentile")))
+            if idx_curve and "vs_index" in one[i]:
+                row["vs_index"] = one[i]["vs_index"]
+            rows.append(row)
+            worst = st if _RANK[st] > _RANK[worst] else worst
+            each = "・".join(f"種{s} {math.expm1(r['latest']):+.1%}（{r['percentile']:.0%}）" for s, r in got)
+            details.append(f"{STATUS_ICON[st]} {w}週: 種{len(got)}本の中央値 AI − ランダム {math.expm1(lat):+.1%}・下から {pct:.0%}"
+                           f"（過去の同じ長さの窓 {row['n_past']}個）。各種: {each}")
+        chk = seeds.get("check") or {}
+        if chk:
+            details.append(("✅ 種42 は backtest.json と一致" if chk.get("match") else
+                            f"⚠️ 種42 が backtest.json と一致しない（週の資産の差の最大 {chk.get('max_rel_diff', float('nan')):.2%}）。判定は7本の中央値のまま"))
+        details.append(f"材料: 種42〜48 の週ごとの過去ペーパートレード {bt.get('start')}〜{bt.get('end')}（stop_seeds.json、ランダムは1回）。"
+                       f"🔴/🟡 は7本の中央値だけで決める（1本だけの値では決めない）")
+        basis = "seeds"
+    else:
+        rows, worst = one, "ok"
+        for r in rows:
+            if "latest" in r:
+                worst = r["status"] if _RANK[r["status"]] > _RANK[worst] else worst
+        for r in rows:
+            if "latest" not in r:
+                details.append(f"{r['weeks']}週: {r['note']}")
+                continue
+            details.append(f"{STATUS_ICON[r['status']]} {r['weeks']}週: AI − ランダム {math.expm1(r['latest']):+.1%}（過去の同じ長さの窓 {r['n_past']}個の中で下から {r['percentile']:.0%}、"
+                           f"中央値 {math.expm1(r['median']):+.1%}）" + (f"・参考 AI − 日経平均 {math.expm1(r['vs_index']):+.1%}" if r.get("vs_index") is not None else ""))
+        details.append(f"材料: 週ごとの過去ペーパートレード {bt.get('start')}〜{bt.get('end')}（毎週の研究で種が引き直されるので値は動く）")
+        details.append(f"⚠️ 種7本ではなく1本（種42）の判定に戻した: {why}")
+        basis = "one"
     summary = {"ok": "過去の分布の中で普通の範囲", "caution": "下位10%より悪い窓がある", "alert": "下位2.5%より悪い窓がある"}[worst]
+    summary += "（種7本の中央値）" if basis == "seeds" else "（1本の判定）"
     action = {"ok": "", "caution": "1回では何もしない。🟡 が4週続いたらユーザーと見直す（§105）",
               "alert": "選ぶ力が過去に例の少ないほど落ちている。ユーザーと見直す（売買の設定は自動では変えない）"}[worst]
-    return item("edge", "AI の効き（選ぶ力）", worst, summary, details, action, windows=rows, end=bt.get("end"))
+    return item("edge", "AI の効き（選ぶ力）", worst, summary, details, action, windows=rows, end=bt.get("end"), basis=basis,
+                fallback=None if basis == "seeds" else why)
 
 
 # ============================================================== 定時実行の停止の見張り
@@ -887,7 +975,13 @@ def weekly(cfg: dict, dry_run: bool = False, verify: bool = True) -> dict:
         bt = json.loads(bt_p.read_text()) if bt_p.exists() else None
     except Exception as e:
         log.warning("backtest.json を読めません: %s", e)
-    items.append(guarded("edge", "AI の効き（選ぶ力）", lambda: edge_report(bt)))
+    seeds = None
+    try:
+        sp = cfg["data"]["db_path"].parent / "stop_seeds.json"
+        seeds = json.loads(sp.read_text()) if sp.exists() else None
+    except Exception as e:
+        log.warning("stop_seeds.json を読めません: %s", e)
+    items.append(guarded("edge", "AI の効き（選ぶ力）", lambda: edge_report(bt, seeds, seeds_job_failure(gh))))
     items.append(guarded("keepalive", "定時実行の60日停止", lambda: keepalive_item(backup.days_since_push(ROOT))))
 
     issue = gh.find_issue(REPORT_TITLE)

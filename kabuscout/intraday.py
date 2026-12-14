@@ -7,7 +7,7 @@ Yahoo は5分足を直近約60日分しか返さない（ジャーナル §69）
 - 株価は分割調整していない（その日の実際の株価）
 - 同じ足をもう一度取ったら新しいほうで上書き。その日の取引が終わる前（15:40 より前）に動かしたら、その日の足は保存しない
 - Yahoo の利用条件により、取ったデータは手元だけで使い、公開リポジトリには入れない（data/ は git の対象外）
-使い方: python -m kabuscout.intraday（初回は60日分、以後は最後に貯めた足から＋3日分・最短8日） / --period 60d で取り直し
+使い方: python -m kabuscout.intraday（初回は60日分、以後は取り切れていない最も古い日から＋3日分・最短8日） / --period 60d で取り直し
 """
 from __future__ import annotations
 
@@ -73,16 +73,24 @@ def merge_save(new: pd.DataFrame, folder: Path) -> dict[str, int]:
     return counts
 
 
-def auto_period(folder: Path, now: pd.Timestamp) -> str:
-    """取る期間: 初回は60日分。以後は最後に貯めた足からの日数＋3日（最短8日、最長60日）。
+def auto_period(folder: Path, now: pd.Timestamp, thin: float = 0.9) -> str:
+    """取る期間: 初回は60日分。以後は「まだ取り切れていない日」からの日数＋3日（最短8日、最長60日）。
+    まだ取り切れていない日 = 直近の2つの月のファイルで、銘柄数が直近の日々の中央値の thin 倍より少ない最も古い日
+    （無ければ最後に貯めた足の日）。Yahoo の失敗で何日も続けて取りこぼしても、60日以内なら次の回で取り直す（2026-12-08〜11 の例）。
     Mac が何日か止まっても、Yahoo に残っている60日以内なら取りこぼさない"""
     files = sorted(folder.glob("*.parquet"))
     if not files:
         return "60d"
-    newest = pd.read_parquet(files[-1], columns=["datetime"])["datetime"].max()
-    if pd.isna(newest):
+    d = pd.concat([pd.read_parquet(f, columns=["datetime", "code"]) for f in files[-2:]], ignore_index=True)
+    if d.empty or d["datetime"].isna().all():
         return "60d"
-    return f"{int(min(60, max(8, (now.normalize() - pd.Timestamp(newest).normalize()).days + 3)))}d"
+    per_day = d.groupby(d["datetime"].dt.normalize())["code"].nunique().sort_index()
+    since = per_day.index.max()
+    full = per_day.tail(20).median()
+    low = per_day[(per_day < thin * full) & (per_day.index >= now.normalize() - pd.Timedelta(days=60))]
+    if len(low):
+        since = min(since, low.index.min())
+    return f"{int(min(60, max(8, (now.normalize() - pd.Timestamp(since).normalize()).days + 3)))}d"
 
 
 def universe_codes(cfg: dict) -> list[str]:
@@ -90,7 +98,15 @@ def universe_codes(cfg: dict) -> list[str]:
         return [r[0] for r in con.execute("SELECT code FROM universe ORDER BY code")]
 
 
-def collect(cfg: dict, period: str | None = None, chunk: int = 100, pause: float = 2.0) -> dict:
+def _download(yf, part: list[str], period: str):
+    return yf.download(part, period=period, interval="5m", group_by="ticker", progress=False,
+                       auto_adjust=False, threads=True)
+
+
+def collect(cfg: dict, period: str | None = None, chunk: int = 100, pause: float = 2.0, retry_pause: float = 60.0) -> dict:
+    """全銘柄を chunk ずつ取る。取れなかった銘柄は、全部を回した後に retry_pause 秒待って1回だけ取り直す
+    （2026-12-08〜11 に Yahoo 側の一時的な失敗〔TypeError "'NoneType' object is not subscriptable"〕で
+    日によって 800〜3,695 銘柄が欠けた。同じ銘柄は数時間後には取れた）。"""
     import yfinance as yf
     folder = out_dir(cfg)
     if period is None:
@@ -98,34 +114,49 @@ def collect(cfg: dict, period: str | None = None, chunk: int = 100, pause: float
     proxy = cfg["universe"]["market_proxy"]
     tickers = [f"{c}.T" for c in universe_codes(cfg)] + [proxy, "1321.T"]
     now = pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None)
-    t0, rows, failed, buf = time.time(), 0, 0, []
+    t0, rows, buf = time.time(), 0, []
+    stats = dict(retried=0, recovered=0)
 
     def flush():
         if buf:
             merge_save(pd.concat(buf, ignore_index=True), folder)
             buf.clear()
 
-    for n, i in enumerate(range(0, len(tickers), chunk)):
-        part = tickers[i:i + chunk]
-        try:
-            df = yf.download(part, period=period, interval="5m", group_by="ticker", progress=False,
-                             auto_adjust=False, threads=True)
-        except Exception as e:  # 取得制限などは無理に回避せず、次回にまわす（60日以内なら取りこぼさない）
-            log.warning("5分足の取得に失敗（%d〜）: %s", i, e)
-            failed += len(part)
-            if "Rate" in type(e).__name__ or "rate" in str(e).lower():
-                log.warning("取得制限に当たったので今回はここまで")
-                break
-            continue
-        lg = to_long(df, now)
-        failed += len(set(part) - set(lg["code"].map(lambda c: c if c.startswith("^") else f"{c}.T")))
-        buf.append(lg)
-        rows += len(lg)
-        if n % 10 == 9:  # 月ごとのファイルの読み書きは10回分ずつまとめて（途中で止まっても取った分は残す）
-            flush()
-        time.sleep(pause)
-    flush()
-    res = dict(period=period, tickers=len(tickers), rows=rows, missing=failed, seconds=round(time.time() - t0))
+    def one_pass(names: list[str]) -> list[str]:
+        nonlocal rows
+        missed: list[str] = []
+        for n, i in enumerate(range(0, len(names), chunk)):
+            part = names[i:i + chunk]
+            try:
+                df = _download(yf, part, period)
+            except Exception as e:  # 取得制限などは無理に回避せず、次回にまわす（60日以内なら取りこぼさない）
+                log.warning("5分足の取得に失敗（%d〜）: %s", i, e)
+                missed += part
+                if "Rate" in type(e).__name__ or "rate" in str(e).lower():
+                    log.warning("取得制限に当たったので今回はここまで")
+                    return missed + names[i + chunk:]
+                continue
+            lg = to_long(df, now)
+            got = set(lg["code"].map(lambda c: c if c.startswith("^") else f"{c}.T"))
+            missed += [t for t in part if t not in got]
+            buf.append(lg)
+            rows += len(lg)
+            if n % 10 == 9:  # 月ごとのファイルの読み書きは10回分ずつまとめて（途中で止まっても取った分は残す）
+                flush()
+            time.sleep(pause)
+        flush()
+        return missed
+
+    missed = one_pass(tickers)
+    # 上場廃止などでいつも取れない数銘柄だけなら取り直さない
+    if len(missed) > 20:
+        stats["retried"] = len(missed)
+        log.warning("5分足: %d 銘柄が取れなかったので、%.0f 秒待って1回だけ取り直します", len(missed), retry_pause)
+        time.sleep(retry_pause)
+        again = one_pass(missed)
+        stats["recovered"] = len(missed) - len(again)
+        missed = again
+    res = dict(period=period, tickers=len(tickers), rows=rows, missing=len(missed), seconds=round(time.time() - t0), **stats)
     log.info("5分足: %s", res)
     return res
 

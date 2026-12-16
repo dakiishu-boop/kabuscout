@@ -1,0 +1,91 @@
+# 研究用（作業ブランチだけ・読むだけ）。大樹の指示 2026-12-16: 新旧のモデルの対決（learner.train）は公平か。
+# 事前の取り決め: research/duel/PLAN.md（結果を見る前に commit）。土台: main c8caee0 の kabuscout/ をそのまま使う。
+# キャッシュは読むだけ（保存しない）。無ければ fail-on-cache-miss で止まる（替えない）。本番の台帳・DB には書かない。
+name: lab-duel
+
+on:
+  push:
+    branches: ["claude/project-thread-svaaf7"]
+    paths: [".github/workflows/lab_duel.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SHA: c8caee04f382b49193e72149415ff2fe9cb1ad94
+  CACHE_KEY: kabuscout-data-49746911933
+  PYTHONWARNINGS: ignore
+
+jobs:
+  fit:
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        job: [0,1,2,3,4,5,6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: 本番の時間帯・週末の研究の実行中には始めない（§130）
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          # 平日: 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ（ジョブ約75分が 16:30〜22:30・8:00〜8:45 にかからないように）
+          # 土日: 週末の研究（9:00〜）の前の 7:40〜9:00 は始めない。週末の研究（research.yml）が動いている・待っている間も始めない
+          t=$(TZ=Asia/Tokyo date +%H%M); dow=$(TZ=Asia/Tokyo date +%u)
+          if [ "$dow" -ge 6 ]; then
+            if [ "$t" -ge 0740 ] && [ "$t" -lt 0900 ]; then echo "週末の研究の直前（$t JST）なので始めない"; exit 1; fi
+            n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/research.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+            if [ "$n" != "0" ]; then echo "週末の研究が動いている（$n 件）ので始めない"; exit 1; fi
+            echo "start ok (weekend $t JST)"
+          elif { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"
+          else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: |
+          cp mine/research/duel/duel_lab.py mine/research/duel/events.json research/
+          rm -rf mine && git status --short
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/duel_lab.py fit ${{ matrix.job }} 7 research/events.json out
+      - uses: actions/upload-artifact@v4
+        with: {name: "duel-fit-${{ matrix.job }}", path: out, retention-days: 30, compression-level: 1}
+  eval:
+    needs: fit
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: 本番の時間帯・週末の研究の実行中には始めない（§130）
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          # 平日: 始めてよいのは 8:45〜15:10 と 22:30〜6:40 JST だけ（ジョブ約75分が 16:30〜22:30・8:00〜8:45 にかからないように）
+          # 土日: 週末の研究（9:00〜）の前の 7:40〜9:00 は始めない。週末の研究（research.yml）が動いている・待っている間も始めない
+          t=$(TZ=Asia/Tokyo date +%H%M); dow=$(TZ=Asia/Tokyo date +%u)
+          if [ "$dow" -ge 6 ]; then
+            if [ "$t" -ge 0740 ] && [ "$t" -lt 0900 ]; then echo "週末の研究の直前（$t JST）なので始めない"; exit 1; fi
+            n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/research.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+            if [ "$n" != "0" ]; then echo "週末の研究が動いている（$n 件）ので始めない"; exit 1; fi
+            echo "start ok (weekend $t JST)"
+          elif { [ "$t" -ge 0845 ] && [ "$t" -lt 1510 ]; } || [ "$t" -ge 2230 ] || [ "$t" -lt 0640 ]; then echo "start ok ($t JST)"
+          else echo "本番の時間帯の近く（$t JST）なので始めない"; exit 1; fi
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE_SHA }}"}
+      - uses: actions/checkout@v5
+        with: {path: mine}
+      - run: |
+          cp mine/research/duel/duel_lab.py mine/research/duel/events.json research/
+          rm -rf mine && git status --short
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "duel-fit-*", path: models}
+      - run: find models -name "*.joblib" | wc -l && du -sh models
+      - run: python research/duel_lab.py eval research/events.json models

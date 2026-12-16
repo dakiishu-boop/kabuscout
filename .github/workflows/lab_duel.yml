@@ -16,6 +16,7 @@ env:
   BASE_SHA: c8caee04f382b49193e72149415ff2fe9cb1ad94
   CACHE_KEY: kabuscout-data-49746911933
   PYTHONWARNINGS: ignore
+  PYTHONPATH: "."
 
 jobs:
   fit:

@@ -10,6 +10,7 @@ AI の点数は本番と同じ作り方（5営業日の順位・3日おきの間
   python research/autotrade_same_basis_142.py prep 1
   python research/autotrade_same_basis_142.py run      # 口座を回して判定を書く
   python research/autotrade_same_basis_142.py costs    # §143: コストと売買できない日の分解
+  python research/autotrade_same_basis_142.py costs --seeds 0,1,2,3,4,5,6 --out result_144.json  # §144: 種の組を増やす
 結果は data/research_cache/autotrade_142/ にだけ置く。
 """
 from __future__ import annotations
@@ -96,10 +97,13 @@ def judge(rows: list[dict]) -> dict:
     w = [r["within"] for r in rows]
     g = pd.Series([r["gap"] for r in rows])
     d = pd.Series([r["max_dd"] for r in rows])
-    return dict(n=len(rows), beats=sum(b), within=sum(w),
-                verdict="揺れない" if len(set(b)) == 1 and len(set(w)) == 1 else "揺れる",
-                gap_min=float(g.min()), gap_max=float(g.max()), gap_mean=float(g.mean()),
-                dd_worst=float(d.min()), dd_best=float(d.max()), dd_mean=float(d.mean()))
+    out = dict(n=len(rows), beats=sum(b), within=sum(w),
+               verdict="揺れない" if len(set(b)) == 1 and len(set(w)) == 1 else "揺れる",
+               gap_min=float(g.min()), gap_max=float(g.max()), gap_mean=float(g.mean()),
+               dd_worst=float(d.min()), dd_best=float(d.max()), dd_mean=float(d.mean()))
+    if all("gap_nisa" in r for r in rows):
+        out["gap_nisa_mean"] = float(np.mean([r["gap_nisa"] for r in rows]))
+    return out
 
 
 def run() -> dict:
@@ -143,7 +147,15 @@ COSTS_143 = {f"cost{c:.1f}+fills": dict(pk={"cost": c / 100}, rk={"realistic_fil
 COSTS_143["cost0.5"] = dict(pk={"cost": 0.005}, rk={})
 
 
-def costs_143() -> dict:
+def _breakeven(xs, ys):
+    """(x, y) の折れ線が 0 を横切る x。横切らなければ None。"""
+    for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
+        if y0 >= 0 >= y1 or y0 <= 0 <= y1:
+            return float(x0 + (x1 - x0) * (0 - y0) / (y1 - y0)) if y1 != y0 else float(x0)
+    return None
+
+
+def costs_143(seeds=SEED_SETS, out_name: str = "result_143.json") -> dict:
     from autotrade import live
     from autotrade.strategy import Params
     s = live.load_settings()
@@ -157,15 +169,16 @@ def costs_143() -> dict:
     end = DS.index_end(ix, cal)
     starts = [cal[(cal.year == 2019) & (cal.month == m)][0] for m in range(1, 13)]
     idx = {st: DS.index_cagr(ix, cal, st, end, DS.TAX) for st in starts}
-    out = dict(end=str(end.date()), groups={})
-    for seed in SEED_SETS:
+    idx_nisa = {st: DS.index_cagr(ix, cal, st, end, None) for st in starts}
+    out = dict(end=str(end.date()), seeds=list(seeds), groups={})
+    for seed in seeds:
         S = np.nanmean(np.stack([np.load(OUT / f"score_s{seed}_o{o}.npy") for o in range(3)]), axis=0)
         for name, c in COSTS_143.items():
             rows = []
             for st in starts:
                 a = _account(market, S, elig, p, st, end, c["pk"], c["rk"])
                 a.update(idx_taxed=idx[st], gap=a["after_tax"] - idx[st], beats=bool(a["after_tax"] > idx[st]),
-                         within=bool(-a["max_dd"] < LINE))
+                         within=bool(-a["max_dd"] < LINE), idx_nisa=idx_nisa[st], gap_nisa=a["after_tax"] - idx_nisa[st])
                 rows.append(a)
             out["groups"][f"s{seed}_{name}"] = dict(rows=rows, judge=judge(rows))
             j = out["groups"][f"s{seed}_{name}"]["judge"]
@@ -173,15 +186,18 @@ def costs_143() -> dict:
                   f" 最大下落 平均 {j['dd_mean']:.1%}・最悪 {j['dd_worst']:.1%}", flush=True)
     # 損益分岐のコスト: 売買できない日ありの 0.0〜0.3% の4点で、24通りの差の平均を直線で結び 0 になるところ
     xs = [0.0, 0.1, 0.2, 0.3]
-    ys = [np.mean([out["groups"][f"s{sd}_cost{c:.1f}+fills"]["judge"]["gap_mean"] for sd in SEED_SETS]) for c in xs]
-    be = None
-    for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
-        if y0 >= 0 >= y1 or y0 <= 0 <= y1:
-            be = x0 + (x1 - x0) * (0 - y0) / (y1 - y0) if y1 != y0 else x0
-            break
-    out["breakeven"] = dict(costs=xs, gap_mean=ys, breakeven_cost_pct=be)
+    ys = [float(np.mean([out["groups"][f"s{sd}_cost{c:.1f}+fills"]["judge"]["gap_mean"] for sd in seeds])) for c in xs]
+    out["breakeven"] = dict(costs=xs, gap_mean=ys, breakeven_cost_pct=_breakeven(xs, ys))
     print("損益分岐:", out["breakeven"], flush=True)
-    DS.write_json(OUT / "result_143.json", out)
+    # §144: 種の組ごとの損益分岐（同じ4点・同じ直線）。横切らなければ None と below/above
+    out["breakeven_by_seed"] = {}
+    for sd in seeds:
+        ysd = [out["groups"][f"s{sd}_cost{c:.1f}+fills"]["judge"]["gap_mean"] for c in xs]
+        be = _breakeven(xs, ysd)
+        side = None if be is not None else ("below0.0" if ysd[0] < 0 else "above0.3")
+        out["breakeven_by_seed"][f"s{sd}"] = dict(gap_mean=ysd, breakeven_cost_pct=be, outside=side)
+        print(f"損益分岐 s{sd}:", be, side, flush=True)
+    DS.write_json(OUT / out_name, out)
     return out
 
 
@@ -191,6 +207,11 @@ if __name__ == "__main__":
     if sys.argv[1] == "prep":
         prep(int(sys.argv[2]))
     elif sys.argv[1] == "costs":
-        costs_143()
+        import argparse
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--seeds", default=",".join(map(str, SEED_SETS)))
+        ap.add_argument("--out", default="result_143.json")
+        a = ap.parse_args(sys.argv[2:])
+        costs_143(tuple(int(x) for x in a.seeds.split(",")), a.out)
     else:
         run()

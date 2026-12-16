@@ -9,6 +9,7 @@ AI の点数は本番と同じ作り方（5営業日の順位・3日おきの間
   python research/autotrade_same_basis_142.py prep 0   # 種0 の予測（間引き方3つ）を作って保存
   python research/autotrade_same_basis_142.py prep 1
   python research/autotrade_same_basis_142.py run      # 口座を回して判定を書く
+  python research/autotrade_same_basis_142.py costs    # §143: コストと売買できない日の分解
 結果は data/research_cache/autotrade_142/ にだけ置く。
 """
 from __future__ import annotations
@@ -137,10 +138,59 @@ def run() -> dict:
     return res
 
 
+# §143: コストと「売買できない日」の分解（§142 と同じ予測・同じ12の開始月）
+COSTS_143 = {f"cost{c:.1f}+fills": dict(pk={"cost": c / 100}, rk={"realistic_fills": True}) for c in (0.0, 0.1, 0.2, 0.3, 0.5)}
+COSTS_143["cost0.5"] = dict(pk={"cost": 0.005}, rk={})
+
+
+def costs_143() -> dict:
+    from autotrade import live
+    from autotrade.strategy import Params
+    s = live.load_settings()
+    p = Params(**s["strategy"])
+    cfg = _cfg()
+    ds, market, masks = _build(cfg)
+    elig = _elig(ds, masks)
+    ix = pd.read_parquet(DS.SNAP / "data/core_indices.parquet")
+    ix.index = pd.to_datetime(ix.index)
+    cal = market.cal
+    end = DS.index_end(ix, cal)
+    starts = [cal[(cal.year == 2019) & (cal.month == m)][0] for m in range(1, 13)]
+    idx = {st: DS.index_cagr(ix, cal, st, end, DS.TAX) for st in starts}
+    out = dict(end=str(end.date()), groups={})
+    for seed in SEED_SETS:
+        S = np.nanmean(np.stack([np.load(OUT / f"score_s{seed}_o{o}.npy") for o in range(3)]), axis=0)
+        for name, c in COSTS_143.items():
+            rows = []
+            for st in starts:
+                a = _account(market, S, elig, p, st, end, c["pk"], c["rk"])
+                a.update(idx_taxed=idx[st], gap=a["after_tax"] - idx[st], beats=bool(a["after_tax"] > idx[st]),
+                         within=bool(-a["max_dd"] < LINE))
+                rows.append(a)
+            out["groups"][f"s{seed}_{name}"] = dict(rows=rows, judge=judge(rows))
+            j = out["groups"][f"s{seed}_{name}"]["judge"]
+            print(f"s{seed} {name}: 勝ち {j['beats']}/12 差の平均 {j['gap_mean']*100:+.1f}pt（{j['gap_min']*100:+.1f}〜{j['gap_max']*100:+.1f}）"
+                  f" 最大下落 平均 {j['dd_mean']:.1%}・最悪 {j['dd_worst']:.1%}", flush=True)
+    # 損益分岐のコスト: 売買できない日ありの 0.0〜0.3% の4点で、24通りの差の平均を直線で結び 0 になるところ
+    xs = [0.0, 0.1, 0.2, 0.3]
+    ys = [np.mean([out["groups"][f"s{sd}_cost{c:.1f}+fills"]["judge"]["gap_mean"] for sd in SEED_SETS]) for c in xs]
+    be = None
+    for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
+        if y0 >= 0 >= y1 or y0 <= 0 <= y1:
+            be = x0 + (x1 - x0) * (0 - y0) / (y1 - y0) if y1 != y0 else x0
+            break
+    out["breakeven"] = dict(costs=xs, gap_mean=ys, breakeven_cost_pct=be)
+    print("損益分岐:", out["breakeven"], flush=True)
+    DS.write_json(OUT / "result_143.json", out)
+    return out
+
+
 if __name__ == "__main__":
     import _lab
     _lab.setup_logging()
     if sys.argv[1] == "prep":
         prep(int(sys.argv[2]))
+    elif sys.argv[1] == "costs":
+        costs_143()
     else:
         run()

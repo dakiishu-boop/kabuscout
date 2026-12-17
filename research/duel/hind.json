@@ -1,0 +1,19 @@
+{"note": "後から見た勝ち負け（12/17 大樹の指示）。chosen=本番が選んだ側（勝ち・不足は new＝N の final、負けは old＝C の final）。next_N=次の学び直しのデータ日付（11/7 の特徴量の変更は N=2026-11-06、作り直せないので判定しない）。E17 の次はまだ無い（null＝今の最後の日まで）。",
+ "events": [
+  {"id": "E01", "chosen": "new", "next_N": "2026-10-30"},
+  {"id": "E02", "chosen": "new", "next_N": "2026-10-30"},
+  {"id": "E03", "chosen": "new", "next_N": "2026-11-06"},
+  {"id": "E05", "chosen": "old", "next_N": "2026-11-13"},
+  {"id": "E06", "chosen": "old", "next_N": "2026-11-16"},
+  {"id": "E07", "chosen": "new", "next_N": "2026-11-20"},
+  {"id": "E08", "chosen": "old", "next_N": "2026-11-24"},
+  {"id": "E09", "chosen": "old", "next_N": "2026-11-26"},
+  {"id": "E10", "chosen": "old", "next_N": "2026-11-27"},
+  {"id": "E11", "chosen": "old", "next_N": "2026-11-27"},
+  {"id": "E12", "chosen": "old", "next_N": "2026-11-30"},
+  {"id": "E13", "chosen": "old", "next_N": "2026-12-01"},
+  {"id": "E14", "chosen": "new", "next_N": "2026-12-04"},
+  {"id": "E15", "chosen": "new", "next_N": "2026-12-11"},
+  {"id": "E16", "chosen": "new", "next_N": "2026-12-11"},
+  {"id": "E17", "chosen": "new", "next_N": null}
+ ]}

@@ -147,10 +147,51 @@ def cmd_eval(ev_path: str, mdir: str):
         print("DUEL_EVENT " + json.dumps(row, ensure_ascii=False, default=float), flush=True)
 
 
+def cmd_hind(ev_path: str, hind_path: str, mdir: str):
+    """後から見た勝ち負け（research/duel/PLAN_hind.md）。選んだ側ともう一方を、N より後の日付の行で比べる。"""
+    events = {e["id"]: e for e in json.loads(Path(ev_path).read_text())["events"]}
+    hind = json.loads(Path(hind_path).read_text())["events"]
+    cfg, ds, d, pos, fp = load_all()
+    M = {p.stem: joblib.load(p) for p in Path(mdir).rglob("*.joblib")}
+    need = {f"final_{events[h['id']][k]}" for h in hind for k in ("C", "N")}
+    missing = sorted(need - set(M))
+    print("HIND_CHECK " + json.dumps(dict(models=len(M), missing=missing, data=fp, last_complete=str(d["date"].max().date()))), flush=True)
+    if missing:
+        raise SystemExit("モデルが欠けているので判定しない")
+    dd = d.drop(columns=["_pos", "_done"])
+    for h in hind:
+        e = events[h["id"]]
+        C, N = e["C"], e["N"]
+        new, old = M[f"final_{N}"]["models"], M[f"final_{C}"]["models"]
+        chosen, other = (new, old) if h["chosen"] == "new" else (old, new)
+        row = dict(id=e["id"], when=e["when"], run=e["run"], prod=e["prod"], C=C, N=N, chosen=h["chosen"], next_N=h["next_N"],
+                   same_model=(C == N), prod_new=e.get("prod_new"), prod_old=e.get("prod_old"))
+        for name, end in (("to_next", h["next_N"]), ("to_last", None)):
+            w = dd[dd["date"] > pd.Timestamp(N)]
+            if end is not None:
+                w = w[w["date"] <= pd.Timestamp(end)]
+            r = dict(n=int(len(w)), first=str(w["date"].min().date()) if len(w) else None,
+                     last=str(w["date"].max().date()) if len(w) else None)
+            if len(w) and not row["same_model"]:
+                a, b = _ev(chosen, w), _ev(other, w)
+                r.update(chosen_ret=a["daily_top_ret"], other_ret=b["daily_top_ret"], base_ret=a["base_ret"],
+                         chosen_auc=a["auc"], other_auc=b["auc"], chosen_merit=learner._merit(a), other_merit=learner._merit(b))
+            if row["same_model"]:
+                r["result"] = "同じモデル（判定しない）"
+            elif len(w) < 300:
+                r["result"] = "判定しない（300行未満）"
+            else:
+                r["result"] = "正しかった" if r["chosen_merit"] >= r["other_merit"] else "間違っていた"
+            row[name] = r
+        print("HIND_EVENT " + json.dumps(row, ensure_ascii=False, default=float), flush=True)
+
+
 if __name__ == "__main__":
     c = sys.argv[1]
     if c == "fit":
         cmd_fit(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5])
+    elif c == "hind":
+        cmd_hind(sys.argv[2], sys.argv[3], sys.argv[4])
     elif c == "eval":
         cmd_eval(sys.argv[2], sys.argv[3])
     else:

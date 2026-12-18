@@ -1,0 +1,154 @@
+"""学び直しの決まり（§146、大樹の決定 2026-12-18）:
+対決をやめて毎回 final を採用する／歯止め（未知期間の AUC の線と明らかな壊れ）／試した日から数える／朝の予備では学び直さない。
+重い学習は差し替える（fit_models・predict を作り物にして、train の流れだけを確かめる）。"""
+import inspect
+from datetime import datetime
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+
+from kabuscout import learner, notify, pipeline
+from kabuscout.db import connect
+
+FEATS = ["f1", "f2"]
+
+
+def _ds(n_days=400, n_codes=12, seed=0):
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2020-01-01", periods=n_days)
+    d = pd.DataFrame([(t, f"{1000 + c}") for t in days for c in range(n_codes)], columns=["date", "code"])
+    d["label"] = rng.integers(0, 2, len(d))
+    d["ret"] = rng.normal(0, 0.02, len(d)) + 0.01 * d["label"]
+    d["f1"], d["f2"] = rng.normal(size=len(d)), rng.normal(size=len(d))
+    d["complete"] = True
+    return d
+
+
+@pytest.fixture
+def env(cfg, monkeypatch):
+    """作り物の学習: models["q"] が "good" なら正解に近い予測、"bad" なら当てずっぽうより悪い、"nan"・"flat" は壊れ。"""
+    monkeypatch.setattr(learner, "model_features", lambda cfg: list(FEATS))
+    monkeypatch.setattr(learner, "with_plan_outcomes",
+                        lambda d, cfg, store=None: d.assign(ret_plan=d["ret"], complete_plan=True))
+    plan = {"q": "good"}
+
+    def fit(tr, cfg, params=None, features=None, seeds=1, specialists_=None):
+        return dict(q=plan["q"], features=list(FEATS), win=None, n=len(tr))
+
+    def predict(models, df):
+        rng = np.random.default_rng(len(df))
+        q = models["q"]
+        if q == "good":
+            p = 0.3 + 0.4 * df["label"].to_numpy() + rng.normal(0, 0.05, len(df))
+        elif q == "bad":  # 当てずっぽうより少し悪い（AUC ≈ 0.4）
+            p = rng.random(len(df)) - 0.2 * df["label"].to_numpy()
+        elif q == "nan":
+            p = np.full(len(df), np.nan)
+        else:  # flat
+            p = np.full(len(df), 0.4)
+        return p, p
+
+    class PI:
+        importances_mean = np.zeros(len(FEATS))
+
+    monkeypatch.setattr(learner, "fit_models", fit)
+    monkeypatch.setattr(learner, "predict", predict)
+    monkeypatch.setattr(learner, "permutation_importance", lambda *a, **k: PI())
+    monkeypatch.setattr(learner, "_record_stats", lambda *a, **k: None)
+    sent = []
+    monkeypatch.setattr(notify, "send_text", lambda cfg, title, body: sent.append((title, body)))
+    con = connect(cfg["data"]["db_path"])
+    return dict(cfg=cfg, con=con, plan=plan, sent=sent)
+
+
+def _champion(env, data_end="2021-06-01"):
+    """強い現役（完璧に当てる作り物）を active=1 で置く。"""
+    cfg, con = env["cfg"], env["con"]
+    path = cfg["data"]["model_dir"] / "model_champ.joblib"
+    b = dict(models=dict(q="good", features=list(FEATS)), features=list(FEATS), version="champ", alpha=1.0,
+             metrics=dict(auc=0.99, daily_top_ret=0.05, base_ret=0.0), data_end=data_end)
+    joblib.dump(b, path)
+    con.execute("INSERT INTO models VALUES (?,?,?,?,?,?,?,1)", ("champ", "2021-06-01T00:00:00", data_end, 1, "{}",
+                                                                "{}", str(path)))
+    con.commit()
+
+
+def _active(con):
+    return con.execute("SELECT version FROM models WHERE active=1").fetchall()
+
+
+def test_final_is_adopted_every_time_even_against_a_strong_champion(env):
+    _champion(env)
+    b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
+    assert b["version"] != "champ" and b["metrics"]["verdict"] == "毎回採用（対決なし）"
+    assert [r[0] for r in _active(env["con"])] == [b["version"]]
+    assert b["models"]["n"] == len(_ds())          # 採用されたのは全データで学んだ final
+    assert learner.LAST_OUTCOME["adopted"] is True
+
+
+def test_guard_keeps_champion_records_try_and_notifies(env):
+    _champion(env)
+    env["plan"]["q"] = "bad"                        # 未知期間の AUC ≈ 0.5 < 仮の線 0.52
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b["version"] == "champ"
+    assert [r[0] for r in _active(env["con"])] == ["champ"]
+    rej = env["con"].execute("SELECT version, data_end, active, metrics FROM models WHERE version LIKE '%-rejected'").fetchall()
+    assert len(rej) == 1 and rej[0][1] == "2021-07-01" and rej[0][2] == 0 and "歯止めで不採用" in rej[0][3]
+    assert learner.last_tried(env["con"]) == "2021-07-01"
+    assert env["sent"] and env["sent"][0][0].startswith("⚠️ KabuScout 歯止め")
+    assert "AUC" in env["sent"][0][1]
+
+
+@pytest.mark.parametrize("q, word", [("nan", "NaN"), ("flat", "すべて同じ値")])
+def test_obvious_breakage_is_never_adopted_whatever_the_line(env, q, word):
+    _champion(env)
+    env["cfg"]["learning"]["min_holdout_auc"] = 0.0   # 線を一番ゆるくしても
+    env["plan"]["q"] = q
+    b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
+    assert b["version"] == "champ" and word in learner.LAST_OUTCOME["reason"]
+
+
+def test_feature_count_mismatch_is_breakage(env, monkeypatch):
+    _champion(env)
+    monkeypatch.setattr(learner, "model_features", lambda cfg: FEATS + ["f3"])
+    m = dict(q="good", features=list(FEATS))
+    assert "特徴量の数" in learner.broken_reason(m, _ds(50).assign(f3=0.0), env["cfg"])
+
+
+def test_after_a_guard_rejection_next_day_does_not_retrain_but_five_days_later_does():
+    days = pd.bdate_range("2021-06-25", "2021-07-20")
+    evening = lambda d: datetime(*map(int, d.split("-")), 17, 0)
+    # 7/1 に試して歯止めで不採用 → last_tried は 7/1（現役の data_end は 6/01 のまま）
+    for d, want in (("2021-07-02", False), ("2021-07-07", False), ("2021-07-08", True)):
+        do, why = pipeline.retrain_decision(True, "2021-07-01", days[days <= d], d, 5, now=evening(d))
+        assert do is want and why == ""
+
+
+def test_morning_backup_run_skips_retrain_and_next_evening_retrains():
+    days = pd.bdate_range("2021-06-25", "2021-07-20")
+    d = "2021-07-08"                                  # 7/1 から5営業日＝学び直しの日
+    upto = days[days <= d]
+    do, why = pipeline.retrain_decision(True, "2021-07-01", upto, d, 5, now=datetime(2021, 7, 9, 8, 17))
+    assert do is False and "朝の予備" in why and "次の起動" in why
+    nxt = "2021-07-09"                                # その日の夕方の起動（学び直していないので数えは続く）
+    do, why = pipeline.retrain_decision(True, "2021-07-01", days[days <= nxt], nxt, 5, now=datetime(2021, 7, 9, 16, 47))
+    assert do is True and why == ""
+    # モデルが無い・--retrain のときは朝でも学ぶ
+    assert pipeline.retrain_decision(False, None, upto, d, 5, now=datetime(2021, 7, 9, 8, 17))[0] is True
+    assert pipeline.retrain_decision(True, "2021-07-01", upto, d, 5, forced=True, now=datetime(2021, 7, 9, 8, 17))[0] is True
+
+
+def test_weekend_research_still_always_retrains():
+    """週末の研究（run_research・_research_ai）は retrain_decision を通らず、_train を直接呼ぶ（今までどおり必ず学び直す）。"""
+    src = inspect.getsource(pipeline.run_research) + inspect.getsource(pipeline._research_ai)
+    assert "_train(con, cfg, ds" in src and "retrain_decision" not in src
+    assert "learner.train(" not in src                # 歯止めの通知を通らない呼び方が残っていない
+
+
+def test_research_retrain_adopts_even_with_recent_try(env):
+    """試した日の数え方は daily だけのもの。train そのものは、直前に試していても採用する（土曜の研究の学び直し）。"""
+    _champion(env, data_end="2021-07-01")
+    b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
+    assert b["version"] != "champ" and learner.LAST_OUTCOME["adopted"] is True

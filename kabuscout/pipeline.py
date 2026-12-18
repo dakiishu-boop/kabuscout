@@ -224,6 +224,42 @@ def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
                      "翌朝 8:45 までに次の起動があれば、そこでもう一度確かめます（届かなければこの日は新規の買いなし）")
 
 
+MORNING_BEFORE = dtime(15, 30)  # これより前の起動で、前の日（以前）の分を処理する起動＝朝の予備（daily.yml の check と同じ 15:30）
+
+
+def retrain_decision(has_model: bool, last_tried: str | None, days: pd.DatetimeIndex, data_date: str, every: int,
+                     forced: bool = False, now: datetime | None = None) -> tuple[bool, str]:
+    """(学び直すか, 見送る理由)。大樹の決定 2026-12-18（§146）:
+    - 数えるのは「最後に学び直しを試した日」（歯止めで採用しなかった日も含む）から。負けや歯止めで毎回学び直さない。
+    - 朝の予備の起動（15:30 JST より前の起動で、前の日の分を処理するもの）では、学び直しの日でも学び直さず、注文を優先して次の起動に回す。
+    - モデルが無いとき・--retrain のときは、いつも学び直す。週末の研究の学び直しはこの関数を通らない（今までどおり必ず）。"""
+    if forced or not has_model:
+        return True, ""
+    since = int((days > pd.Timestamp(last_tried)).sum()) if last_tried else every
+    if since < every:
+        return False, ""
+    now = now or datetime.now(JST)
+    if now.tzinfo is not None:
+        now = now.astimezone(JST)
+    if now.time() < MORNING_BEFORE and now.date() > pd.Timestamp(data_date).date():
+        return False, (f"学び直しの日（最後に試した {last_tried} から {since} 営業日）ですが、朝の予備の起動"
+                       f"（{now:%m-%d %H:%M} JST、{data_date} の分）なので学び直さず、注文を優先します。学び直しは次の起動に回します")
+    return True, ""
+
+
+def _train(con, cfg: dict, ds: pd.DataFrame, data_end: str, notify_on: bool) -> dict | None:
+    """learner.train を呼び、歯止めで採用しなかったときはログと通知の先頭に出す（§146）。"""
+    b = learner.train(con, cfg, ds, data_end)
+    out = learner.LAST_OUTCOME
+    if out and not out.get("adopted", True):
+        msg = (f"新しいモデルを採用せず、現役のモデルを残しました。理由: {out.get('reason')}。"
+               f"試した日 {data_end} から数えて、{cfg['learning']['retrain_every_days']} 営業日後に学び直します")
+        log.warning("⚠️ %s", msg)
+        if notify_on:
+            notify.send_text(cfg, "⚠️ KabuScout 歯止め: 新しいモデルを採用せず", msg)
+    return b
+
+
 def params_path(cfg: dict):
     return cfg["data"]["db_path"].parent / "strategy_params.json"
 
@@ -312,12 +348,17 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
                 (data_date, datetime.now().isoformat(timespec="seconds"), None, "running", None))
     con.commit()
 
-    # ---- 学習（一定営業日ごと、またはモデル未作成時）
+    # ---- 学習（一定営業日ごと、またはモデル未作成時）。数えるのは「最後に学び直しを試した日」から（歯止めで採用しなかった日も含む、§146）
     bundle = learner.load_active(con, cfg)
-    since = int((ind["close"].index > pd.Timestamp(bundle["data_end"])).sum()) if bundle else 0
-    if retrain or bundle is None or since >= cfg["learning"]["retrain_every_days"]:
+    do, why = retrain_decision(bundle is not None, learner.last_tried(con), ind["close"].index, data_date,
+                               cfg["learning"]["retrain_every_days"], retrain)
+    if why:
+        log.warning("%s", why)
+        if notify_on:
+            notify.send_text(cfg, "⏭ KabuScout 学び直しは次の起動へ", why)
+    if do:
         log.info("再学習中…（学習データ %d 件）", int(ds["complete"].sum()))
-        bundle = learner.train(con, cfg, ds, data_date) or bundle
+        bundle = _train(con, cfg, ds, data_date, notify_on) or bundle
     weights = learner.load_strategy_weights(con)
 
     # ---- 今日の候補
@@ -498,9 +539,9 @@ def run_research(cfg: dict, research: bool = True, trials=None, budget_min=None,
         if ms["adopted"]:
             from .config import load_config
             cfg = load_config()
-    if research:  # 週1回は必ず再学習（新旧モデルの対決は train 内で行う）
+    if research:  # 週1回は必ず再学習（対決はせず毎回採用。歯止めは train の中、§146）
         log.info("再学習中…" + ("（戦略の条件が更新されたため）" if summary and summary["changed"] else ""))
-        learner.train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"))
+        _train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"), notify_on)
     bt = backtest.run(cfg, ds, preds=ms["_preds"] if ms else None)
     if research:  # 地合いによる買い控え（過去ペーパートレードの予測をそのまま使って比較）
         g = rs.gate_search(con, cfg, bt["_preds"], bt["_cal"])
@@ -557,7 +598,7 @@ def _research_ai(cfg: dict, con, ds: pd.DataFrame, pl: pd.DataFrame, cal: pd.Dat
     if sp["adopted"]:
         cfg = load_config()
     if fs["adopted"] or sp["adopted"]:
-        learner.train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"))
+        _train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"), notify_on)
         backtest.run(cfg, ds, preds=preds)
     rj = cfg["data"]["db_path"].parent / "research.json"
     if rj.exists():

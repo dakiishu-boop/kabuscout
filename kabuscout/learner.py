@@ -413,6 +413,12 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     # 上の未知期間の成績は、歯止め（壊れたモデルを入れない）と記録・並べ方（ai_weight）に使う
     champ = load_active(con, cfg)
     verdict = "初回モデル" if champ is None else "毎回採用（対決なし）"
+    if champ is not None and list(champ.get("features") or []) != list(model_features(cfg)):
+        # 特徴量の構成が変わった（コードの修正・研究ループの採用）: 現役は今の特徴量の表では予測できない・誤るおそれがあるので、
+        # 現役が無い（初回）ときと同じ扱いにする。歯止めに当たっても新しいモデルを採用し、警告を出す（大樹の指摘 2026-12-18）
+        log.warning("特徴量の構成が変わったので、現役のモデルは残せません（歯止めに当たっても新しいモデルを採用します）")
+        verdict = "特徴量の構成が変わったため最新データで更新"
+        champ = None
     reason = reason or holdout_guard(best_met, cfg)
     # 全データで再学習して本番モデルに
     final = fit_models(d, cfg, seeds=seeds) if (not reason or champ is None) else None
@@ -422,9 +428,12 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
         _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split)
         _record_stats(con, cfg, ds, data_end)
         return champ
-    if reason:  # 現役が無い（初回）ときは、止めると AI 無しになるので、そのまま採用してログに残す
-        log.warning("⚠️ 歯止めに当たったが、現役のモデルが無いので採用します: %s", reason)
-        verdict += f"（歯止めに当たったが現役なし: {reason}）"
+    warning = ""
+    if reason:  # 現役が無い（初回・特徴量の構成が変わった）ときは、止めると AI 無しになるので、そのまま採用して警告する
+        # 明らかな壊れ（NaN・すべて同じ値など）のときもいまは採用する。どうするかは大樹が決める（§146 の案）
+        warning = f"歯止めに当たったが、残せる現役のモデルが無いので採用しました（{verdict}）: {reason}"
+        log.warning("⚠️ %s", warning)
+        verdict += f"（歯止めに当たったが採用: {reason}）"
     sample = ho.sample(min(4000, len(ho)), random_state=0)
     feats = model_features(cfg)
     try:
@@ -454,12 +463,13 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     con.commit()
     _record_stats(con, cfg, ds, data_end)
     log.info("新モデル v%s 採用: AUC %.3f, %s", version, auc, verdict)
-    LAST_OUTCOME.update(adopted=True, reason="", version=version)
+    LAST_OUTCOME.update(adopted=True, reason="", version=version, warning=warning)
     return bundle
 
 
-# 歯止めの線（未知期間の AUC がこれ未満なら採用しない）。**仮の値**: 線は大樹が決める（2026-12-18 時点で未決定）。
-# 根拠の数字: 本番の運用中のモデル18本（10/22〜12/13）の未知期間の AUC は 0.533〜0.543、立ち上げの最初の1本は 0.520。
+# 歯止めの線（未知期間の AUC がこれ未満なら採用しない）。大樹の決定 2026-12-18（§146）。config の learning.min_holdout_auc があればそちら。
+# 根拠: 本番の運用中のモデル18本（10/22〜12/13）の未知期間の AUC は 0.533〜0.543、立ち上げの最初の1本は 0.520。
+# 0.50 は甘すぎ、0.53 はふつうの揺れで止まるおそれ。アンサンブル（10本）を入れたら AUC の幅を見て見直す。
 MIN_HOLDOUT_AUC = 0.52
 LAST_OUTCOME: dict = {}  # 直近の train の結果（pipeline が通知に使う）: adopted / reason / version
 
@@ -471,7 +481,7 @@ def holdout_guard(met: dict, cfg: dict) -> str:
     if auc is None or not np.isfinite(auc):
         return "未知期間の AUC が計算できない"
     if auc < line:
-        return f"未知期間の AUC {auc:.3f} が線 {line:.2f}（仮の値）より下"
+        return f"未知期間の AUC {auc:.3f} が線 {line:.2f} より下"
     return ""
 
 

@@ -251,6 +251,10 @@ def _train(con, cfg: dict, ds: pd.DataFrame, data_end: str, notify_on: bool) -> 
     """learner.train を呼び、歯止めで採用しなかったときはログと通知の先頭に出す（§146）。"""
     b = learner.train(con, cfg, ds, data_end)
     out = learner.LAST_OUTCOME
+    if out and out.get("warning"):  # 現役を残せない日（初回・特徴量の構成が変わった）に歯止めに当たったが採用した
+        log.warning("⚠️ %s", out["warning"])
+        if notify_on:
+            notify.send_text(cfg, "⚠️ KabuScout 歯止めに当たったが新しいモデルを採用", out["warning"])
     if out and not out.get("adopted", True):
         msg = (f"新しいモデルを採用せず、現役のモデルを残しました。理由: {out.get('reason')}。"
                f"試した日 {data_end} から数えて、{cfg['learning']['retrain_every_days']} 営業日後に学び直します")

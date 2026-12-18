@@ -63,11 +63,11 @@ def env(cfg, monkeypatch):
     return dict(cfg=cfg, con=con, plan=plan, sent=sent)
 
 
-def _champion(env, data_end="2021-06-01"):
+def _champion(env, data_end="2021-06-01", feats=FEATS):
     """強い現役（完璧に当てる作り物）を active=1 で置く。"""
     cfg, con = env["cfg"], env["con"]
     path = cfg["data"]["model_dir"] / "model_champ.joblib"
-    b = dict(models=dict(q="good", features=list(FEATS)), features=list(FEATS), version="champ", alpha=1.0,
+    b = dict(models=dict(q="good", features=list(feats)), features=list(feats), version="champ", alpha=1.0,
              metrics=dict(auc=0.99, daily_top_ret=0.05, base_ret=0.0), data_end=data_end)
     joblib.dump(b, path)
     con.execute("INSERT INTO models VALUES (?,?,?,?,?,?,?,1)", ("champ", "2021-06-01T00:00:00", data_end, 1, "{}",
@@ -152,3 +152,24 @@ def test_research_retrain_adopts_even_with_recent_try(env):
     _champion(env, data_end="2021-07-01")
     b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
     assert b["version"] != "champ" and learner.LAST_OUTCOME["adopted"] is True
+
+
+@pytest.mark.parametrize("q", ["bad", "nan"])
+def test_feature_change_day_never_keeps_the_old_champion(env, q):
+    """特徴量の構成が変わった日は、歯止めに当たっても古い特徴量の現役を残さない（初回と同じ扱い: 採用して警告）。
+    明らかな壊れ（NaN）のときもいまは採用して警告する（どうするかは大樹が決める、§146 の案）。"""
+    _champion(env, feats=["f1"])                      # 現役は古い特徴量（f1 だけ）
+    env["plan"]["q"] = q
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b["version"] != "champ"
+    assert [r[0] for r in _active(env["con"])] == [b["version"]]
+    assert b["metrics"]["verdict"].startswith("特徴量の構成が変わったため最新データで更新")
+    assert learner.LAST_OUTCOME["adopted"] is True and learner.LAST_OUTCOME["warning"]
+    assert env["sent"] and env["sent"][0][0].startswith("⚠️ KabuScout 歯止めに当たったが新しいモデルを採用")
+
+
+def test_feature_change_without_guard_is_adopted_quietly(env):
+    _champion(env, feats=["f1"])
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b["metrics"]["verdict"] == "特徴量の構成が変わったため最新データで更新"
+    assert not learner.LAST_OUTCOME.get("warning") and env["sent"] == []

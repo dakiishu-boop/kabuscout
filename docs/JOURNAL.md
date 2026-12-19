@@ -3565,6 +3565,25 @@
 - 変えていないもの:
   - アンサンブル（seeds 10）は、この変更が本番で数週動いたのを見てから決める（今は決めない）。
 
+### 147. クラウドのライブラリの版を lock で固定する（大樹の決定 2026-12-19。本番の結果は変えないつもりの変更）
+- 背景:
+  - daily の screen ジョブは毎回 `pip install -r requirements.txt` で35個を入れ直していた。requirements.txt で版を決めていたのは yfinance・pandas・numpy・scikit-learn・joblib・pyarrow だけ。pyyaml・requests・openpyxl・xlrd・jpholiday・pypdf・lxml と、間接に入る全部（scipy・curl_cffi・protobuf・websockets・urllib3 など）は決めていなかった。
+  - リポジトリは public で、そのジョブは secrets（BACKUP_DEPLOY_KEY・JQUANTS_API_KEY・DISCORD_WEBHOOK_URL など）を使う。PyPI に新しい版が出ると、人の確認を通らずにその日の本番に入る。乗っ取られた版なら鍵が読まれるおそれがあり、そうでなくても学習の結果が黙って変わるおそれがある（推測）。
+  - 実際に動いていた: 12/18 の daily が入れた platformdirs 4.16.0 は 12/18 09:04 JST、pypdf 7.4.1 は 12/17 に出たばかりの版。12/19 の tests（run 50459965294）では、protobuf がもう 7.37.1（12/19 06:01 JST に出た版）に変わっていた。
+- 決めたこと:
+  - `requirements.lock` を足した。中身は 12/18 の daily の screen ジョブ（run 50250990279・job 154986114669）が実際に入れた35個と、そのときの wheel のファイル名そのまま。ハッシュは PyPI の JSON API のそのファイルの sha256。新しい版には上げていない（protobuf は 7.37.0 のまま）。
+  - 確かめ: ログの「Successfully installed」の35個と lock の35個は、名前と版の違い0件。Python 3.11.18 の空の仮想環境に `pip install --no-cache-dir --require-hashes -r requirements.lock -r requirements-dev.lock` で入り（PyPI から落としたファイルとハッシュが合った）、`pip check` は問題なし、pip freeze はログ＋テスト用4個と一致。テストは 441 passed・8 skipped。
+  - `requirements-dev.lock`（pytest 8.3.3・iniconfig 2.3.1・packaging 26.4・pluggy 1.7.0。12/19 の tests の実行で入った版）と、`requirements-upkeep.lock`（packaging 26.4。kabuscout/upkeep.py が使う）を足した。`--require-hashes` は同じコマンドのすべてにハッシュを求めるので、ハッシュの無い requirements-dev.txt や裸の `packaging` は一緒に書けない。
+  - daily.yml・research.yml・upkeep.yml・tests.yml の install の行だけを lock に変えた。setup-python の pip のキャッシュの鍵（cache-dependency-path）を lock にした。前は鍵が requirements.txt から作られていて、lock を上げても鍵が変わらず、古いキャッシュが使われ続けるため。キャッシュの中のファイルも pip がハッシュで確かめるので、キャッシュが混ざっても違う版は入らない。
+  - upkeep.yml の triage の「入らなかったら版を決めない最小の組み合わせ（numpy pandas requests pyyaml jpholiday packaging）を入れる」道は、今回は変えていない。
+  - requirements.txt は手元の Mac（Python 3.9）用にそのまま残した。lab_*.yml・autotrade-lab.yml・backup-drill.yml・us-*.yml（22本）は、まだ requirements.txt から入れている。
+- 本番の結果が変わらないと言える根拠: 入る版と wheel のファイルが 12/18 の本番と同じ（確かめた）。PyPI は同じファイル名の上書きを許さないので、12/18 に入ったファイルと今のハッシュのファイルは同じもの（推測。12/18 のログにはハッシュが出ていない）。同じ版なら同じ結果になるはず、というのは推測。lock を入れた後の最初の daily で、ログの「Successfully installed」が lock と同じかを見る。
+- 気をつけること（今回は変えていない）:
+  - 自己保守（upkeep.py）の「ライブラリの更新を試して PR を作る」は requirements.txt だけを書き換える。この PR の後は、その PR をマージしても本番には入らない。lock も一緒に作るように upkeep.py を直すかは別に決める。
+  - lock から入らない失敗（ハッシュの不一致など）も、upkeep の分類では「ライブラリのインストールの失敗」になり、新しい版を試しにいく。ハッシュの不一致は乗っ取りのしるしのこともあるので、分け方は別に決める。
+  - GitHub の Ubuntu・Python 3.11 の版が変わって、lock の wheel が合わなくなると、install で止まる（黙って別の版は入らない）。そのときは lock を作り直す PR を出す。
+- 更新のしかた: docs/RESTORE.md の「ライブラリの版（lock）」。月に1回、Linux・Python 3.11 で `scripts/make_lock.py` を動かして PR にする。`uv pip compile --python-version 3.11` は 3.11.0 とみなして解くので、soupsieve を 4.1.5（Python 3.11.5 以上）ではなく 2.10 にしてしまった（2026-12-19 に確かめた）。だから pip の `--dry-run --report` を使う。2026-12-19 に make_lock.py を動かすと、今の lock との違いは protobuf 7.37.0→7.37.1 だけだった。
+
 ## 運用メモ
 
 - 毎日: 15:53 起動（GitHub の混雑で遅れることあり） → 15:55頃までデータ確定待ち → スクリーニング → Discord → 追加データ収集（決算・需給・適時開示）

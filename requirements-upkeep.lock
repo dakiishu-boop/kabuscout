@@ -1,0 +1,6 @@
+# upkeep.yml 用の追加の lock（kabuscout/upkeep.py が packaging を使う）。requirements.lock と一緒に入れる。JOURNAL §147。
+# 入れ方: pip install --require-hashes -r requirements.lock -r requirements-upkeep.lock
+# 版とファイルは requirements-dev.lock の packaging と同じ（2026-12-19 の tests の実行で入ったもの）。
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+    # packaging-26.4-py3-none-any.whl

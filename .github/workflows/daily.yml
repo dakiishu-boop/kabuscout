@@ -80,7 +80,8 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+          cache-dependency-path: requirements.lock
+      - run: pip install --require-hashes -r requirements.lock
 
       # 株価DB・モデル・成績をキャッシュで引き継ぐ（毎日使われる限り消えない）
       - uses: actions/cache/restore@v5
@@ -192,7 +193,8 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+          cache-dependency-path: requirements.lock
+      - run: pip install --require-hashes -r requirements.lock
       - uses: actions/cache/restore@v5
         with:
           path: data

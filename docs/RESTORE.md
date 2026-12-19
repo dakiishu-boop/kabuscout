@@ -68,6 +68,26 @@ python -m kabuscout restore --from /tmp/kabuscout-backup
   1. Actions の各ワークフローで「Enable workflow」を押します。
   2. 止まって7日以上たっていたら、キャッシュも消えています。上の手順で戻します。
 
+## ライブラリの版（lock）
+
+- クラウドの daily・research・upkeep・tests は、`requirements.lock`（版と sha256 を全部固定）から入れます（JOURNAL §147）。
+  - `pip install --require-hashes -r requirements.lock`。tests は `requirements-dev.lock`、upkeep は `requirements-upkeep.lock` を足します。
+  - PyPI に新しい版が出ても、lock を PR で上げるまで本番には入りません。
+  - lock に無いもの・ハッシュが合わないものがあると、インストールの段階で止まります。
+- 手元の Mac（Python 3.9）は今まで通り `requirements.txt` を使います。lab_*.yml などほかのワークフローも、まだ `requirements.txt` です。
+- **更新は月に1回（月初めの週末、本番の時間帯と週末の研究を避ける）、PR で行います。** 手で版だけ書き換えないでください。
+  1. Linux x86_64・Python 3.11 の使い捨ての仮想環境を作る（クラウドの Claude Code・Codespaces など）。
+     ```
+     python3.11 -m venv /tmp/lockenv
+     /tmp/lockenv/bin/python scripts/make_lock.py requirements.txt requirements.lock
+     /tmp/lockenv/bin/python scripts/make_lock.py requirements-dev.txt requirements-dev.lock
+     ```
+     - `requirements-upkeep.lock` の packaging は、`requirements-dev.lock` の packaging と同じ版・ハッシュにそろえる。
+     - `uv pip compile --python-version 3.11` は使わない（3.11.0 とみなして解くので、本番と違う版を選ぶことがある）。
+  2. 前の lock との違い（上がった版）を PR に書く。tests の実行が通るのを確かめる。
+  3. AI の学習・バックテストの結果が変わりうるもの（numpy・pandas・scikit-learn・scipy・joblib・pyarrow）が上がるときは、マージ前に研究用の時間帯で結果を見比べる。
+  4. マージは承認を取ってから、本番の時間帯の外で行う。マージ後の最初の daily のログの「Successfully installed」が lock と同じかを見る。
+
 ## 鍵
 
 - 書き込みは、バックアップ用リポジトリだけに使える deploy key で行っています。

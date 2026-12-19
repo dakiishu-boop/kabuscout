@@ -1,0 +1,147 @@
+diff --git a/kabuscout/data.py b/kabuscout/data.py
+index a4adc3d..2a47c4e 100644
+--- a/kabuscout/data.py
++++ b/kabuscout/data.py
+@@ -100,6 +100,22 @@ def closed_days(close: pd.DataFrame, proxy: str = MARKET_PROXY) -> pd.DatetimeIn
+     return close.index[bad.to_numpy()]
+ 
+ 
++def market_series(s: pd.Series, limit: int | None = None) -> pd.Series:
++    """指数（^N225）の列を前の値で埋める。埋めるのは途中の欠けだけで、最後に値がある日より後（最新日に指数が無い）は空のまま。
++    前は最新日の指数が無くても前の営業日の値で埋まり、地合い・日経平均に対する強さが黙って1日古い値になっていた（2026-11-30、§126）。"""
++    f = s.ffill(limit=limit)
++    last = s.last_valid_index()
++    return f if last is None else f.where(f.index <= last)
++
++
++def proxy_has(store: "PriceStore", day, proxy: str = MARKET_PROXY) -> bool:
++    """保存した株価で、day の日に指数（^N225）の終値があるか。"""
++    day = pd.Timestamp(day).normalize()
++    c = store.load(start=day.strftime("%Y-%m-%d"), end=day.strftime("%Y-%m-%d"), fields=["close"], codes=[proxy],
++                   drop_closed=False)["close"]
++    return bool(proxy in c.columns and day in c.index and pd.notna(c.at[day, proxy]))
++
++
+ class PriceStore:
+     """株価を「日付×銘柄」のワイド行列として項目ごとに Parquet 保存する（25年×全銘柄でも数百MB）。"""
+ 
+diff --git a/kabuscout/indicators.py b/kabuscout/indicators.py
+index 94deb65..c4f85dc 100644
+--- a/kabuscout/indicators.py
++++ b/kabuscout/indicators.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ import numpy as np
+ import pandas as pd
+ 
++from .data import market_series
+ from .regimes import market_stress
+ 
+ # 機械学習モデルに渡す特徴量（戦略フラグ s_* は strategies.py で追加）
+@@ -61,7 +62,10 @@ def _bcast(s: pd.Series, like: pd.DataFrame) -> pd.DataFrame:
+ 
+ 
+ def compute(panel: dict[str, pd.DataFrame], market_code: str,
+-            sectors: pd.Series | None = None) -> dict[str, pd.DataFrame]:
++            sectors: pd.Series | None = None, eligible: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
++    """eligible: 日付×銘柄の真偽。市場全体・業種の平均（breadth25・sector_mom20・rs_sector20）に入れる銘柄。
++    pool.build_window は「その日までに売買代金の基準を満たした銘柄」を渡す（後で基準を満たす銘柄を入れない、§127）。
++    None なら表の全銘柄（今まで通り）。"""
+     c = panel["close"].ffill(limit=5)
+     o = panel["open"].fillna(c)
+     h = panel["high"].fillna(c)
+@@ -139,10 +143,11 @@ def compute(panel: dict[str, pd.DataFrame], market_code: str,
+ 
+     # ---- 地合い（市場全体）
+     if market_code in c.columns:
+-        m = c[market_code]
++        # 途中の欠けは5営業日まで前の値で埋めるが、最新日に指数が無いときは埋めない（黙って前の日の地合いで判定しないため、§126）
++        m = market_series(panel["close"][market_code], limit=5)
+     else:  # 指数ETFが無ければ等加重指数で代用
+         m = (1 + c.pct_change().median(axis=1).fillna(0)).cumprod()
+-    m_ret = m.pct_change()
++    m_ret = m.pct_change(fill_method=None)  # 最新日に指数が無ければ空（0 として扱わない、§126）
+     ind["rs20"] = ind["ret20"].sub(m / m.shift(20) - 1, axis=0)
+     ind["rs60"] = ind["ret60"].sub(m / m.shift(60) - 1, axis=0)
+     ind["mkt_dev75"] = _bcast(m / m.rolling(75).mean() - 1, c)
+@@ -166,13 +171,16 @@ def compute(panel: dict[str, pd.DataFrame], market_code: str,
+     ind["beta60"] = cov.div(mr.rolling(60, min_periods=40).var().replace(0, np.nan), axis=0).clip(-3, 5)
+     ind["rvol60"] = r1.rolling(60, min_periods=40).std() * np.sqrt(250)
+     above = (c > sma[25]).where(sma[25].notna())
++    el = None if eligible is None else eligible.reindex(index=c.index, columns=c.columns).fillna(False).astype(bool)
++    if el is not None:
++        above = above.where(el)
+     ind["breadth25"] = _bcast(above.mean(axis=1), c)
+ 
+     # ---- セクター（業種の勢いと、業種内での相対強度）
+     if sectors is not None:
+         sec = sectors.reindex(c.columns)
+         r20 = ind["ret20"]
+-        sec_med = r20.T.groupby(sec).median().T  # 日付×業種
++        sec_med = (r20 if el is None else r20.where(el)).T.groupby(sec).median().T  # 日付×業種（平均に入れる銘柄だけ）
+         mapped = sec_med.reindex(columns=sec.values)
+         mapped.columns = c.columns
+         ind["sector_mom20"] = mapped
+diff --git a/kabuscout/pool.py b/kabuscout/pool.py
+index 4cb4972..be1d2be 100644
+--- a/kabuscout/pool.py
++++ b/kabuscout/pool.py
+@@ -21,11 +21,15 @@ from .indicators import CANDIDATE_FEATURES, FEATURES, RAW_FIELDS, compute
+ from .strategies import detect_all, loose_params
+ 
+ log = logging.getLogger(__name__)
+-POOL_VERSION = 14   # 14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
++POOL_VERSION = 15   # 15: 市場全体・業種の平均に入れる銘柄を「その日までに基準を満たした銘柄」に（先読みの修正、§127）。14: 休場日・株価の欠けた日の行を外した（§111）。13: 修正好反応（比較用の口座、revnet）の列と行を足した
+ FIELDS = list(dict.fromkeys(FEATURES + RAW_FIELDS + earnings.EARN_FEATURES + events.EVENT_FEATURES
+                             + dividends.DIV_FEATURES + edinet.FIN_FEATURES + forecast.FC_FEATURES + macro.MACRO_FEATURES + jquants.JQ_FEATURES + CANDIDATE_FEATURES + revnet.REV_FEATURES))
+ WARMUP_DAYS = 600   # 250日線などの計算に必要な助走（暦日）
+ RECENT_DAYS = 200    # 毎日計算し直す直近期間（暦日）
++# 市場全体・業種の平均（breadth25・sector_mom20・rs_sector20）に入れる銘柄: その日までの直近この暦日数のうちに、
++# 売買代金の基準を一度でも満たした銘柄（§127）。本番の経路（その日までの約800日）と検証の経路（3年ごとの区切り、
++# 助走600日）のどちらでも、残す行には必ずこの期間＋売買代金の20日平均の助走がそろう長さにする（600 − 30 日より短く）
++LIQ_LOOKBACK_DAYS = 540
+ 
+ 
+ def _lookahead(cfg: dict) -> int:
+@@ -64,19 +68,25 @@ def build_window(store, cfg: dict, uni: pd.DataFrame, start: str | None, end: st
+     if panel["close"].empty:
+         return None, pd.DataFrame()
+     # メモリ節約: この期間に一度も流動性基準を満たさなかった銘柄は除外
+-    tv = (panel["close"] * panel["volume"]).rolling(20, min_periods=10).mean().max()
++    tvd = (panel["close"] * panel["volume"]).rolling(20, min_periods=10).mean()
++    tv = tvd.max()
+     keep = [c for c in panel["close"].columns if tv.get(c, 0) >= cfg["universe"]["min_turnover_jpy"] or c == proxy]
++    # 市場全体・業種の平均に入れる銘柄は、その日までに基準を満たした銘柄だけ（期間の後ろで基準を満たす銘柄を入れない、§127）。
++    # 前は上の keep（期間のどこかで一度でも満たした銘柄）をそのまま平均に入れていたので、検証の表（3年ごとの区切り、
++    # 最大で約3年先まで読む）では後で売買代金が増える銘柄が平均に入っていた
++    eligible = tvd[keep].rolling(f"{LIQ_LOOKBACK_DAYS}D").max() >= cfg["universe"]["min_turnover_jpy"]
++    eligible[proxy] = True  # 今まで通り、日経平均の列も 25日線の割合に入れる
+     panel = {k: v[keep].astype("float32") for k, v in panel.items()}
+     if hasattr(store, "split_factor"):
+         panel["split_factor"] = store.split_factor(panel["close"].index, panel["close"].columns)
+ 
+-    ind = compute(panel, proxy, uni.set_index("code")["sector33"])
++    ind = compute(panel, proxy, uni.set_index("code")["sector33"], eligible=eligible)
+     td = tdnet.load(cfg)
+     ev = earnings.combine(earnings.load(cfg), events.earnings_dates(td))
+-    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], panel["close"][proxy].ffill()))
++    ind.update(earnings.wide_features(ev, ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
+     ind.update(events.wide_features(td, ind["close"]))
+     # 比較用の口座「修正好反応」だけが使う列（本番のAIの特徴量には入れない）
+-    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], panel["close"][proxy].ffill()))
++    ind.update(revnet.wide_features(revnet.rows(cfg, td), ind["close"], ind["volume"], data.market_series(panel["close"][proxy])))
+     ind.update(dividends.wide_features(store.load_dividends(codes=list(ind["close"].columns)), ind["close"]))
+     px = ind.get("px_actual", ind["close"])  # 1株あたりの財務の値（報告書の値）は、分割前の実際の株価と比べる
+     ind.update(edinet.wide_features(edinet.load(cfg), px))
+diff --git a/kabuscout/regimes.py b/kabuscout/regimes.py
+index 73a2d61..9980fe2 100644
+--- a/kabuscout/regimes.py
++++ b/kabuscout/regimes.py
+@@ -85,7 +85,7 @@ def market_stress(m: pd.Series) -> pd.Series:
+     """市場の値動きから「平常時と違う」局面を自動判定する（カレンダーに無い未知の急変にも反応）。
+     - 20日の変動率（年率）が30%超、または過去1年の中央値の2倍超
+     - 120日高値から15%以上の下落"""
+-    r = m.pct_change()
++    r = m.pct_change(fill_method=None)  # 最新日に指数が無ければ空のまま（§126）
+     vol = r.rolling(20, min_periods=15).std() * np.sqrt(250)
+     base = vol.rolling(250, min_periods=120).median()
+     dd = m / m.rolling(120, min_periods=60).max() - 1

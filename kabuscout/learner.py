@@ -422,10 +422,12 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     broken = bool(reason)  # 明らかな壊れ（歯止めの線ではなく）
     reason = reason or holdout_guard(best_met, cfg)
     # 全データで再学習して本番モデルに
-    final = fit_models(d, cfg, seeds=seeds) if (not reason or champ is None) else None
-    if final is not None and not reason:
-        reason = broken_reason(final, ho, cfg)
-        broken = bool(reason)
+    # 現役がある日に線・壊れに当たったら final は作らない。未知期間のモデルがすでに壊れている日も作らない（使わないので、時間を省く）
+    final = fit_models(d, cfg, seeds=seeds) if (not reason or (champ is None and not broken)) else None
+    if final is not None:  # 作った final は、線に当たっていても必ず壊れを確かめる（現役が無い日に壊れた final を採用しない、2026-12-19）
+        fb = broken_reason(final, ho, cfg)
+        if fb:
+            reason, broken = (f"{fb}（線: {reason}）" if reason else fb), True
     if reason and champ is not None:  # 歯止め: 現役を残す。線に当たったときは試した日から数え、壊れのときは次の起動ですぐ学び直す
         _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split, broken=broken)
         _record_stats(con, cfg, ds, data_end)

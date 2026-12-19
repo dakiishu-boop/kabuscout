@@ -220,6 +220,71 @@ def test_broken_day_has_no_new_buys_but_exits_still_run(cfg):
     assert "po = dict(buy=False, status=nm[\"status\"]" in src and "bundle = None" in src
 
 
+def _final_q(env, monkeypatch, q_final):
+    """未知期間のモデル（purge_end まで）は plan["q"]、全データの final だけ q_final にする。"""
+    fit0 = learner.fit_models
+    n_all = len(_ds())
+
+    def fit(tr, cfg, **k):
+        m = fit0(tr, cfg, **k)
+        return dict(m, q=q_final) if len(tr) == n_all else m
+    monkeypatch.setattr(learner, "fit_models", fit)
+
+
+@pytest.mark.parametrize("q_final", ["nan", "flat"])
+def test_feature_change_day_guard_line_and_broken_final_uses_no_model(env, monkeypatch, q_final):
+    """穴の修正（2026-12-19）: 現役を残せない日に線に当たっても、final の壊れの検査を飛ばさない。
+    壊れていれば (C) の道: None を返し、壊れの不採用の行を残し、その日の新規の注文は0（損切りは動く）。"""
+    _champion(env, data_end="2021-06-01", feats=["f1"])
+    env["plan"]["q"] = "bad"                                   # 未知期間は線（AUC 0.52）に当たる
+    _final_q(env, monkeypatch, q_final)                        # final は壊れている
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b is None
+    out = learner.LAST_OUTCOME
+    assert out["unusable"] is True and out["broken"] is True and out["adopted"] is False
+    assert "（線:" in out["reason"] and "AUC" in out["reason"]
+    rej = env["con"].execute("SELECT active, metrics FROM models WHERE version LIKE '%-rejected'").fetchall()
+    assert len(rej) == 1 and rej[0][0] == 0 and '"broken": true' in rej[0][1] and "壊れで不採用" in rej[0][1]
+    assert [r[0] for r in _active(env["con"])] == ["champ"]   # 新しいモデルは active にならない
+    assert learner.broken_streak(env["con"]) == 1 and learner.last_tried(env["con"]) == "2021-06-01"
+    nm = pipeline.no_model_outcome(learner.usable(learner.load_active(env["con"], env["cfg"]), env["cfg"]),
+                                   learner.broken_streak(env["con"]), False, None)
+    assert nm is not None
+    test_broken_day_has_no_new_buys_but_exits_still_run(env["cfg"])   # その日の新規の注文は0、保有の損切りは動く
+
+
+def test_feature_change_day_guard_line_and_healthy_final_still_adopts(env, monkeypatch):
+    """線に当たったが final は正常: 今までどおり警告して採用する。"""
+    _champion(env, feats=["f1"])
+    env["plan"]["q"] = "bad"
+    _final_q(env, monkeypatch, "good")
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b is not None and b["version"] != "champ" and learner.LAST_OUTCOME["warning"]
+    assert [r[0] for r in _active(env["con"])] == [b["version"]]
+
+
+def test_champion_day_guard_line_does_not_build_final(env, monkeypatch):
+    """現役がある日に線に当たったら、今までどおり final を作らず、現役を残し、試した日から数える。"""
+    _champion(env)
+    env["plan"]["q"] = "bad"
+    calls = []
+    fit0 = learner.fit_models
+    monkeypatch.setattr(learner, "fit_models", lambda tr, cfg, **k: calls.append(len(tr)) or fit0(tr, cfg, **k))
+    b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
+    assert b["version"] == "champ" and len(calls) == 1 and calls[0] < len(_ds())
+    assert learner.LAST_OUTCOME["broken"] is False and learner.last_tried(env["con"]) == "2021-07-01"
+
+
+def test_broken_holdout_model_with_no_champion_skips_final(env, monkeypatch):
+    """任意の項目: 未知期間のモデルがすでに壊れていて残せる現役も無い日は、final を作らない（時間を省く）。"""
+    env["plan"]["q"] = "nan"
+    calls = []
+    fit0 = learner.fit_models
+    monkeypatch.setattr(learner, "fit_models", lambda tr, cfg, **k: calls.append(len(tr)) or fit0(tr, cfg, **k))
+    assert learner.train(env["con"], env["cfg"], _ds(), "2021-07-01") is None
+    assert len(calls) == 1 and learner.LAST_OUTCOME["unusable"] is True
+
+
 def test_usable_model_means_no_skip():
     assert pipeline.no_model_outcome(True, 3, False, None) is None
     assert pipeline.no_model_outcome(False, 0, False, None) is None  # 壊れていない（モデルが無いだけ）ときは今までどおり

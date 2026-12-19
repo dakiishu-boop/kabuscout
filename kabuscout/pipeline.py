@@ -224,6 +224,71 @@ def proxy_outcome(proxy_ok: bool, final: bool, prev_status: str | None) -> dict:
                      "翌朝 8:45 までに次の起動があれば、そこでもう一度確かめます（届かなければこの日は新規の買いなし）")
 
 
+def no_model_outcome(usable: bool, streak: int, final: bool, prev_status: str | None) -> dict | None:
+    """明らかな壊れで使えるモデルが無い日の扱い（大樹の決定 2026-12-19 の (C)）。使えるなら None。
+    ^N225 が欠けた日（proxy_outcome）と同じ仕組み: 新規の買いだけ見送り、手仕舞い・損切りは動かす。
+    最後の機会（翌朝 7:30 より後）でなければ status=no_model で「その日の分はまだ」とし、後の起動がもう一度学び直して確かめる。
+    2回続けて壊れたら、通知の先頭に「人の手で直す必要あり」と出す。"""
+    if usable or streak <= 0:
+        return None
+    head = "⛔ 人の手で直す必要あり: " if streak >= 2 else ""
+    note = (f"{head}新しい AI のモデルが壊れていて使えず（{streak} 回続けて）、残せる前のモデルも無いため、"
+            "新規の買いを見送りました（手仕舞い・損切りは実行済み）。次の起動ですぐ学び直します")
+    title = "⛔ KabuScout 人の手で直す必要あり（AI のモデルが続けて壊れた）" if streak >= 2 else "⛔ KabuScout AI のモデルが壊れたので新規の買いを見送り"
+    return dict(status="ok" if final else "no_model", notify=streak >= 2 or prev_status != "no_model", note=note, title=title)
+
+
+MORNING_BEFORE = dtime(15, 30)  # これより前の起動で、前の日（以前）の分を処理する起動＝朝の予備（daily.yml の check と同じ 15:30）
+
+
+def retrain_decision(has_model: bool, last_tried: str | None, days: pd.DatetimeIndex, data_date: str, every: int,
+                     forced: bool = False, now: datetime | None = None) -> tuple[bool, str]:
+    """(学び直すか, 見送る理由)。大樹の決定 2026-12-18（§146）:
+    - 数えるのは「最後に学び直しを試した日」（歯止めで採用しなかった日も含む）から。負けや歯止めで毎回学び直さない。
+    - 朝の予備の起動（15:30 JST より前の起動で、前の日の分を処理するもの）では、学び直しの日でも学び直さず、注文を優先して次の起動に回す。
+    - モデルが無いとき・--retrain のときは、いつも学び直す。週末の研究の学び直しはこの関数を通らない（今までどおり必ず）。"""
+    if forced or not has_model:
+        return True, ""
+    since = int((days > pd.Timestamp(last_tried)).sum()) if last_tried else every
+    if since < every:
+        return False, ""
+    now = now or datetime.now(JST)
+    if now.tzinfo is not None:
+        now = now.astimezone(JST)
+    if now.time() < MORNING_BEFORE and now.date() > pd.Timestamp(data_date).date():
+        when = f"最後に試した {last_tried} から {since} 営業日" if last_tried else "前の学び直しでモデルが壊れていた"
+        return False, (f"学び直しの日（{when}）ですが、朝の予備の起動"
+                       f"（{now:%m-%d %H:%M} JST、{data_date} の分）なので学び直さず、注文を優先します。学び直しは次の起動に回します")
+    return True, ""
+
+
+def _train(con, cfg: dict, ds: pd.DataFrame, data_end: str, notify_on: bool) -> dict | None:
+    """learner.train を呼び、歯止めで採用しなかったときはログと通知の先頭に出す（§146）。"""
+    b = learner.train(con, cfg, ds, data_end)
+    out = learner.LAST_OUTCOME
+    if out and out.get("unusable"):  # 通知は run_daily の no_model_outcome がまとめて出す（研究の学び直しのときはここで出す）
+        log.warning("⛔ 新しいモデルが壊れていて使えず、残せる前のモデルもありません: %s", out.get("reason"))
+    elif out and out.get("broken") and not out.get("adopted", True):
+        msg = f"新しいモデルが壊れていたので採用せず、前のモデルを残しました。理由: {out.get('reason')}。次の起動ですぐ学び直します"
+        if learner.broken_streak(con) >= 2:
+            msg = "⛔ 人の手で直す必要あり（続けて壊れた）: " + msg
+        log.warning("⚠️ %s", msg)
+        if notify_on:
+            notify.send_text(cfg, "⚠️ KabuScout 新しいモデルが壊れていたので採用せず", msg)
+        return b
+    if out and out.get("warning"):  # 現役を残せない日（初回・特徴量の構成が変わった）に歯止めに当たったが採用した
+        log.warning("⚠️ %s", out["warning"])
+        if notify_on:
+            notify.send_text(cfg, "⚠️ KabuScout 歯止めに当たったが新しいモデルを採用", out["warning"])
+    if out and not out.get("adopted", True):
+        msg = (f"新しいモデルを採用せず、現役のモデルを残しました。理由: {out.get('reason')}。"
+               f"試した日 {data_end} から数えて、{cfg['learning']['retrain_every_days']} 営業日後に学び直します")
+        log.warning("⚠️ %s", msg)
+        if notify_on:
+            notify.send_text(cfg, "⚠️ KabuScout 歯止め: 新しいモデルを採用せず", msg)
+    return b
+
+
 def params_path(cfg: dict):
     return cfg["data"]["db_path"].parent / "strategy_params.json"
 
@@ -312,12 +377,26 @@ def run_daily(cfg: dict, force: bool = False, retrain: bool = False, notify_on: 
                 (data_date, datetime.now().isoformat(timespec="seconds"), None, "running", None))
     con.commit()
 
-    # ---- 学習（一定営業日ごと、またはモデル未作成時）
+    # ---- 学習（一定営業日ごと、またはモデル未作成時）。数えるのは「最後に学び直しを試した日」から（歯止めで採用しなかった日も含む、§146）
     bundle = learner.load_active(con, cfg)
-    since = int((ind["close"].index > pd.Timestamp(bundle["data_end"])).sum()) if bundle else 0
-    if retrain or bundle is None or since >= cfg["learning"]["retrain_every_days"]:
+    # 明らかな壊れで採用しなかった直後は、試した日から数えず次の起動ですぐ学び直す（大樹の決定 2026-12-19、朝の予備の規則はそのまま）
+    do, why = retrain_decision(bundle is not None, None if learner.broken_streak(con) > 0 else learner.last_tried(con),
+                               ind["close"].index, data_date,
+                               cfg["learning"]["retrain_every_days"], retrain)
+    if why:
+        log.warning("%s", why)
+        if notify_on:
+            notify.send_text(cfg, "⏭ KabuScout 学び直しは次の起動へ", why)
+    if do:
         log.info("再学習中…（学習データ %d 件）", int(ds["complete"].sum()))
-        bundle = learner.train(con, cfg, ds, data_date) or bundle
+        bundle = _train(con, cfg, ds, data_date, notify_on) or bundle
+    nm = no_model_outcome(learner.usable(bundle, cfg), learner.broken_streak(con), final_attempt(cutoff),
+                          done[0] if done else None)
+    if nm:  # 使えるモデルが無い（壊れ、大樹の決定 2026-12-19 の (C)）: ^N225 が欠けた日と同じく、新規の買いだけ見送る
+        bundle = None  # 古い特徴量のモデルでは点を付けない（並びはルールの点だけ。買いは見送るので注文には使わない）
+        log.warning("%s: %s", data_date, nm["note"])  # 通知は、その日のレポートの先頭に理由を出す（^N225 が欠けた日と同じ）
+        po = dict(buy=False, status=nm["status"], notify=po["notify"] or nm["notify"],
+                  note=nm["note"] + (f"／{po['note']}" if po["note"] else ""))
     weights = learner.load_strategy_weights(con)
 
     # ---- 今日の候補
@@ -498,9 +577,9 @@ def run_research(cfg: dict, research: bool = True, trials=None, budget_min=None,
         if ms["adopted"]:
             from .config import load_config
             cfg = load_config()
-    if research:  # 週1回は必ず再学習（新旧モデルの対決は train 内で行う）
+    if research:  # 週1回は必ず再学習（対決はせず毎回採用。歯止めは train の中、§146）
         log.info("再学習中…" + ("（戦略の条件が更新されたため）" if summary and summary["changed"] else ""))
-        learner.train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"))
+        _train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"), notify_on)
     bt = backtest.run(cfg, ds, preds=ms["_preds"] if ms else None)
     if research:  # 地合いによる買い控え（過去ペーパートレードの予測をそのまま使って比較）
         g = rs.gate_search(con, cfg, bt["_preds"], bt["_cal"])
@@ -557,7 +636,7 @@ def _research_ai(cfg: dict, con, ds: pd.DataFrame, pl: pd.DataFrame, cal: pd.Dat
     if sp["adopted"]:
         cfg = load_config()
     if fs["adopted"] or sp["adopted"]:
-        learner.train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"))
+        _train(con, cfg, ds, pl["date"].max().strftime("%Y-%m-%d"), notify_on)
         backtest.run(cfg, ds, preds=preds)
     rj = cfg["data"]["db_path"].parent / "research.json"
     if rj.exists():

@@ -382,6 +382,7 @@ def order_rows(d: pd.DataFrame, order=None) -> pd.DataFrame:
 
 
 def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
+    LAST_OUTCOME.clear()
     lc = cfg["learning"]
     H = plan_horizon(cfg)
     d = ds[ds["complete"]]
@@ -399,43 +400,57 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     tr, ho = d[d["date"] < purge_end], d[d["date"] >= split]
     seeds = int(cfg["learning"].get("seeds", 1))
     models = fit_models(tr, cfg, seeds=seeds)
-    prob, sc = predict(models, ho)
-    best_met = _evaluate(ev(ho), sc, prob)
+    reason = broken_reason(models, ho, cfg)  # 明らかな壊れは成績を測る前に（NaN だと AUC が計算できない）
+    if reason:
+        best_met = dict(auc=float("nan"), daily_top_win=float("nan"), daily_top_ret=float("nan"), base_ret=float("nan"))
+    else:
+        prob, sc = predict(models, ho)
+        best_met = _evaluate(ev(ho), sc, prob)
     log.info("  未知期間: AUC %.3f / 日次上位勝率 %.1f%% / 期待値 %+.2f%%（全体 %+.2f%%）",
              best_met["auc"], best_met["daily_top_win"] * 100, best_met["daily_top_ret"] * 100, best_met["base_ret"] * 100)
 
-    # ---- チャンピオン（現役）との対決：両者にとって未知の期間で比較
+    # ---- 現役との対決はしない（§146、大樹の決定 2026-12-18）。学び直すたびに、全データで学んだ final を採用する。
+    # 上の未知期間の成績は、歯止め（壊れたモデルを入れない）と記録・並べ方（ai_weight）に使う
     champ = load_active(con, cfg)
-    verdict = "初回モデル"
-    if champ is not None and set(champ.get("features") or []) != set(model_features(cfg)):
-        # 特徴量の構成が変わった（コードの修正・研究ループの採用）ときは対決させない。
-        # 外した特徴量が先読みだった場合、旧モデルは比較期間でも先読みの分だけ有利になり、正しい新モデルが入れなくなる
+    verdict = "初回モデル" if champ is None else "毎回採用（対決なし）"
+    if champ is not None and list(champ.get("features") or []) != list(model_features(cfg)):
+        # 特徴量の構成が変わった（コードの修正・研究ループの採用）: 現役は今の特徴量の表では予測できない・誤るおそれがあるので、
+        # 現役が無い（初回）ときと同じ扱いにする。歯止めに当たっても新しいモデルを採用し、警告を出す（大樹の指摘 2026-12-18）
+        log.warning("特徴量の構成が変わったので、現役のモデルは残せません（歯止めに当たっても新しいモデルを採用します）")
         verdict = "特徴量の構成が変わったため最新データで更新"
-    elif champ is not None:
-        window = ho[ho["date"] > pd.Timestamp(champ["data_end"])]
-        try:
-            c_prob, c_sc = bundle_predict(champ, window)
-        except Exception:  # 特徴量の構成が変わった旧モデルは比較不能
-            window = window.iloc[:0]
-        if len(window) >= 300:
-            c_met = _evaluate(ev(window), c_sc, c_prob)
-            n_prob, n_sc = predict(models, window)
-            n_met = _evaluate(ev(window), n_sc, n_prob)
-            if _merit(n_met) < _merit(c_met):
-                log.info("挑戦者が現役に敗北 → 現役モデルを維持")
-                _record_stats(con, cfg, ds, data_end)
-                return champ
-            verdict = f"現役に勝利 (期待値 {n_met['daily_top_ret']:+.2%} vs {c_met['daily_top_ret']:+.2%})"
-        else:
-            verdict = "比較期間不足のため最新データで更新"
-
+        champ = None
+    broken = bool(reason)  # 明らかな壊れ（歯止めの線ではなく）
+    reason = reason or holdout_guard(best_met, cfg)
     # 全データで再学習して本番モデルに
-    final = fit_models(d, cfg, seeds=seeds)
+    # 現役がある日に線・壊れに当たったら final は作らない。未知期間のモデルがすでに壊れている日も作らない（使わないので、時間を省く）
+    final = fit_models(d, cfg, seeds=seeds) if (not reason or (champ is None and not broken)) else None
+    if final is not None:  # 作った final は、線に当たっていても必ず壊れを確かめる（現役が無い日に壊れた final を採用しない、2026-12-19）
+        fb = broken_reason(final, ho, cfg)
+        if fb:
+            reason, broken = (f"{fb}（線: {reason}）" if reason else fb), True
+    if reason and champ is not None:  # 歯止め: 現役を残す。線に当たったときは試した日から数え、壊れのときは次の起動ですぐ学び直す
+        _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split, broken=broken)
+        _record_stats(con, cfg, ds, data_end)
+        return champ
+    if reason and broken:  # 残せる現役が無い（初回・特徴量の構成が変わった）日の明らかな壊れ: 使わない（大樹の決定 2026-12-19 の (C)）。
+        # pipeline がその日の新規の買いを見送る。次の起動ですぐ学び直す
+        _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split, broken=True, unusable=True)
+        _record_stats(con, cfg, ds, data_end)
+        return None
+    warning = ""
+    if reason:  # 現役が無い（初回・特徴量の構成が変わった）日に歯止めの線に当たった: 止めると AI 無しになるので、採用して警告する
+        warning = f"歯止めに当たったが、残せる現役のモデルが無いので採用しました（{verdict}）: {reason}"
+        log.warning("⚠️ %s", warning)
+        verdict += f"（歯止めに当たったが採用: {reason}）"
     sample = ho.sample(min(4000, len(ho)), random_state=0)
     feats = model_features(cfg)
-    pi = permutation_importance((models["members"][0] if "members" in models else models)["win"], sample[feats], sample["label"],
-                                n_repeats=3, random_state=0, scoring="roc_auc")
-    imp = sorted(zip(feats, pi.importances_mean), key=lambda t: -t[1])[:12]
+    try:
+        pi = permutation_importance((models["members"][0] if "members" in models else models)["win"], sample[feats], sample["label"],
+                                    n_repeats=3, random_state=0, scoring="roc_auc")
+        imp = sorted(zip(feats, pi.importances_mean), key=lambda t: -t[1])[:12]
+    except Exception as e:  # 壊れたモデルを初回だけ採用したときなど。重要度は記録だけなので止めない
+        log.warning("特徴量の重要度を計算できませんでした: %s", e)
+        imp = []
 
     auc = best_met["auc"]
     # 並べ方は過去ペーパートレードと同じ「AIの評価だけ」。AIとルールを混ぜると年率・最大下落とも悪化した
@@ -456,7 +471,96 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
     con.commit()
     _record_stats(con, cfg, ds, data_end)
     log.info("新モデル v%s 採用: AUC %.3f, %s", version, auc, verdict)
+    LAST_OUTCOME.update(adopted=True, reason="", version=version, warning=warning)
     return bundle
+
+
+# 歯止めの線（未知期間の AUC がこれ未満なら採用しない）。大樹の決定 2026-12-18（§146）。config の learning.min_holdout_auc があればそちら。
+# 根拠: 本番の運用中のモデル18本（10/22〜12/13）の未知期間の AUC は 0.533〜0.543、立ち上げの最初の1本は 0.520。
+# 0.50 は甘すぎ、0.53 はふつうの揺れで止まるおそれ。アンサンブル（10本）を入れたら AUC の幅を見て見直す。
+MIN_HOLDOUT_AUC = 0.52
+LAST_OUTCOME: dict = {}  # 直近の train の結果（pipeline が通知に使う）: adopted / reason / version
+
+
+def holdout_guard(met: dict, cfg: dict) -> str:
+    """未知期間の成績がひどいときの理由（空文字なら問題なし）。"""
+    line = float(cfg["learning"].get("min_holdout_auc", MIN_HOLDOUT_AUC))
+    auc = met.get("auc")
+    if auc is None or not np.isfinite(auc):
+        return "未知期間の AUC が計算できない"
+    if auc < line:
+        return f"未知期間の AUC {auc:.3f} が線 {line:.2f} より下"
+    return ""
+
+
+def broken_reason(models: dict, df: pd.DataFrame, cfg: dict) -> str:
+    """明らかな壊れ（線に関係なく採用しない）: 特徴量の数が合わない・予測できない・NaN を含む・すべて同じ値。"""
+    feats = model_features(cfg)
+    if list(models.get("features") or []) != list(feats):
+        return f"特徴量の数が合わない（モデル {len(models.get('features') or [])}、今の設定 {len(feats)}）"
+    sample = df.sample(min(4000, len(df)), random_state=0) if len(df) else df
+    if not len(sample):
+        return "確かめる行が無い"
+    try:
+        prob, sc = predict(models, sample)
+    except Exception as e:
+        return f"予測できない（{type(e).__name__}: {e}）"
+    prob, sc = np.asarray(prob, dtype=float), np.asarray(sc, dtype=float)
+    if not (np.isfinite(prob).all() and np.isfinite(sc).all()):
+        return "予測に NaN（または無限大）を含む"
+    if np.nanstd(prob) == 0:
+        return "予測がすべて同じ値"
+    return ""
+
+
+def _record_rejected(con, cfg, data_end, n_train, met, reason, seeds, split, broken=False, unusable=False):
+    """歯止めで採用しなかった試しを models の表に active=0 で残す（ファイルは作らない。表はバックアップに入る）。
+    線に当たったときは、次の学び直しの日をこの行の data_end（試した日）から数える（last_tried）。
+    明らかな壊れ（broken）のときは数えず、次の起動ですぐ学び直す（大樹の決定 2026-12-19）。"""
+    version = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y%m%d-%H%M") + "-rejected"
+    met = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in met.items()}
+    met = dict(met, verdict=f"{'壊れで' if broken else '歯止めで'}不採用: {reason}", rejected=True, broken=bool(broken),
+               unusable=bool(unusable), train_n=int(n_train), holdout_from=str(split)[:10], seeds=seeds)
+    con.execute("INSERT OR REPLACE INTO models VALUES (?,?,?,?,?,?,?,0)",
+                (version, datetime.now().isoformat(timespec="seconds"), data_end, int(n_train),
+                 json.dumps(model_params(cfg)), json.dumps(met, ensure_ascii=False), ""))
+    con.commit()
+    if unusable:
+        log.warning("⛔ 壊れ: 新しいモデルを使わず（残せる現役も無い）、その日の新規の買いを見送ります（%s）。次の起動ですぐ学び直します", reason)
+    elif broken:
+        log.warning("⚠️ 壊れ: 新しいモデルを採用せず、現役を残しました（%s）。次の起動ですぐ学び直します", reason)
+    else:
+        log.warning("⚠️ 歯止め: 新しいモデルを採用せず、現役を残しました（%s）。試した日 %s から数えて次に学び直します", reason, data_end)
+    LAST_OUTCOME.update(adopted=False, reason=reason, version=version, broken=bool(broken), unusable=bool(unusable))
+
+
+def _is_broken(metrics_json: str) -> bool:
+    try:
+        return bool(json.loads(metrics_json or "{}").get("broken"))
+    except ValueError:
+        return False
+
+
+def last_tried(con) -> str | None:
+    """最後に学び直しを試した日（採用したか・線で不採用かによらない、models の表の data_end の最大）。
+    明らかな壊れで不採用にした試しは数えない（次の起動ですぐ学び直すため、大樹の決定 2026-12-19）。"""
+    days = [r[0] for r in con.execute("SELECT data_end, metrics FROM models").fetchall() if not _is_broken(r[1])]
+    return max(days) if days else None
+
+
+def broken_streak(con) -> int:
+    """直近から続けて「明らかな壊れ」で不採用にした試しの回数（学んだ時刻の新しい順）。"""
+    n = 0
+    for (m,) in con.execute("SELECT metrics FROM models ORDER BY trained_at DESC, version DESC").fetchall():
+        if not _is_broken(m):
+            break
+        n += 1
+    return n
+
+
+def usable(bundle: dict | None, cfg: dict) -> bool:
+    """今の特徴量の表で使えるモデルか（特徴量の構成が変わった古いモデルは使わない）。"""
+    return bundle is not None and list(bundle.get("features") or []) == list(model_features(cfg))
 
 
 def _record_stats(con, cfg, ds, data_end):

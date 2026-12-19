@@ -486,7 +486,7 @@ function renderAI() {
     <div class="card kpi"><div class="k">上位推奨の期待値（コスト控除前）</div><div class="v ${cls(m.daily_top_ret)}">${pct(m.daily_top_ret, 2)}</div><div class="s">全シグナル平均 ${pct(m.base_ret, 2)}</div></div>
     <div class="card kpi"><div class="k">学習データ</div><div class="v">${(act.n_train || 0).toLocaleString()}件</div><div class="s">モデル v${esc(act.version)}</div></div>
   </div>
-  <p class="small muted">成績は「学習に使っていない期間（${esc(m.holdout_from || "")}〜）」で測ったもの（取引コスト控除前。0.2%/往復を引くと研究ループの数字と同じ基準）。5営業日ごとに再学習し、新旧モデルを未知の期間で対決させて勝った方を採用しています。判定: ${esc(m.verdict || "")}</p>
+  <p class="small muted">成績は「学習に使っていない期間（${esc(m.holdout_from || "")}〜）」で測ったもの（取引コスト控除前。0.2%/往復を引くと研究ループの数字と同じ基準）。5営業日ごとに学び直し、学び直すたびに新しいモデルを採用しています（未知の期間の AUC が 0.52 未満なら採用せず、前のモデルを残して通知します）。判定: ${esc(m.verdict || "")}</p>
   ${m.targets ? `<p class="small muted">AIは3つの見方で学習し、その日の候補の中での順位を平均して並べています: ①勝ちやすさ（利確ラインに先に届くか） ②実際に使う売買ルールでの手取りリターン ③その日の候補の中での順位。
     1つだけで学ぶと特定の年に頼った成績になりやすく、平均すると過去ペーパートレードの最大下落が約半分になりました。「${esc(DATA.prob_name || "先着率")}」は①の値（共通ルールでの確率。銘柄ごとの利確・損切とは別ルール）、「予想リターン」は②の値（コスト引き）です。</p>` : ""}`;
   if (m.importance && m.importance.length) {

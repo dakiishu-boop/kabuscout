@@ -154,18 +154,125 @@ def test_research_retrain_adopts_even_with_recent_try(env):
     assert b["version"] != "champ" and learner.LAST_OUTCOME["adopted"] is True
 
 
-@pytest.mark.parametrize("q", ["bad", "nan"])
-def test_feature_change_day_never_keeps_the_old_champion(env, q):
-    """特徴量の構成が変わった日は、歯止めに当たっても古い特徴量の現役を残さない（初回と同じ扱い: 採用して警告）。
-    明らかな壊れ（NaN）のときもいまは採用して警告する（どうするかは大樹が決める、§146 の案）。"""
+def test_feature_change_day_with_guard_line_adopts_with_warning(env):
+    """特徴量の構成が変わった日は、歯止めの線に当たっても古い特徴量の現役を残さない（初回と同じ扱い: 採用して警告）。"""
     _champion(env, feats=["f1"])                      # 現役は古い特徴量（f1 だけ）
-    env["plan"]["q"] = q
+    env["plan"]["q"] = "bad"
     b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
     assert b["version"] != "champ"
     assert [r[0] for r in _active(env["con"])] == [b["version"]]
     assert b["metrics"]["verdict"].startswith("特徴量の構成が変わったため最新データで更新")
     assert learner.LAST_OUTCOME["adopted"] is True and learner.LAST_OUTCOME["warning"]
     assert env["sent"] and env["sent"][0][0].startswith("⚠️ KabuScout 歯止めに当たったが新しいモデルを採用")
+
+
+@pytest.mark.parametrize("q", ["nan", "flat"])
+def test_feature_change_day_with_breakage_uses_no_model(env, q):
+    """大樹の決定 2026-12-19 の (C): 特徴量が変わった日（または初回）に明らかな壊れ → そのモデルを使わない。
+    古い特徴量の現役も使わない（active は変えない）。壊れの試しは「試した日」に数えない。"""
+    _champion(env, data_end="2021-06-01", feats=["f1"])
+    env["plan"]["q"] = q
+    b = pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-01", notify_on=True)
+    assert b is None
+    assert learner.LAST_OUTCOME["unusable"] is True and learner.LAST_OUTCOME["adopted"] is False
+    rej = env["con"].execute("SELECT active, metrics FROM models WHERE version LIKE '%-rejected'").fetchall()
+    assert len(rej) == 1 and rej[0][0] == 0 and "壊れで不採用" in rej[0][1]
+    assert learner.broken_streak(env["con"]) == 1
+    assert learner.last_tried(env["con"]) == "2021-06-01"   # 壊れの試しは数えない
+    bundle = learner.load_active(env["con"], env["cfg"])    # 残っているのは古い特徴量の現役だけ
+    assert not learner.usable(bundle, env["cfg"])
+    nm = pipeline.no_model_outcome(learner.usable(bundle, env["cfg"]), learner.broken_streak(env["con"]), False, None)
+    assert nm["status"] == "no_model" and nm["notify"] and "新規の買いを見送りました" in nm["note"]
+    assert not nm["note"].startswith("⛔ 人の手で直す必要あり")
+
+
+def test_initial_day_with_breakage_uses_no_model(env):
+    env["plan"]["q"] = "nan"
+    assert learner.train(env["con"], env["cfg"], _ds(), "2021-07-01") is None
+    assert learner.LAST_OUTCOME["unusable"] is True and _active(env["con"]) == []
+
+
+def test_broken_day_has_no_new_buys_but_exits_still_run(cfg):
+    """壊れの日（使えるモデルが無い）: ^N225 が欠けた日と同じ仕組みで、新規の注文は 0、保有の損切りは動く。"""
+    from kabuscout import db, paper
+    from tests.test_proxy_missing import CODE, _pick, _stop_days, idx
+    con = db.connect(cfg["data"]["db_path"])
+    cfg["labeling"]["stop_mode"] = "intraday"
+    con.execute("INSERT INTO paper_positions(signal_date,code,name,atr,tp_atr,sl_atr,horizon,capital,status) "
+                "VALUES (?,?,'テスト',30.0,2.0,1.0,10,1000000,'pending')", (idx[0].strftime("%Y-%m-%d"), CODE))
+    con.execute("INSERT INTO signals(date,code,close) VALUES (?,?,?)", (idx[0].strftime("%Y-%m-%d"), CODE, 1500.0))
+    con.commit()
+    nm = pipeline.no_model_outcome(False, 1, False, None)
+    po = dict(buy=False, status=nm["status"], notify=nm["notify"], note=nm["note"])  # run_daily と同じ上書き
+    for i in range(0, 6):
+        ind = {k: v.iloc[: i + 1] for k, v in _stop_days(i).items()}
+        ind["mkt_dev75"] = ind["close"] * 0 + 0.01
+        ind["mkt_ret20"] = ind["mkt_dev75"]
+        top = _pick() if i == 5 else _pick().iloc[0:0]
+        buy = top if po["buy"] else top.iloc[0:0]
+        paper.step(con, cfg, ind, buy, idx[i])
+    pos = pd.read_sql("SELECT * FROM paper_positions ORDER BY id", con)
+    held = pos[pos["code"] == CODE].iloc[0]
+    assert (held["status"], held["reason"]) == ("closed", "損切")  # 損切りは動く
+    assert len(pos[pos["signal_date"] == idx[5].strftime("%Y-%m-%d")]) == 0  # 新規の注文なし
+    src = inspect.getsource(pipeline.run_daily)                   # run_daily が壊れの日に買いを止め、古いモデルで点を付けない
+    assert "nm = no_model_outcome(learner.usable(bundle, cfg)" in src
+    assert "po = dict(buy=False, status=nm[\"status\"]" in src and "bundle = None" in src
+
+
+def test_usable_model_means_no_skip():
+    assert pipeline.no_model_outcome(True, 3, False, None) is None
+    assert pipeline.no_model_outcome(False, 0, False, None) is None  # 壊れていない（モデルが無いだけ）ときは今までどおり
+
+
+def test_next_run_retrains_right_after_breakage(env):
+    """壊れで採用しなかったときだけ、試した日から数えず次の起動ですぐ学び直す（朝の予備の規則はそのまま）。"""
+    _champion(env, data_end="2021-06-28")
+    env["plan"]["q"] = "nan"
+    b = learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")   # 壊れ → 現役を残す
+    assert b["version"] == "champ" and learner.LAST_OUTCOME["broken"] is True
+    con = env["con"]
+    days = pd.bdate_range("2021-06-25", "2021-07-20")
+    d = "2021-07-02"                                                   # 翌営業日の夕方の起動
+    lt = None if learner.broken_streak(con) > 0 else learner.last_tried(con)   # run_daily と同じ渡し方
+    assert pipeline.retrain_decision(True, lt, days[days <= d], d, 5, now=datetime(2021, 7, 2, 16, 47)) == (True, "")
+    do, why = pipeline.retrain_decision(True, lt, days[days <= d], d, 5, now=datetime(2021, 7, 3, 8, 17))
+    assert do is False and "壊れていた" in why                        # 朝の予備では学び直さない
+    assert "None if learner.broken_streak(con) > 0 else learner.last_tried(con)" in inspect.getsource(pipeline.run_daily)
+    # 線に当たった不採用（壊れではない）は今までどおり、試した日から数える
+    env["plan"]["q"] = "bad"
+    learner.train(con, env["cfg"], _ds(), "2021-07-02")
+    assert learner.broken_streak(con) == 0 and learner.last_tried(con) == "2021-07-02"
+
+
+def test_two_breakages_in_a_row_ask_for_a_human(env, monkeypatch):
+    """2回続けて壊れたら見送りを続け、通知の先頭に「人の手で直す必要あり」。"""
+    import time
+    env["plan"]["q"] = "nan"
+    learner.train(env["con"], env["cfg"], _ds(), "2021-07-01")
+    time.sleep(1.1)                                                    # trained_at を秒で分ける
+    monkeypatch.setattr(learner, "datetime", _Later)
+    learner.train(env["con"], env["cfg"], _ds(), "2021-07-02")
+    assert learner.broken_streak(env["con"]) == 2
+    nm = pipeline.no_model_outcome(False, 2, False, "no_model")
+    assert nm["note"].startswith("⛔ 人の手で直す必要あり") and nm["notify"]
+    assert pipeline.no_model_outcome(False, 2, True, "no_model")["status"] == "ok"   # 最後の機会では「処理済み」として終える
+    # 現役が残っているときの壊れ（2回目）も、通知の先頭に出す
+    _champion(env)
+    learner.train(env["con"], env["cfg"], _ds(), "2021-07-05")
+    env["sent"].clear()
+    pipeline._train(env["con"], env["cfg"], _ds(), "2021-07-06", notify_on=True)
+    assert env["sent"] and env["sent"][0][1].startswith("⛔ 人の手で直す必要あり")
+
+
+class _Later(datetime):
+    """rejected の version（分の単位）が重ならないように、学んだ時刻を1分ずつ進める。"""
+    _n = 0
+
+    @classmethod
+    def now(cls, tz=None):
+        cls._n += 1
+        return datetime.now(tz) + pd.Timedelta(minutes=cls._n)
 
 
 def test_feature_change_without_guard_is_adopted_quietly(env):

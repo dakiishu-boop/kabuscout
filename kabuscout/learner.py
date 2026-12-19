@@ -419,18 +419,24 @@ def train(con, cfg: dict, ds: pd.DataFrame, data_end: str) -> dict | None:
         log.warning("特徴量の構成が変わったので、現役のモデルは残せません（歯止めに当たっても新しいモデルを採用します）")
         verdict = "特徴量の構成が変わったため最新データで更新"
         champ = None
+    broken = bool(reason)  # 明らかな壊れ（歯止めの線ではなく）
     reason = reason or holdout_guard(best_met, cfg)
     # 全データで再学習して本番モデルに
     final = fit_models(d, cfg, seeds=seeds) if (not reason or champ is None) else None
     if final is not None and not reason:
         reason = broken_reason(final, ho, cfg)
-    if reason and champ is not None:  # 歯止め: 現役を残す。試した日は記録して、次の学び直しはそこから数える
-        _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split)
+        broken = bool(reason)
+    if reason and champ is not None:  # 歯止め: 現役を残す。線に当たったときは試した日から数え、壊れのときは次の起動ですぐ学び直す
+        _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split, broken=broken)
         _record_stats(con, cfg, ds, data_end)
         return champ
+    if reason and broken:  # 残せる現役が無い（初回・特徴量の構成が変わった）日の明らかな壊れ: 使わない（大樹の決定 2026-12-19 の (C)）。
+        # pipeline がその日の新規の買いを見送る。次の起動ですぐ学び直す
+        _record_rejected(con, cfg, data_end, len(d), best_met, reason, seeds, split, broken=True, unusable=True)
+        _record_stats(con, cfg, ds, data_end)
+        return None
     warning = ""
-    if reason:  # 現役が無い（初回・特徴量の構成が変わった）ときは、止めると AI 無しになるので、そのまま採用して警告する
-        # 明らかな壊れ（NaN・すべて同じ値など）のときもいまは採用する。どうするかは大樹が決める（§146 の案）
+    if reason:  # 現役が無い（初回・特徴量の構成が変わった）日に歯止めの線に当たった: 止めると AI 無しになるので、採用して警告する
         warning = f"歯止めに当たったが、残せる現役のモデルが無いので採用しました（{verdict}）: {reason}"
         log.warning("⚠️ %s", warning)
         verdict += f"（歯止めに当たったが採用: {reason}）"
@@ -505,24 +511,54 @@ def broken_reason(models: dict, df: pd.DataFrame, cfg: dict) -> str:
     return ""
 
 
-def _record_rejected(con, cfg, data_end, n_train, met, reason, seeds, split):
+def _record_rejected(con, cfg, data_end, n_train, met, reason, seeds, split, broken=False, unusable=False):
     """歯止めで採用しなかった試しを models の表に active=0 で残す（ファイルは作らない。表はバックアップに入る）。
-    次の学び直しの日は、この行の data_end（試した日）から数える（last_tried）。"""
+    線に当たったときは、次の学び直しの日をこの行の data_end（試した日）から数える（last_tried）。
+    明らかな壊れ（broken）のときは数えず、次の起動ですぐ学び直す（大樹の決定 2026-12-19）。"""
     version = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y%m%d-%H%M") + "-rejected"
-    met = dict(met, verdict=f"歯止めで不採用: {reason}", rejected=True, train_n=int(n_train), holdout_from=str(split)[:10],
-               seeds=seeds)
+    met = {k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in met.items()}
+    met = dict(met, verdict=f"{'壊れで' if broken else '歯止めで'}不採用: {reason}", rejected=True, broken=bool(broken),
+               unusable=bool(unusable), train_n=int(n_train), holdout_from=str(split)[:10], seeds=seeds)
     con.execute("INSERT OR REPLACE INTO models VALUES (?,?,?,?,?,?,?,0)",
                 (version, datetime.now().isoformat(timespec="seconds"), data_end, int(n_train),
                  json.dumps(model_params(cfg)), json.dumps(met, ensure_ascii=False), ""))
     con.commit()
-    log.warning("⚠️ 歯止め: 新しいモデルを採用せず、現役を残しました（%s）。試した日 %s から数えて次に学び直します", reason, data_end)
-    LAST_OUTCOME.update(adopted=False, reason=reason, version=version)
+    if unusable:
+        log.warning("⛔ 壊れ: 新しいモデルを使わず（残せる現役も無い）、その日の新規の買いを見送ります（%s）。次の起動ですぐ学び直します", reason)
+    elif broken:
+        log.warning("⚠️ 壊れ: 新しいモデルを採用せず、現役を残しました（%s）。次の起動ですぐ学び直します", reason)
+    else:
+        log.warning("⚠️ 歯止め: 新しいモデルを採用せず、現役を残しました（%s）。試した日 %s から数えて次に学び直します", reason, data_end)
+    LAST_OUTCOME.update(adopted=False, reason=reason, version=version, broken=bool(broken), unusable=bool(unusable))
+
+
+def _is_broken(metrics_json: str) -> bool:
+    try:
+        return bool(json.loads(metrics_json or "{}").get("broken"))
+    except ValueError:
+        return False
 
 
 def last_tried(con) -> str | None:
-    """最後に学び直しを試した日（採用したかどうかによらない、models の表の data_end の最大）。"""
-    row = con.execute("SELECT MAX(data_end) FROM models").fetchone()
-    return row[0] if row else None
+    """最後に学び直しを試した日（採用したか・線で不採用かによらない、models の表の data_end の最大）。
+    明らかな壊れで不採用にした試しは数えない（次の起動ですぐ学び直すため、大樹の決定 2026-12-19）。"""
+    days = [r[0] for r in con.execute("SELECT data_end, metrics FROM models").fetchall() if not _is_broken(r[1])]
+    return max(days) if days else None
+
+
+def broken_streak(con) -> int:
+    """直近から続けて「明らかな壊れ」で不採用にした試しの回数（学んだ時刻の新しい順）。"""
+    n = 0
+    for (m,) in con.execute("SELECT metrics FROM models ORDER BY trained_at DESC, version DESC").fetchall():
+        if not _is_broken(m):
+            break
+        n += 1
+    return n
+
+
+def usable(bundle: dict | None, cfg: dict) -> bool:
+    """今の特徴量の表で使えるモデルか（特徴量の構成が変わった古いモデルは使わない）。"""
+    return bundle is not None and list(bundle.get("features") or []) == list(model_features(cfg))
 
 
 def _record_stats(con, cfg, ds, data_end):

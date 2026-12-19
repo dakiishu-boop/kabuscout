@@ -1,0 +1,114 @@
+# クラウド（GitHub Actions・Linux x86_64・Python 3.11）用の lock。JOURNAL §147。
+# 入れ方: pip install --require-hashes -r requirements.lock
+#   版とファイルの sha256 が全部ここで決まるので、PyPI に新しい版が出ても、人が PR で上げるまで本番には入らない。
+#   ここに無いもの・ハッシュが合わないものがあれば、pip はインストールの段階で止まる（黙って別の版を入れない）。
+# 中身: 2026-12-18 の daily の screen ジョブ（run 50250990279・job 154986114669）が
+#   `pip install -r requirements.txt` で実際に入れた35個と、そのときのファイル名（wheel）そのまま。
+#   ハッシュは PyPI の JSON API（pypi.org/pypi/<名前>/<版>/json）にあるそのファイルの sha256。
+# 手元の Mac（Python 3.9）は今まで通り requirements.txt を使う（このファイルは Mac では入らない wheel だけを指している）。
+# 更新のしかた: docs/RESTORE.md の「ライブラリの版（lock）」。決まった時期に PR で上げる。手で版だけ書き換えない。
+beautifulsoup4==4.15.0 \
+    --hash=sha256:d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9
+    # beautifulsoup4-4.15.0-py3-none-any.whl
+certifi==2026.11.20 \
+    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+    # certifi-2026.11.20-py3-none-any.whl
+cffi==2.1.1 \
+    --hash=sha256:34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632
+    # cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+charset-normalizer==3.5.3 \
+    --hash=sha256:2a6f937e0b70133d1f826d0a253331b6fe1a4c874808cc12e16f2fb8177042f4
+    # charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+curl-cffi==0.13.0 \
+    --hash=sha256:8eb4083371bbb94e9470d782de235fb5268bf43520de020c9e5e6be8f395443f
+    # curl_cffi-0.13.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+et-xmlfile==2.0.0 \
+    --hash=sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa
+    # et_xmlfile-2.0.0-py3-none-any.whl
+frozendict==2.5.1 \
+    --hash=sha256:b6e602e286b912beca1e12615f50eda6c74646b440c8cfde34221adee6c98c5e
+    # frozendict-2.5.1-py3-none-any.whl
+idna==3.22 \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+    # idna-3.22-py3-none-any.whl
+joblib==1.5.3 \
+    --hash=sha256:5fc3c5039fc5ca8c0276333a188bbd59d6b7ab37fe6632daa76bc7f9ec18e713
+    # joblib-1.5.3-py3-none-any.whl
+jpholiday==1.0.3 \
+    --hash=sha256:abe5f0191f27a88623a33aaaa7cd04035886b5d7adb41a42eaeba0e721dc1982
+    # jpholiday-1.0.3-py3-none-any.whl
+lxml==6.2.1 \
+    --hash=sha256:e00bf11565ee75e55d552e80bb59b9691bdaa91f7b9bf8d5bec2c41910c286bc
+    # lxml-6.2.1-cp311-cp311-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl
+multitasking==0.0.13 \
+    --hash=sha256:ec9243af140c67bfe52dc98d7173c294512735a88e8425c458b250db99dc2b48
+    # multitasking-0.0.13-py3-none-any.whl
+numpy==2.0.2 \
+    --hash=sha256:13e689d772146140a252c3a28501da66dfecd77490b498b168b501835041f951
+    # numpy-2.0.2-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+openpyxl==3.1.5 \
+    --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2
+    # openpyxl-3.1.5-py2.py3-none-any.whl
+pandas==2.3.3 \
+    --hash=sha256:b98560e98cb334799c0b07ca7967ac361a47326e9b4e5a7dfb5ab2b1c9d35a1b
+    # pandas-2.3.3-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl
+peewee==4.5.3 \
+    --hash=sha256:4c5db9d2a3c4ae9a5725b229c29af51dbd063193f3a6c03b837974a90e44548c
+    # peewee-4.5.3-py3-none-any.whl
+platformdirs==4.16.0 \
+    --hash=sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18
+    # platformdirs-4.16.0-py3-none-any.whl
+protobuf==7.37.0 \
+    --hash=sha256:b711b8fea9ed92527a2239b1fc22b6f70a05ef1d58ff602d4698e35f10b271c7
+    # protobuf-7.37.0-cp310-abi3-manylinux2014_x86_64.whl
+pyarrow==21.0.0 \
+    --hash=sha256:40ebfcb54a4f11bcde86bc586cbd0272bac0d516cfa539c799c2453768477569
+    # pyarrow-21.0.0-cp311-cp311-manylinux_2_28_x86_64.whl
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+    # pycparser-3.12-py3-none-any.whl
+pypdf==7.4.1 \
+    --hash=sha256:0704ea479dc0c794e559dfc90fa0855abf13b92dc3a8c67ceef09b77b822391a
+    # pypdf-7.4.1-py3-none-any.whl
+python-dateutil==4.0.0 \
+    --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
+    # python_dateutil-4.0.0-py3-none-any.whl
+pytz==2026.6 \
+    --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
+    # pytz-2026.6-py2.py3-none-any.whl
+PyYAML==6.0.5 \
+    --hash=sha256:de71486f7196b2a0300b1df9688baefd98f4795ef18d9b67d0b284a62bec6fae
+    # pyyaml-6.0.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+requests==2.34.2 \
+    --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+    # requests-2.34.2-py3-none-any.whl
+scikit-learn==1.6.1 \
+    --hash=sha256:25fc636bdaf1cc2f4a124a116312d837148b5e10872147bdaf4887926b8c03d8
+    # scikit_learn-1.6.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+scipy==1.17.1 \
+    --hash=sha256:43af8d1f3bea642559019edfe64e9b11192a8978efbd1539d7bc2aaa23d92de4
+    # scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+soupsieve==4.1.5 \
+    --hash=sha256:dc826c879da19a5f4bac5bc326dbf02972eaae9fb63da33737ffa176112e073e
+    # soupsieve-4.1.5-py3-none-any.whl
+threadpoolctl==3.8.0 \
+    --hash=sha256:f1b49c82704d50f13ffae019c727b0fa4f6791a58f48f06a09c45face1be66da
+    # threadpoolctl-3.8.0-py3-none-any.whl
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+    # typing_extensions-4.16.0-py3-none-any.whl
+tzdata==2026.6 \
+    --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+    # tzdata-2026.6-py2.py3-none-any.whl
+urllib3==2.8.1 \
+    --hash=sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435
+    # urllib3-2.8.1-py3-none-any.whl
+websockets==17.4 \
+    --hash=sha256:cebad8f4796248b91fc2168515e507e5cb6b663a32befd09f3b1e7920acdcb1a
+    # websockets-17.4-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+xlrd==2.0.2 \
+    --hash=sha256:ea762c3d29f4cca48d82df517b6d89fbce4db3107f9d78713e48cd321d5c9aa9
+    # xlrd-2.0.2-py2.py3-none-any.whl
+yfinance==1.2.0 \
+    --hash=sha256:1c27d1ebfc6275f476721cc6dba035a49d0cf9a806d6aa1785c9e10cf8a610d8
+    # yfinance-1.2.0-py2.py3-none-any.whl

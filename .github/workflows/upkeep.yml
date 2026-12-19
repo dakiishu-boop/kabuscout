@@ -53,11 +53,14 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-upkeep.lock
       # 本番の失敗が「ライブラリが入らない」ときは同じところで落ちるので、そのときは知らせるのに要る分だけ入れる（修復は試さない）
       - name: Install
         id: install
         run: |
-          if pip install -r requirements.txt packaging; then echo "full=true" >> "$GITHUB_OUTPUT"
+          if pip install --require-hashes -r requirements.lock -r requirements-upkeep.lock; then echo "full=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::requirements.txt が入らないので、失敗を知らせるのに要る分だけ入れる"
             pip install numpy pandas requests pyyaml jpholiday packaging
@@ -93,7 +96,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt packaging
+          cache-dependency-path: |
+            requirements.lock
+            requirements-upkeep.lock
+      - run: pip install --require-hashes -r requirements.lock -r requirements-upkeep.lock
       # AI の効きの見張りに過去ペーパートレード（backtest.json）を使う。読むだけで、保存はしない
       - uses: actions/cache/restore@v5
         with:

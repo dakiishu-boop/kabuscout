@@ -1,6 +1,6 @@
 # 研究用（作業ブランチだけ・読むだけ）。大樹の指示 2026-12-22: 前の晩の注文だけでペーパーの売買を再現できるか（§153）。
 # 事前の取り決め: research/manual_orders/PLAN.md（結果を見る前に commit）。
-# 土台: 9f6709f＋fix127.patch（予測を作った run 49069971583 と同じ）。キャッシュは読むだけで、無ければ止まる（替えない）。
+# 土台: 9f6709f＋fix127.patch（予測を作った run 49069971583 と同じ）。キャッシュは読むだけ（保存しない）で、無ければ止まる。
 # 順番: smoke（2組で P の一致だけを確かめる）→ groups（100組）→ report（判定）。前が落ちたら次は動かない。
 name: lab-manual
 
@@ -16,7 +16,8 @@ permissions:
 env:
   BASE_SHA: 9f6709fe75ab0daff29b5bd56c3be4a5a3cd6d75
   ENS_SHA: 5de849b84dc53e4ebbab097282cefd3c36476511  # 3本・10本の比較の結果（ensemble_lab.py・組・P の相手）
-  CACHE_KEY: kabuscout-data-47774660130
+  CACHE_KEY: kabuscout-data-50250990279  # 47774660130 が消えたので、大樹の決定で代わりに使う（PLAN.md の追記）
+  LAST_DAY: "2026-12-07"
   PREP_RUN: "48002434385"
   PRED_RUN: "49069971583"
   PYTHONWARNINGS: ignore
@@ -54,6 +55,8 @@ jobs:
       - run: pip install --require-hashes -r requirements.lock
       - uses: actions/cache/restore@v5
         with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/manual_orders.py cut data/prices "$LAST_DAY"
+        env: {MO_ALLOW_CUT: "1"}
       - uses: actions/download-artifact@v4
         with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v4
@@ -102,6 +105,8 @@ jobs:
       - run: pip install --require-hashes -r requirements.lock
       - uses: actions/cache/restore@v5
         with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/manual_orders.py cut data/prices "$LAST_DAY"
+        env: {MO_ALLOW_CUT: "1"}
       - uses: actions/download-artifact@v4
         with: {name: m127-after-prep, path: prep, run-id: "${{ env.PREP_RUN }}", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v4
@@ -142,6 +147,8 @@ jobs:
       - run: pip install --require-hashes -r requirements.lock
       - uses: actions/cache/restore@v5
         with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/manual_orders.py cut data/prices "$LAST_DAY"
+        env: {MO_ALLOW_CUT: "1"}
       - uses: actions/download-artifact@v4
         with: {pattern: "manual-*", path: all}
       - run: python research/manual_orders.py report all out

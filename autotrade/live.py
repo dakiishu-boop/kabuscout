@@ -125,6 +125,7 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
     比較用の口座は売買の形だけが違い、AIの点数は共通。通知は本番の口座のレポートに比較用の口座の1行を足して送る。
     株価が揃っていない最新日は使わない（usable_end）。新しく処理した営業日が無い実行（同じ日の2回目など）は通知しない。"""
     end, note = usable_end(cfg)
+    notices = [dict(kind="data", text=note.removeprefix("⚠️ "))] if note else []  # 通知のカード用（note と同じ中身）
     start = (end - pd.Timedelta(days=900)).strftime("%Y-%m-%d")  # 特徴量に1年強の履歴が要る（データの最終日から数える）
     ds, market, masks = D.build(cfg, horizons=(), start=start, end=end.strftime("%Y-%m-%d"))
     proxy = cfg["universe"]["market_proxy"]
@@ -137,11 +138,14 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
               f"（手仕舞い・損切りの注文は通常どおり）。前の日の値で埋めて判断はしていません")
         log.warning(pm)
         note = f"{note}\n{pm}" if note else pm
+        notices.append(dict(kind="proxy", text=pm.removeprefix("⚠️ ")))
     rep = _account(cfg, s, params_of(s), "state.json", "report", ds, market, cache, today)
+    rep["notices"] += notices
     rep["proxy_missing"] = proxy_missing
     if cache.get("late"):
         log.warning(cache["late"])
         note = f"{note}\n⏸ {cache['late']}" if note else f"⏸ {cache['late']}"
+        rep["notices"].append(dict(kind="late", text=cache["late"]))
     if note:
         head, _, rest = rep["text"].partition("\n")
         rep["text"] = f"{head}\n{note}\n{rest}"
@@ -157,10 +161,16 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
             line = (f"比較用の口座「{name}」（{diff}）: 資産 {r['equity']:,.0f}円（{r['equity'] / s['account']['capital'] - 1:+.1%}）・"
                     f"保有 {len(r['positions'])}銘柄・翌朝の注文 {len(r['orders'])}件")
             rep["text"] += "\n" + line
-            rep.setdefault("shadows", {})[name] = dict(equity=r["equity"], positions=r["positions"], orders=r["orders"])
+            rep.setdefault("shadows", {})[name] = dict(equity=r["equity"], positions=r["positions"], orders=r["orders"],
+                                                       since=r["since"], halted=r["halted"], dd_review=r["dd_review"],
+                                                       notices=[n for n in r["notices"] if n["kind"] in ("index", "rebalance")])
         except Exception as e:  # 比較用の口座が失敗しても本番の口座は止めない
             log.warning("比較用の口座 %s の処理に失敗: %s", name, e)
+            rep.setdefault("shadow_failed", []).append(name)
+    if cache.get("late") and not any(n["kind"] == "late" for n in rep["notices"]):  # 本番の口座の後で時間帯の外になった
+        rep["notices"].append(dict(kind="late", text=f"比較用の口座: {cache['late']}"))
     sd = state_dir(cfg)
+    rep["prev"] = _prev(sd / "report.json", rep["date"])  # 上書きする前に読む（カードの前日比）
     (sd / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1))
     (sd / "report.md").write_text(rep["text"])
     # 新しい営業日が来ないまま日が経った（データが揃わない日が続いている）ときは、毎回知らせる（黙って止まらないように）
@@ -169,6 +179,7 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
     if stale:
         head, _, rest = rep["text"].partition("\n")
         rep["text"] = f"{head}\n⚠️ 使える最新の株価が {end.date()}（{age}営業日前）のまま。新しい営業日を処理できていません\n{rest}"
+        rep["notices"].append(dict(kind="stale", text=f"使える最新の株価が {end.date()}（{age}営業日前）のまま。新しい営業日を処理できていません"))
     rep["stale"] = stale
     print(rep["text"])
     rep["late"] = bool(cache.get("late"))
@@ -177,6 +188,16 @@ def daily(cfg: dict, s: dict, notify: bool = True, today: pd.Timestamp | None = 
     elif notify:
         log.info("新しく処理した営業日が無いので、通知は送りません（同じ日の2回目以降の実行）")
     return rep
+
+
+def _prev(path: Path, date: str) -> dict | None:
+    """前回の report.json の資産と日付。無い・読めない・同じ日（か後の日）なら None（前日比を出さない）。"""
+    try:
+        old = json.loads(path.read_text())
+        d, eq = str(pd.Timestamp(old["date"]).date()), float(old["equity"])
+        return dict(date=d, equity=eq) if d < date and np.isfinite(eq) else None
+    except Exception:
+        return None
 
 
 def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, ds, market, cache: dict,
@@ -202,7 +223,7 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
         log.info("自動売買の口座 %s を新しく作りました（資金 %s円）", state_name, f"{s['account']['capital']:,}")
     last = pd.Timestamp(st["last_date"]) if st["last_date"] else cal[-2]
     todo = [i for i, d in enumerate(cal) if d > last]
-    events = []
+    events, items = [], []  # items: events と同じ出来事を、文章ではなく値で持つ（通知のカード用。autotrade/card.py）
     # 指数の部分（AIと指数を組み合わせた口座だけ。autotrade/blend.py。過去の検証と同じ Sleeve を使う。毎日の運用では税はかけない）
     sleeve, lvl, index_note = None, None, ""
     if p.index_share > 0 or p.tax_ai > 0:  # 過去の検証（sim.run）と同じ条件で Sleeve を作る（税だけのときも）
@@ -233,19 +254,24 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
             n0 = len(sleeve.events)
             sleeve.new_year(cal[i].year, b, b.equity(prev) if prev is not None else b.cash(), float(lvl[i]), d)
             events += sleeve.events[n0:]
+            items += [dict(date=d, kind="rebalance" if "指数の比率を戻す" in e else "tax", text=e.removeprefix(f"{d} ")) for e in sleeve.events[n0:]]
         sp = market.splits[i]
         ratios = {c: float(sp[cix[c]]) for c in {*b.positions(), *(o.code for o in b.open_orders())}
                   if c in cix and sp[cix[c]] == sp[cix[c]] and sp[cix[c]] not in (0, 1)}
         if ratios:
             b.apply_splits(ratios)
             events.append(f"{d} 分割・併合を反映: {ratios}")
+            items.append(dict(date=d, kind="split", ratios=ratios))
         for f in b.execute_open(d, _Row(market.open[i], cix)):
             events.append(f"{d} 約定 {f.side} {f.code} {f.shares}株 @{f.raw_px:,.1f}" +
                           (f" 損益 {f.pnl:+,.0f}円（{f.net:+.1%}）{f.reason}" if f.side == "sell" else f" {f.reason}"))
+            items.append(_fill_item(f, "fill"))
         if market.div is not None and b.positions():  # 権利落ち日の配当（税引き後。過去の検証の dividends=True と同じ）
+            payers = [c for c in b.positions() if c in cix and market.div[i, cix[c]] > 0]
             got = b.add_dividends({c: float(market.div[i, cix[c]]) for c in b.positions() if c in cix})
             if got > 0:
                 events.append(f"{d} 配当 {got:,.0f}円（税引き後）")
+                items.append(dict(date=d, kind="dividend", yen=float(got), codes=payers))
         lc = st.setdefault("last_close", {})
         for c in list(b.positions()):
             v = market.close[i, cix[c]] if c in cix else float("nan")
@@ -254,13 +280,14 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
             elif c in lc:  # 6営業日以上値段が無い（上場廃止など）: 最後の終値で現金にする（バックテストと同じ）
                 f = b.force_sell(d, c, lc.pop(c), "値段の途切れ（上場廃止など）")
                 events.append(f"{d} {c} を最後の終値 {f.raw_px:,.1f} で現金化（値段の途切れ）")
+                items.append(_fill_item(f, "cash_out"))
         eq = b.mark(_Row(market.close[i], cix)) + idx_val(i)
         st["equity"].append([d, round(eq)])
         st["peak"] = max(st["peak"], eq)
         st["since_reb"] += 1
         st["last_date"] = d
     # 翌営業日の注文（最新日の引けのデータで判断）
-    orders, blocked = [], {}
+    orders, blocked, asked = [], {}, []
     i = len(cal) - 1
     crow = _Row(market.close[i], cix)
     eq = b.equity(crow) + idx_val(i)
@@ -289,6 +316,7 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
         from .broker import Order
         orders += [Order(c, "sell", ps.shares, crow.get(c) or ps.entry_px, danger[c]) for c, ps in b.positions().items()
                    if c in danger and c not in have]  # 持っている銘柄が上場廃止の恐れになったら翌朝売る
+        asked = list(orders)  # 安全装置を通す前の注文（止めた注文の売り買いと株数をカードに書くため）
         now = today or pd.Timestamp(datetime.now(JST).date())
         age = _busdays_between(cal[i], now)
         orders, blocked = guard.check(orders, eq, st["peak"], {c: crow.get(c) for c in {o.code for o in orders}}, age)
@@ -309,10 +337,15 @@ def _account(cfg: dict, s: dict, p: Params, state_name: str, report_name: str, d
     tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1))
     tmp.replace(st_path)
     rep = report(st, b, crow, orders, blocked, events, cal[i], s,
-                 index=(p.index_name if p.index_share > 0 else "", idx_val(len(cal) - 1), index_note) if sleeve is not None else None)
+                 index=(p.index_name if p.index_share > 0 else "", idx_val(len(cal) - 1), index_note) if sleeve is not None else None,
+                 items=items, asked=asked, days=len(todo))
     rep["new_day"] = bool(todo)
     (sd / f"{report_name}.md").write_text(rep["text"])
     return rep
+
+
+def _fill_item(f, kind: str) -> dict:
+    return dict(date=f.date, kind=kind, side=f.side, code=f.code, shares=f.shares, px=f.raw_px, pnl=f.pnl, net=f.net, reason=f.reason)
 
 
 def _late(cache: dict) -> str:
@@ -325,23 +358,29 @@ def _late(cache: dict) -> str:
     return cache["late"]
 
 
-def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=None) -> dict:
+def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=None, items=(), asked=(), days=1) -> dict:
     eq = b.equity(crow) + (index[1] if index else 0.0)
     cap = s["account"]["capital"]
     names = _names(s)
+    notices = []  # 注意の一覧（通知のカード用）。kind で並べ方を決める
     lines = [f"# 自動売買（ペーパートレード） {date.date()} 引け後",
              f"資産 {eq:,.0f}円（{eq / cap - 1:+.1%}）・現金 {b.cash():,.0f}円・最高値から {eq / st['peak'] - 1:+.1%}"]
     if index and index[0]:
         lines.append(f"うち指数（{index[0]}）{index[1]:,.0f}円・AIの部分 {eq - index[1]:,.0f}円")
         if index[2]:
             lines.append(index[2])
+            notices.append(dict(kind="index", text=index[2].removeprefix("⚠️ ")))
     lim = RiskLimits(**s.get("risk", {}))
     review = bool(st["peak"] > 0 and eq <= st["peak"] * (1 - lim.review))
     if st["guard"].get("halted"):
-        lines.append(f"⚠️ 新規の買いを停止中（2段目）: {st['guard']['halt_reason']}（data/autotrade/state.json の guard.halted を false にすると再開）")
+        t = f"新規の買いを停止中（2段目）: {st['guard']['halt_reason']}（data/autotrade/state.json の guard.halted を false にすると再開）"
+        lines.append(f"⚠️ {t}")
+        notices.append(dict(kind="halted", text=t))
     elif review:
-        lines.append(f"🟡 最高値からの下落が、過去の検証の最悪（−{lim.review:.0%}）に達しました（1段目）。売買は続けたまま、見直す時期です。"
-                     f"−{lim.kill_drawdown:.0%} で新規の買いを止めます")
+        t = (f"最高値からの下落が、過去の検証の最悪（−{lim.review:.0%}）に達しました（1段目）。売買は続けたまま、見直す時期です。"
+             f"−{lim.kill_drawdown:.0%} で新規の買いを止めます")
+        lines.append(f"🟡 {t}")
+        notices.append(dict(kind="review", text=t))
     lines.append("\n## 保有")
     for p in sorted(b.positions().values(), key=lambda x: x.code):
         c = crow.get(p.code) or p.entry_px
@@ -362,7 +401,27 @@ def report(st, b: PaperBroker, crow, orders, blocked, events, date, s, index=Non
     return dict(date=str(date.date()), equity=eq, cash=b.cash(), peak=st["peak"], halted=st["guard"].get("halted"), dd_review=review,
                 positions=[dict(code=p.code, shares=p.shares, entry=p.entry_px) for p in b.positions().values()],
                 orders=[dict(code=o.code, side=o.side, shares=o.shares, ref=o.ref_px, reason=o.reason) for o in orders],
-                blocked=blocked, text="\n".join(lines))
+                blocked=blocked, text="\n".join(lines), since=st["equity"][0][0] if st["equity"] else None,
+                notices=notices + [dict(kind="rebalance", text=e["text"]) for e in items if e["kind"] == "rebalance"],
+                card=_card_values(b, crow, blocked, names, cap, index, items, asked, days))
+
+
+def _card_values(b: PaperBroker, crow, blocked, names, cap, index, items, asked, days) -> dict | None:
+    """通知のカード（autotrade/card.py）だけが使う値。作れなくても運用は止めない（None なら今までの文章で送る）。"""
+    try:
+        want = {o.code: o for o in asked}
+        codes = {*b.positions(), *(o.code for o in b.open_orders()), *want, *blocked, *(e["code"] for e in items if "code" in e),
+                 *(c for e in items for c in (*e.get("codes", ()), *e.get("ratios", ())))}
+        close = {c: crow.get(c) for c in b.positions()}
+        return dict(capital=cap, days=days, events=list(items),
+                    names={c: names[c] for c in sorted(codes) if names.get(c)},
+                    close={c: float(v) for c, v in close.items() if v},
+                    index=dict(name=index[0], value=float(index[1])) if index and index[0] else None,
+                    blocked=[dict(code=c, name=names.get(c), reason=why, side=want[c].side if c in want else "",
+                                  shares=want[c].shares if c in want else 0) for c, why in blocked.items()])
+    except Exception as e:
+        log.warning("通知のカードの値を作れませんでした（文章の形で送ります）: %r", e)
+        return None
 
 
 def _index_levels(cfg: dict, cal, name: str, cache: dict):
@@ -405,9 +464,40 @@ def send(cfg: dict, rep: dict) -> None:
         n = cfg.get("notify", {})
         text = rep["text"][:3900]
         if n.get("discord_webhook"):
-            notify.discord(n["discord_webhook"], {"content": text[:1990]})
+            _discord(n["discord_webhook"], rep, {"content": text[:1990]})
             log.info("Discord に送りました")
         if n.get("ntfy_topic"):
             notify.ntfy(n.get("ntfy_server", "https://ntfy.sh"), n["ntfy_topic"], "自動売買（ペーパー）", text)
     except Exception as e:
-        log.warning("通知に失敗（運用は続けます）: %s", e)
+        log.warning("通知に失敗（運用は続けます）: %s", _why(e))
+
+
+def _discord(webhook: str, rep: dict, plain: dict) -> None:
+    """カードで送る。カードの値が無い（text だけの rep）・作れないときは文章（plain）で送る。
+    Discord がカードを断った（HTTP 4xx）ときだけ、文章で1回送り直す。届いたか分からない失敗（時間切れ・5xx など）では送り直さない（二重に送らない）。"""
+    import requests
+    from kabuscout import notify
+    payload = None
+    if rep.get("card"):
+        try:
+            from . import card
+            payload = card.payload(rep)
+        except Exception as e:
+            log.warning("通知のカードを作れませんでした（文章の形で送ります）: %r", e)
+    if payload is None:
+        notify.discord(webhook, plain)
+        return
+    try:
+        notify.discord(webhook, payload)
+    except requests.HTTPError as e:
+        code = e.response.status_code if e.response is not None else 0
+        if not 400 <= code < 500 or code == 408:
+            raise
+        log.warning("Discord がカードを受け付けませんでした（HTTP %d）。文章の形で1回だけ送り直します", code)
+        notify.discord(webhook, plain)
+
+
+def _why(e: Exception) -> str:
+    """ログに書く失敗の理由。requests の例外の文には Webhook の URL が入るので、種類と HTTP の番号だけにする。"""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return type(e).__name__ + (f"（HTTP {code}）" if code else "")

@@ -1,6 +1,7 @@
 # 研究用（作業ブランチだけ・読むだけ）。ユーザーの指示 2026-12-22: 前の晩の注文だけでペーパーの売買を再現できるか（§153）。
 # 事前の取り決め: research/manual_orders/PLAN.md（結果を見る前に commit）。
 # 土台: 9f6709f＋fix127.patch（予測を作った run 49069971583 と同じ）。キャッシュは読むだけ（保存しない）で、無ければ止まる。
+# 2026-12-23 からは、損切を置けない晩を入れた M1R・M2R も計算する（PLAN.md の追記3）。
 # 順番: smoke（2組で P の一致だけを確かめる）→ groups（100組）→ report（判定）。前が落ちたら次は動かない。
 name: lab-manual
 
@@ -51,6 +52,7 @@ jobs:
       - run: |
           git apply mine/research/measure127/fix127.patch && git diff --stat
           cp mine/research/manual_orders.py ens/research/ensemble/ensemble_lab.py ens/research/ensemble/groups_3v10.json ens/research/ensemble/results/groups_3v10_130.jsonl research/
+          cp mine/research/manual_orders/results/groups.jsonl research/manual_prior.jsonl  # §153 の組ごとの結果（M1・M2 が変わっていないことの確かめ）
           cp mine/requirements.lock . && rm -rf mine ens
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
@@ -103,6 +105,7 @@ jobs:
       - run: |
           git apply mine/research/measure127/fix127.patch && git diff --stat
           cp mine/research/manual_orders.py ens/research/ensemble/ensemble_lab.py ens/research/ensemble/groups_3v10.json ens/research/ensemble/results/groups_3v10_130.jsonl research/
+          cp mine/research/manual_orders/results/groups.jsonl research/manual_prior.jsonl  # §153 の組ごとの結果（M1・M2 が変わっていないことの確かめ）
           cp mine/requirements.lock . && rm -rf mine ens
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
@@ -147,6 +150,7 @@ jobs:
       - run: |
           git apply mine/research/measure127/fix127.patch && git diff --stat
           cp mine/research/manual_orders.py ens/research/ensemble/ensemble_lab.py ens/research/ensemble/groups_3v10.json ens/research/ensemble/results/groups_3v10_130.jsonl research/
+          cp mine/research/manual_orders/results/groups.jsonl research/manual_prior.jsonl  # §153 の組ごとの結果（M1・M2 が変わっていないことの確かめ）
           cp mine/requirements.lock . && rm -rf mine ens
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
@@ -157,6 +161,6 @@ jobs:
         env: {MO_ALLOW_CUT: "1"}
       - uses: actions/download-artifact@v4
         with: {pattern: "manual-*", path: all}
-      - run: python research/manual_orders.py report all out
+      - run: python research/manual_orders.py report all out research/manual_prior.jsonl
       - uses: actions/upload-artifact@v4
         with: {name: manual-report, path: out, retention-days: 90}

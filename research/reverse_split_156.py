@@ -1,7 +1,8 @@
 """上場廃止に伴う極端な株式併合（2997・3676）が、学習と研究に入ったかの調べ（JOURNAL §156、読むだけ）。
 
   python research/reverse_split_156.py count                    # 行数・ret の大きさ・切り詰めの線・ほかの銘柄・口座・autotrade
-  python research/reverse_split_156.py plans ARM                # 売買ルールの研究（research.plan_search）をやり直す
+  python research/reverse_split_156.py at | rebuild1211         # autotrade だけ | 12/11 の学び直しの組み直し
+  python research/reverse_split_156.py plans ARM CUTOFF                       # 売買ルールの研究（research.plan_search）をやり直す
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
 ARM: asis = 当時のまま / excl = 2銘柄の行を除く / fix = 行は残し、株価がその比で調整されていない分割の比を使わない。
@@ -32,10 +33,15 @@ def out(tag: str, obj) -> None:
 
 
 def _fixed(self, index, codes):
+    """2銘柄だけ、株価が調整されていない併合（比が 1/100 より小さい）を除いた倍率。ほかの分割はそのまま使う。"""
     f = _ORIG(self, index, codes)
-    for c in BAD:
-        if c in f.columns:
-            f[c] = 1.0  # 2銘柄とも、ほかの分割が無いことを count の splits で確かめる
+    sp = self._raw("splits")
+    for c in [c for c in BAD if c in f.columns and c in sp.columns]:
+        x = pd.Series(1.0, index=index)
+        for d, r in sp[c].dropna().items():
+            if r >= 1 / 100 and r != 1:
+                x[index < d] *= float(r)
+        f[c] = x.to_numpy()
     return f
 
 
@@ -218,6 +224,60 @@ def autotrade_part(cfg: dict, root: Path) -> None:
                         lost_rows=int((a["y5"].isna() & f["y5"].notna()).sum()) if same else None))
 
 
+def rebuild1211() -> None:
+    """12/11 の学び直し（v20261211-1706）の組み直し。当時のキャッシュは無いので、当時のコード（557f3a7）と 12/18 の株価を 12/11 までに
+    切ったもので、(1) 併合の前に作られた表（12/9 に全部作り直したもの）→ (2) 12/11 の直近200日の作り直し（足切りが効く）→ (3) 結果の計算、の順にたどる。
+    当時の記録（models 表の行数 828,286・全体の平均 +0.38017%）と比べる。適時開示・決算などは 12/18 のものなので、行数は少し違ってよい。"""
+    from kabuscout import data, pool
+    from kabuscout.db import connect
+    cfg = load_config()
+    end = pd.Timestamp("2026-12-11")
+    for p in Path(cfg["data"]["price_dir"]).glob("*.parquet"):
+        t = pd.read_parquet(p)
+        t.index = pd.to_datetime(t.index)
+        t[t.index <= end].to_parquet(p, compression="zstd")
+    store = PriceStore(cfg["data"]["price_dir"])
+    uni = pd.read_sql("SELECT * FROM universe", connect(cfg["data"]["db_path"]))
+    set_arm("fix")
+    pl = pool.build_full(store, cfg, uni)
+    n0 = pl["code"].isin(BAD).sum()
+    set_arm("asis")
+    _, pl = pool.refresh(store, cfg, uni, end)
+    ds = pipeline.dataset(cfg, pl)
+    base = ds[ds["complete"]]
+    from kabuscout.strategies import plan_for
+    lab = cfg["labeling"]
+    b = base[base["code"] == "3676"]
+    pf = b["strategies"].map(lambda k: str({x: plan_for(k.split(","), lab)[x] for x in ("tp_atr", "sl_atr", "horizon_days")}))
+    out("R11_ROWS", dict(pool_bad_before=int(n0), pool_bad=pl.loc[pl["code"].isin(BAD), "code"].value_counts().to_dict(), ds=len(ds), complete=len(base),
+                         ds_3676=len(b), first=str(b["date"].min().date()), last=str(b["date"].max().date()), plans=pf.value_counts().to_dict(),
+                         recorded=dict(ds=830512, complete=829191, n_train=828286, base_ret=0.0038017308594103234)))
+    H = learner.plan_horizon(cfg)
+    res = {}
+    for arm in ("asis", "fix"):
+        set_arm(arm)
+        d = learner.with_plan_outcomes(base, cfg)
+        z = d[d["code"] == "3676"]
+        d = learner.order_rows(d[d["complete_plan"]])
+        res[arm] = d
+        dates = np.array(sorted(d["date"].unique()))
+        split = dates[int(len(dates) * (1 - cfg["learning"]["holdout_fraction"]))]
+        tr, ho = d[d["date"] < dates[max(0, np.searchsorted(dates, split) - H)]], d[d["date"] >= split]
+        out("R11", dict(arm=arm, n_train=len(d), dropped_3676=int((~z["complete_plan"]).sum()), split=str(split)[:10], ho_n=len(ho),
+                        ho_base=ho["ret_plan"].mean(), ho_base_excl=ho.loc[~ho["code"].isin(BAD), "ret_plan"].mean(), ho_3676=int((ho["code"] == "3676").sum()),
+                        all=describe(d, "ret_plan"), q_train=q(tr["ret_plan"]), r3676=describe(d[d["code"] == "3676"], "ret_plan"),
+                        by_year_bad=d.loc[d["ret_plan"] < -1, "date"].dt.year.value_counts().sort_index().to_dict()))
+    set_arm("asis")
+    a = res["asis"]
+    out("R11_SAMPLE", a[a["ret_plan"] < -1].sort_values("ret_plan")[["date", "code", "strategies", "entry", "atr", "ret_plan", "exit_plan"]].head(8).to_dict("records"))
+    ex = a[~a["code"].isin(BAD)]
+    out("R11_EXCL", dict(n=len(ex), q=q(ex["ret_plan"])))
+    if len(res["fix"]) == len(a):
+        x, y = a["ret_plan"].groupby(a["date"]).rank(pct=True), res["fix"]["ret_plan"].groupby(res["fix"]["date"]).rank(pct=True)
+        dr = (x - y).abs()
+        out("R11_RANK", dict(rows=int((dr > 1e-12).sum()), days=int(a.loc[dr > 1e-12, "date"].nunique()), max=dr.max()))
+
+
 # ---------------------------------------------------------------- 売買ルールの研究
 class _NoRec:
     def __init__(self, *a, **k): pass
@@ -288,6 +348,11 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "count":
         count(a[1])
+    elif a[0] == "rebuild1211":
+        rebuild1211()
+    elif a[0] == "at":
+        c0 = load_config()
+        autotrade_part(c0, c0["data"]["db_path"].parent)
     elif a[0] == "plans":
         plans(a[1], a[2])
     else:

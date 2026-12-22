@@ -42,7 +42,7 @@ PASS_DD = 0.389           # 最大下落の100組の最悪がこれ以内
 N_BOOT = 10_000
 BOOT_SEED = 153
 TAX = 0.20315
-MAX_SPLIT = 100           # これより極端な分割・併合の比は、株価の元の誤りとみなして使わない
+MAX_SPLIT = 100           # これより極端な比（上場廃止に伴う株式併合など）は使わない。Yahoo が過去の株価をこの比で調整していないので、元に戻す必要がない
 OPEN_END = 10 ** 6        # データの終わりまでに売りが決まらない取引（時価のまま持ち続ける）
 P_KEYS = ("cagr", "max_dd", "sharpe_annual", "t_stat", "last30_sharpe_annual")
 # 東証の制限値幅（基準値段がこの値「未満」なら、この幅）。https://www.jpx.co.jp/equities/trading/domestic/06.html

@@ -1,4 +1,4 @@
-# 研究用（作業ブランチだけ・読むだけ）。大樹の指示 2026-12-22: 前の晩の注文だけでペーパーの売買を再現できるか（§153）。
+# 研究用（作業ブランチだけ・読むだけ）。ユーザーの指示 2026-12-22: 前の晩の注文だけでペーパーの売買を再現できるか（§153）。
 # 事前の取り決め: research/manual_orders/PLAN.md（結果を見る前に commit）。
 # 土台: 9f6709f＋fix127.patch（予測を作った run 49069971583 と同じ）。キャッシュは読むだけ（保存しない）で、無ければ止まる。
 # 順番: smoke（2組で P の一致だけを確かめる）→ groups（100組）→ report（判定）。前が落ちたら次は動かない。
@@ -16,7 +16,7 @@ permissions:
 env:
   BASE_SHA: 9f6709fe75ab0daff29b5bd56c3be4a5a3cd6d75
   ENS_SHA: 5de849b84dc53e4ebbab097282cefd3c36476511  # 3本・10本の比較の結果（ensemble_lab.py・組・P の相手）
-  CACHE_KEY: kabuscout-data-50250990279  # 47774660130 が消えたので、大樹の決定で代わりに使う（PLAN.md の追記）
+  CACHE_KEY: kabuscout-data-50250990279  # 47774660130 が消えたので、ユーザーの決定で代わりに使う（PLAN.md の追記）
   LAST_DAY: "2026-12-07"
   PREP_RUN: "48002434385"
   PRED_RUN: "49069971583"
@@ -33,13 +33,15 @@ jobs:
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         run: python3 _gate/.github/scripts/research_gate.py --minutes 60
         env: {GITHUB_TOKEN: "${{ github.token }}"}
-      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）には始めない
+      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）、upkeep の実行中には始めない
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           t=$(TZ=Asia/Tokyo date +%H%M); dow=$(TZ=Asia/Tokyo date +%u)
           if [ "$dow" -ge 6 ] && [ "$t" -ge 0730 ] && [ "$t" -lt 0900 ]; then echo "週末の研究の直前なので始めない"; exit 1; fi
           n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/research.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
           if [ "$n" != "0" ]; then echo "週末の研究が動いている（$n 件）ので始めない"; exit 1; fi
+          u=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/upkeep.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+          if [ "$u" != "0" ]; then echo "upkeep が動いている（$u 件）ので始めない"; exit 1; fi
       - uses: actions/checkout@v5
         with: {ref: "${{ env.BASE_SHA }}"}
       - uses: actions/checkout@v5
@@ -67,7 +69,7 @@ jobs:
     needs: smoke
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 4  # 別の研究と合わせて8本までにする
       matrix:
         include:
           - {first: 0, last: 19, jobs: "0,1,2,3,4,5,6,7,8,9,10,11"}
@@ -83,13 +85,15 @@ jobs:
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         run: python3 _gate/.github/scripts/research_gate.py --minutes 100
         env: {GITHUB_TOKEN: "${{ github.token }}"}
-      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）には始めない
+      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）、upkeep の実行中には始めない
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           t=$(TZ=Asia/Tokyo date +%H%M); dow=$(TZ=Asia/Tokyo date +%u)
           if [ "$dow" -ge 6 ] && [ "$t" -ge 0730 ] && [ "$t" -lt 0900 ]; then echo "週末の研究の直前なので始めない"; exit 1; fi
           n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/research.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
           if [ "$n" != "0" ]; then echo "週末の研究が動いている（$n 件）ので始めない"; exit 1; fi
+          u=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/upkeep.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+          if [ "$u" != "0" ]; then echo "upkeep が動いている（$u 件）ので始めない"; exit 1; fi
       - uses: actions/checkout@v5
         with: {ref: "${{ env.BASE_SHA }}"}
       - uses: actions/checkout@v5
@@ -125,13 +129,15 @@ jobs:
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         run: python3 _gate/.github/scripts/research_gate.py --minutes 30
         env: {GITHUB_TOKEN: "${{ github.token }}"}
-      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）には始めない
+      - name: 週末の研究の実行中・直前（土日 7:30〜9:00）、upkeep の実行中には始めない
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           t=$(TZ=Asia/Tokyo date +%H%M); dow=$(TZ=Asia/Tokyo date +%u)
           if [ "$dow" -ge 6 ] && [ "$t" -ge 0730 ] && [ "$t" -lt 0900 ]; then echo "週末の研究の直前なので始めない"; exit 1; fi
           n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/research.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
           if [ "$n" != "0" ]; then echo "週末の研究が動いている（$n 件）ので始めない"; exit 1; fi
+          u=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/upkeep.yml/runs?per_page=10" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+          if [ "$u" != "0" ]; then echo "upkeep が動いている（$u 件）ので始めない"; exit 1; fi
       - uses: actions/checkout@v5
         with: {ref: "${{ env.BASE_SHA }}"}
       - uses: actions/checkout@v5

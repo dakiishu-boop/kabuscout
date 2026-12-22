@@ -148,7 +148,7 @@ def test_cut_prices_undoes_later_splits(tmp_path, monkeypatch):
     px = pd.DataFrame({"A": 500.0, "B": 300.0}, index=idx, dtype="float32")  # A は 12/9 に1→2分割（過去の値が半分に書き換わっている）
     sp = pd.DataFrame({"A": 0.0, "B": 0.0}, index=idx)
     sp.loc["2026-12-09", "A"] = 2.0
-    sp.loc["2026-12-08", "B"] = 3e-6  # 株価の元の誤り。使わない
+    sp.loc["2026-12-08", "B"] = 3e-6  # 上場廃止に伴う株式併合。過去の株価は調整されていないので使わない
     for k, t in dict(close=px, volume=px, splits=sp).items():
         t.to_parquet(tmp_path / f"{k}.parquet")
     with pytest.raises(SystemExit):

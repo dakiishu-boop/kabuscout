@@ -7,6 +7,7 @@
 
   python research/manual_orders.py groups FIRST LAST GROUPS_JSON BASELINE_JSONL PREP_DIR MEMS_DIR OUT   # 組の口座（P の一致も確かめる）
   python research/manual_orders.py smoke  FIRST LAST GROUPS_JSON BASELINE_JSONL PREP_DIR MEMS_DIR OUT   # 同じ計算。P の確認だけ出し、M の成績は出さない
+  python research/manual_orders.py cut PRICE_DIR LAST_DAY                                               # 株価の写しを LAST_DAY までに切る
   python research/manual_orders.py report ALL_DIR OUT                                                   # 100組をまとめて読む
 
 groups・smoke はワークフローで 9f6709f＋fix127.patch の research/ に写して動かす（ensemble_lab.py・robust_p5.py を使う）。
@@ -406,6 +407,34 @@ def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str
                  **{f: np.array([s.reindex(mon).to_numpy() for s in months[f]]) for f in FORMS})
 
 
+def cut_prices(price_dir: str, last: str) -> dict:
+    """株価のファイルを last の日までに切る（PLAN.md の追記 2026-12-23）。last より後の分割で書き換わった過去の値は、分割の比で元に戻す。
+    ファイルを上書きするので、ワークフローの中の写しにだけ使う（環境変数 MO_ALLOW_CUT=1 が無ければ動かない）。"""
+    if os.environ.get("MO_ALLOW_CUT") != "1":
+        raise SystemExit("株価のファイルを上書きするので、MO_ALLOW_CUT=1 のときだけ動かす")
+    d, end = Path(price_dir), pd.Timestamp(last)
+    tab = {f.stem: pd.read_parquet(f) for f in sorted(d.glob("*.parquet"))}
+    for t in tab.values():
+        t.index = pd.to_datetime(t.index)
+    sp = tab.get("splits", pd.DataFrame())
+    late = sp[sp.index > end]
+    fac = {c: float(v[(v > 0) & (v != 1)].prod()) for c, v in late.items() if ((v > 0) & (v != 1)).any()}
+    info = dict(before_end=str(tab["close"].index.max().date()), late_splits=fac, rows={})
+    for k, t in tab.items():
+        t = t[t.index <= end].copy()
+        for c, x in fac.items():
+            if c in t.columns and k in ("open", "high", "low", "close", "dividends"):
+                t[c] = (t[c].astype("float64") * x).astype(t[c].dtype)
+            elif c in t.columns and k == "volume":
+                t[c] = (t[c].astype("float64") / x).astype(t[c].dtype)
+        t.to_parquet(d / f"{k}.parquet", compression="zstd")
+        info["rows"][k] = len(t)
+    info["end"] = str(pd.read_parquet(d / "close.parquet").index.max().date())
+    if info["end"] != last:
+        raise SystemExit(f"切った後の最後の日が {last} でない: {info}")
+    return info
+
+
 # ---------------------------------------------------------------- まとめ
 def after_tax_paths(growth: np.ndarray, years: float) -> np.ndarray:
     """growth: (…, 年) の年ごとの倍率。backtest.after_tax と同じ税（年ごとに課税、損失は3年繰り越し、古い損失から使う）で、税引き後の年率。"""
@@ -537,6 +566,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
     if sys.argv[1] in ("groups", "smoke"):
         cmd_groups(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:9], smoke=sys.argv[1] == "smoke")
+    elif sys.argv[1] == "cut":
+        marker("MO_CUT", cut_prices(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "report":
         cmd_report(sys.argv[2], sys.argv[3])
     else:

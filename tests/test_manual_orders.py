@@ -141,3 +141,19 @@ def test_verdict_wording():
     assert mo.verdict(-0.005, 0.40, -0.009, 0.0) == (False, "再現できない（最大下落が線を超える）")
     ok, t = mo.verdict(-0.012, 0.30, -0.03, 0.01)
     assert not ok and "届かない" in t and "決めきれない" in t
+
+
+def test_cut_prices_undoes_later_splits(tmp_path, monkeypatch):
+    idx = pd.bdate_range("2026-12-03", "2026-12-10")
+    px = pd.DataFrame({"A": 500.0, "B": 300.0}, index=idx, dtype="float32")  # A は 12/9 に1→2分割（過去の値が半分に書き換わっている）
+    sp = pd.DataFrame({"A": 0.0, "B": 0.0}, index=idx)
+    sp.loc["2026-12-09", "A"] = 2.0
+    for k, t in dict(close=px, volume=px, splits=sp).items():
+        t.to_parquet(tmp_path / f"{k}.parquet")
+    with pytest.raises(SystemExit):
+        mo.cut_prices(str(tmp_path), "2026-12-07")
+    monkeypatch.setenv("MO_ALLOW_CUT", "1")
+    r = mo.cut_prices(str(tmp_path), "2026-12-07")
+    c, v = (pd.read_parquet(tmp_path / f"{k}.parquet") for k in ("close", "volume"))
+    assert r["late_splits"] == {"A": 2.0} and c.index.max() == pd.Timestamp("2026-12-07")
+    assert (c["A"] == 1000).all() and (c["B"] == 300).all() and (v["A"] == 250).all()

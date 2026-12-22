@@ -5,6 +5,8 @@
   python research/reverse_split_156.py plans ARM CUTOFF                       # 売買ルールの研究（research.plan_search）をやり直す
   python research/reverse_split_156.py checka                   # 直し方の案 (a) で変わる行が、極端な併合の行だけか
   python research/reverse_split_156.py ledgerv ARM              # 試行台帳の 12/19 の行を計算し直し、V と合格の線がどれだけ動くか
+  python research/reverse_split_156.py checkprod FILE           # 直す前（この枝）と直した後（FILE の learner.py）の本番のコードを、全部の行 × 全部のルールで比べる
+  python research/reverse_split_156.py athash                   # autotrade の学習データの指紋（直す前と後の枝で同じか）
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
 ARM: asis = 当時のまま / excl = 2銘柄の行を除く / fix = 行は残し、株価がその比で調整されていない分割の比を使わない
@@ -383,7 +385,7 @@ def _scaled(codes):
     return f
 
 
-def checka() -> None:
+def checka(after=_outcomes_a) -> None:
     """案 (a) の前後で、表の全部の行 × 売買ルールの研究の全部のルールの結果を1行ずつ比べ、変わった行の銘柄と倍率を出す。
     そのあと、これから併合で廃止になる銘柄に極端な比が入ったと仮定し、(a) で併合が無いときの値に戻るかを見る。"""
     from kabuscout import alerts
@@ -419,7 +421,7 @@ def checka() -> None:
     per, below = [], [0, 0]
     for (kt, ks, hz) in plans_:
         a = _OUTCOMES(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
-        b = _outcomes_a(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
+        b = after(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
         d = np.zeros(len(rows), bool)
         for k in ("entry", "tp", "sl", "label", "ret", "exit_days", "complete"):
             x, y = np.asarray(a[k], dtype="float64"), np.asarray(b[k], dtype="float64")
@@ -431,6 +433,19 @@ def checka() -> None:
     out("A_CHANGED", dict(plans=len(plans_), rows=len(rows), changed=int(changed.sum()), codes=rows.loc[changed, "code"].value_counts().to_dict(),
                           fac_max=fac[changed].max() if changed.any() else None, outside_over=int((changed & ~over).sum()),
                           per_plan=[min(per), max(per)], below_m1_before=below[0], below_m1_after=below[1]))
+    if after is not _outcomes_a:  # 本番のコードどうし。変わった行を全部出し、表・学び直しに使う行（ret・ret_plan）も比べる
+        z = rows[changed].assign(share=share[changed], fac=fac[changed])
+        out("P_ROWS", z.assign(date=z["date"].dt.strftime("%Y-%m-%d")).to_dict("records"))
+        base = pipeline.dataset(cfg, pl)
+        base = base[base["complete"]]
+        d = []
+        for f in (_OUTCOMES, after):
+            learner.outcomes = f
+            d.append(learner.with_plan_outcomes(base, cfg))
+        learner.outcomes = _OUTCOMES
+        same = {k: bool(d[0][k].equals(d[1][k])) for k in d[0].columns}
+        out("P_TRAIN", dict(rows=len(base), columns=len(same), different=[k for k, v in same.items() if not v]))
+        return
     # これから廃止になる銘柄に極端な比が入ったと仮定する
     al = alerts.load(cfg, pd.Timestamp("2026-12-22")) or {}
     todo = [k for k, w in al.items() if "株式併合" in w]
@@ -453,6 +468,26 @@ def checka() -> None:
         out("A_SIM_DIFF", dict(rows=int((e > 0).sum()), max=e.max(), codes=a.loc[e > 0, "code"].value_counts().to_dict()))
     else:
         out("A_SIM_DIFF", dict(same_rows=False))
+
+
+def checkprod(path: str) -> None:
+    import hashlib
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("kabuscout.learner_after", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    out("P_CODE", dict(before=hashlib.sha256(Path(learner.__file__).read_bytes()).hexdigest()[:16], after=hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16],
+                       slip_max=m.SLIP_MAX))
+    checka(m.outcomes)
+
+
+def athash() -> None:
+    import hashlib
+    from autotrade import data as D
+    ds, mk, _ = D.build(load_config(), horizons=(5,))
+    h = {k: hashlib.sha256(pd.util.hash_pandas_object(ds[k], index=False).to_numpy().tobytes()).hexdigest()[:16] for k in ds.columns}
+    out("AT_HASH", dict(learner=hashlib.sha256(Path(learner.__file__).read_bytes()).hexdigest()[:16], rows=len(ds), cols=len(h),
+                        all=hashlib.sha256(json.dumps(h, sort_keys=True).encode()).hexdigest()[:16]))
 
 
 # ---------------------------------------------------------------- 試行台帳の V
@@ -562,6 +597,10 @@ if __name__ == "__main__":
         autotrade_part(c0, c0["data"]["db_path"].parent)
     elif a[0] == "checka":
         checka()
+    elif a[0] == "checkprod":
+        checkprod(a[1])
+    elif a[0] == "athash":
+        athash()
     elif a[0] == "ledgerv":
         ledgerv(a[1])
     elif a[0] == "plans":

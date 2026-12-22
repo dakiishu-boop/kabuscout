@@ -125,6 +125,44 @@ details .tbl { padding: 0 6px 8px; }
 .timeline li:last-child { border-bottom: 0; }
 .toggle { appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 8px;
   font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; margin-left: 8px; }
+/* 直感 vs AI */
+#gate, #duel { padding-top: 12px; } .dinvite { margin-top: 12px; }
+.dhead { padding: 14px 16px; display: grid; gap: 2px; }
+.dhead .t { font-size: 18px; font-weight: 700; line-height: 1.35; }
+.dbtn { appearance: none; border: 0; border-radius: 10px; background: var(--accent); color: var(--bg); font: inherit; font-weight: 650;
+  min-height: 46px; padding: 8px 18px; cursor: pointer; }
+.dbtn:disabled { background: var(--surface2); color: var(--muted); cursor: default; }
+.dbtn.sub { background: none; border: 1px solid var(--border); color: var(--text); font-weight: 500; }
+.drow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 10px; align-items: start; }
+.dcard { overflow: hidden; min-width: 0; }
+.dcard.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.dsel { appearance: none; border: 0; background: none; color: inherit; font: inherit; text-align: left; width: 100%; cursor: pointer;
+  padding: 12px 14px 8px; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
+.dsel .ck { grid-row: 1 / 3; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border); display: grid; place-items: center;
+  font-size: 14px; font-weight: 700; color: transparent; }
+.dcard.on .ck { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.dsel .pr { font-weight: 650; font-variant-numeric: tabular-nums; }
+.dsel .meta { grid-column: 2 / 4; font-size: 12.5px; color: var(--muted); }
+.dcard details { margin: 0; } .dcard details > summary { padding: 6px 14px 10px; font-size: 13px; color: var(--muted); }
+.dcard details > div { padding: 0 14px 12px; }
+.dwhy { padding: 0 14px 10px; } .dwhy[hidden] { display: none; }
+.dwhy button { appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; font: inherit;
+  font-size: 13px; min-height: 36px; padding: 4px 12px; margin: 6px 4px 0 0; cursor: pointer; }
+.dwhy button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.dbar { position: sticky; bottom: 0; z-index: 5; margin: 14px -16px 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg); border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.dbar[hidden], .dhead[hidden] { display: none; }
+.dbar input, .dmove textarea { font: inherit; font-size: 16px; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface); color: var(--text); }
+.dvs { display: grid; grid-template-columns: 6.6em minmax(0, 1fr) 4.2em; gap: 8px; align-items: center; font-size: 13.5px; padding: 3px 0; }
+.dvs .track { position: relative; height: 12px; border-radius: 3px; background: var(--surface2); }
+.dvs .track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.dvs .track b { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+.dvs .n { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dday { padding: 12px 14px; margin-bottom: 8px; }
+.dinvite { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 10px 14px; margin-bottom: 12px; }
+:is(.dbtn, .dsel, .dwhy button, .dbar input, .dmove textarea):focus-visible { outline: 3px solid var(--warn); outline-offset: 1px; }
 </style>
 </head>
 <body>
@@ -136,6 +174,7 @@ details .tbl { padding: 0 6px 8px; }
     </div>
     <nav role="tablist">
       <button role="tab" data-tab="today" aria-selected="true">今日の候補</button>
+      <button role="tab" data-tab="duel" aria-selected="false">直感 vs AI</button>
       <button role="tab" data-tab="history" aria-selected="false">答え合わせ</button>
       <button role="tab" data-tab="paper" aria-selected="false">ペーパートレード</button>
       <button role="tab" data-tab="ai" aria-selected="false">AI</button>
@@ -144,6 +183,8 @@ details .tbl { padding: 0 6px 8px; }
 </header>
 <main class="wrap">
   <section id="today"></section>
+  <section id="gate" hidden></section>
+  <section id="duel" hidden></section>
   <section id="history" hidden></section>
   <section id="paper" hidden></section>
   <section id="ai" hidden></section>
@@ -586,9 +627,177 @@ function renderAI() {
 }
 
 // ---------------------------------------------------------------- tabs / theme
+// ---------------------------------------------------------------- 直感 vs AI
+// 選択はこのブラウザの localStorage にだけ残す（どこにも送らない）。候補日ごとに1件、決めたら変えない。
+const DUEL = DATA.duel, DKEY = "kabuscout.duel.v1", DMIN = 20;
+const DWHY = ["チャートの形", "業種・テーマ", "決算・ニュース", "知っている会社", "割安そう", "なんとなく"];
+const duelLoad = () => { try { const s = JSON.parse(localStorage.getItem(DKEY)); if (s && s.days) return s; } catch (e) {} return {hide: false, days: {}}; };
+const duelSave = s => { try { localStorage.setItem(DKEY, JSON.stringify(s)); return true; } catch (e) { return false; } };
+const duelDeadline = () => Date.parse(DUEL.pick_date + "T09:00:00+09:00");
+const duelOpen = () => !!DUEL && Date.now() < duelDeadline() && !duelLoad().days[DUEL.signal_date];
+const duelBlind = () => duelOpen() && !!duelLoad().hide;  // 選ぶまで AI の順位が出るタブを隠す
+const duelRows = d => DATA.signals.filter(r => r.date === d).sort((a, b) => a.rank - b.rank);
+const mean = a => { a = a.filter(v => v != null); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; };
+let duelSel = [], duelWhy = {}, duelAsk = false;
+
+function duelGrade(day, rec) {  // 値が取れない銘柄は外して平均する
+  const R = DUEL.res[day];
+  if (!R || !(rec.picks || []).length) return null;
+  const rows = duelRows(day), ret = c => R.ret[c] ?? null, ai = rows.slice(0, 2);
+  return {entry: R.entry, exit: R.exit, mine: rec.picks.map(p => ret(p.code)), ai: ai.map(r => ({code: r.code, name: r.name, ret: ret(r.code)})),
+    mineAvg: mean(rec.picks.map(p => ret(p.code))), aiAvg: mean(ai.map(r => ret(r.code))), allAvg: mean(rows.map(r => ret(r.code)))};
+}
+function duelScored() {  // 結果はページから古い候補が消えても残るように、ブラウザ側にも一度だけ書く
+  const st = duelLoad(); let dirty = false;
+  for (const [d, r] of Object.entries(st.days)) if (!r.result) { const g = duelGrade(d, r); if (g && g.mineAvg != null && g.aiAvg != null) { r.result = g; dirty = true; } }
+  if (dirty) duelSave(st);
+  return st;
+}
+function duelStats(st) {
+  const g = Object.values(st.days).filter(r => r.result && r.result.mineAvg != null && r.result.aiAvg != null).map(r => ({...r, ...r.result}));
+  const why = {};
+  for (const r of g) r.picks.forEach((p, i) => { if (r.mine[i] != null) (why[p.reason || "（理由なし）"] ||= []).push([r.mine[i], r.mine[i] > r.allAvg]); });
+  const first = Object.keys(st.days).sort()[0], seen = [...new Set(DATA.signals.map(r => r.date))];
+  const skipped = first ? Object.values(st.days).filter(r => r.skip).length +
+    seen.filter(d => d > first && !st.days[d] && (d !== DUEL.signal_date || Date.now() >= duelDeadline())).length : 0;
+  return {n: g.length, wins: g.filter(r => r.mineAvg > r.aiAvg).length, diff: mean(g.map(r => r.mineAvg - r.aiAvg)),
+    beatAll: g.length ? g.filter(r => r.mineAvg > r.allAvg).length / g.length : null, skipped,
+    why: Object.entries(why).map(([k, v]) => ({k, n: v.length, avg: mean(v.map(x => x[0])), win: v.filter(x => x[1]).length / v.length})).sort((a, b) => b.n - a.n)};
+}
+function duelLeft() {
+  const m = Math.max(0, Math.floor((duelDeadline() - Date.now()) / 60000)), h = Math.floor(m / 60);
+  return `${dLabel(DUEL.pick_date)} 9:00 まで（あと${h ? h + "時間" : ""}${m % 60}分）`;
+}
+function duelBars(r) {
+  const mx = Math.max(0.02, ...[r.mineAvg, r.aiAvg, r.allAvg].map(v => Math.abs(v ?? 0)));
+  return [["あなた", r.mineAvg], ["AIの上位2つ", r.aiAvg], ["候補全体", r.allAvg]].map(([k, v]) => { const w = Math.abs(v ?? 0) / mx * 50;
+    return `<div class="dvs"><span>${k}</span><span class="track"><i style="left:${v >= 0 ? 50 : 50 - w}%;width:${w}%;background:var(--${v >= 0 ? "up" : "down"})"></i><b></b></span><span class="n ${cls(v)}">${pct(v)}</span></div>`; }).join("");
+}
+function duelPickHtml() {
+  const rows = duelRows(DUEL.signal_date).sort((a, b) => a.code < b.code ? -1 : 1);  // AI の順位が分からないようにコード順
+  return `<div class="card dhead"><div class="t">上がりそうな2つを選ぶ</div><div id="d-left">${duelLeft()}</div>
+      <div class="small muted">${dLabel(DUEL.signal_date)}の候補${rows.length}銘柄（コード順）。AIの順位と点数は、決めたあとに出ます。</div></div>
+    <div class="dgrid" id="d-list" style="margin-top:12px">` + rows.map(r => `<article class="card dcard" data-code="${esc(r.code)}">
+      <button class="dsel" aria-pressed="false"><span class="ck" aria-hidden="true">✓</span><b>${esc(r.name)}</b><span class="pr">${yen(r.close)}円</span>
+        <span class="meta">${esc(r.code)}・${esc(DUEL.sectors[r.code] || "業種不明")}・${esc((r.strategies || "").split(",").map(stratName).join("・"))}</span></button>
+      <div class="dwhy" hidden><span class="small muted">選んだ理由（なくてもよい）</span><br>${DWHY.map(w => `<button aria-pressed="false">${w}</button>`).join("")}</div>
+      ${DATA.prices[r.code] ? `<details><summary>チャートを見る</summary><div></div></details>` : ""}</article>`).join("") + `</div>
+    <div class="dbar" id="d-bar"><div id="d-pick"><input id="d-note" maxlength="120" placeholder="ひとことメモ（なくてもよい）" aria-label="ひとことメモ"></div>
+      <div id="d-msg" role="status"></div><div class="drow" id="d-act"></div></div>`;
+}
+function duelBar() {
+  const name = c => esc((DATA.signals.find(r => r.date === DUEL.signal_date && r.code === c) || {}).name), left = 2 - duelSel.length;
+  $("#d-pick").hidden = duelSel.length < 2 || duelAsk;
+  $("#d-msg").innerHTML = duelSel.length ? `<b>${duelSel.map(name).join("</b> と <b>")}</b>${duelAsk ? " で決めます。あとから変えられません。" : ""}` : "";
+  $("#d-act").innerHTML = duelAsk ? `<button class="dbtn" data-act="yes">この2つで決める</button><button class="dbtn sub" data-act="no">選び直す</button>`
+    : `<button class="dbtn" data-act="ask" ${left ? "disabled" : ""}>${left ? `あと${left}つ選ぶ` : "決める"}</button>`;
+  document.querySelectorAll("#d-list .dcard").forEach(el => { const on = duelSel.includes(el.dataset.code);
+    el.classList.toggle("on", on); $(".dsel", el).setAttribute("aria-pressed", on); $(".dwhy", el).hidden = !on;
+    el.querySelectorAll(".dwhy button").forEach(b => b.setAttribute("aria-pressed", on && duelWhy[el.dataset.code] === b.textContent)); });
+}
+function duelTodayHtml(st) {
+  const rec = st.days[DUEL.signal_date];
+  if (rec && !rec.skip) return `<div class="card dhead"><div class="t">${dLabel(DUEL.pick_date)}の分は決定ずみ</div>
+    <div>あなた：<b>${rec.picks.map(p => esc(p.name) + (p.reason ? `</b>（${esc(p.reason)}）<b>` : "")).join("</b>、<b>")}</b></div>
+    <div>AIの上位2つ：<b>${duelRows(DUEL.signal_date).slice(0, 2).map(r => esc(r.name)).join("、")}</b></div>
+    ${rec.note ? `<div class="small muted">メモ：${esc(rec.note)}</div>` : ""}<div class="small muted">${DUEL.horizon}営業日目の夕方に、結果が下に出ます。</div></div>`;
+  return `<div class="card dhead"><div class="t">${dLabel(DUEL.pick_date)}の分は見送り</div>
+    <div class="small muted">${rec ? "順位を先に見たので、この日は数えません。" : "9:00 までに決めなかったので、この日は数えません。"}次の候補は、次の営業日の16時ごろに出ます。</div></div>`;
+}
+function duelScoreHtml(st) {
+  const s = duelStats(st), days = Object.keys(st.days).sort().reverse(), wait = days.filter(d => (st.days[d].picks || []).length && !st.days[d].result);
+  let h = `<h2>成績</h2>`;
+  if (s.n) h += `<div class="kpis">
+      <div class="card kpi"><div class="k">AIに勝った</div><div class="v">${s.wins}<span class="small muted"> / ${s.n}回</span></div></div>
+      <div class="card kpi"><div class="k">AIとの差（平均）</div><div class="v ${cls(s.diff)}">${pct(s.diff)}</div></div>
+      <div class="card kpi"><div class="k">候補全体に勝った</div><div class="v">${pct0(s.beatAll)}</div></div>
+      <div class="card kpi"><div class="k">見送り</div><div class="v">${s.skipped}<span class="small muted"> 日</span></div></div></div>
+    <p class="small">${s.n < DMIN ? `まだ${s.n}回です。${DMIN}回までは偶然の範囲なので、結論は出しません。` : `${s.n}回たまりました。回数が増えるほど、偶然かどうかを見分けやすくなります。`}</p>`;
+  else h += `<div class="card empty">まだ結果はありません。決めた日を1日目として、${DUEL.horizon}営業日目の終値で答え合わせします。</div>`;
+  if (wait.length) h += `<h2>結果待ち</h2><div class="card tbl"><table><thead><tr><th>候補日</th><th>選んだ2つ</th></tr></thead><tbody>${wait.map(d =>
+    `<tr><td>${dLabel(d)}</td><td style="white-space:normal">${st.days[d].picks.map(p => esc(p.name)).join("、")}</td></tr>`).join("")}</tbody></table></div>`;
+  const done = days.filter(d => st.days[d].result);
+  if (done.length) h += `<h2>日ごとの結果</h2>` + done.map(d => { const r = st.days[d], g = r.result;
+    return `<div class="card dday"><div class="drow" style="justify-content:space-between"><b>${dLabel(g.entry)}に選んだ分</b><span class="small muted">${dLabel(g.entry)}寄付 → ${dLabel(g.exit)}終値</span></div>${duelBars(g)}
+      <div class="small muted" style="margin-top:4px">あなた：${r.picks.map((p, i) => `${esc(p.name)} ${pct(g.mine[i])}`).join("、")}<br>AI：${g.ai.map(a => `${esc(a.name)} ${pct(a.ret)}`).join("、")}${r.note ? `<br>メモ：${esc(r.note)}` : ""}</div></div>`; }).join("");
+  if (s.why.length) h += `<h2>理由ごとの成績</h2><div class="card tbl"><table><thead><tr><th>理由</th><th class="num">回数</th><th class="num">平均</th><th class="num">全体に勝った</th></tr></thead><tbody>${s.why.map(w =>
+    `<tr><td>${esc(w.k)}</td><td class="num">${w.n}</td><td class="num ${cls(w.avg)}">${pct(w.avg)}</td><td class="num">${pct0(w.win)}</td></tr>`).join("")}</tbody></table></div>`;
+  return h;
+}
+function duelMoveHtml(st) {
+  return `<h2>設定と記録</h2><label class="card pad drow" style="cursor:pointer"><input type="checkbox" id="d-hide" ${st.hide ? "checked" : ""} style="width:20px;height:20px;accent-color:var(--accent)"><span style="flex:1">2つ決めるまで、AIの順位が出るタブを隠す</span></label>
+    <details class="card dmove" style="margin-top:8px"><summary>記録を控える・別の端末に移す</summary><div class="pad" style="display:grid;gap:8px;padding-top:0">
+      <div class="small muted">記録はこのブラウザの中だけにあります。Discord の中で開いた画面と Safari・Chrome では、別々の記録になります。いつも同じ開き方をしてください。閲覧データを消すと、記録も消えます。</div>
+      <textarea id="d-text" rows="3" aria-label="記録の文字" placeholder="移すときは、控えた文字をここに貼る"></textarea>
+      <div class="drow"><button class="dbtn sub" data-act="export">記録をコピー</button><button class="dbtn sub" data-act="import">貼った記録を足す</button><span id="d-moved" class="small" role="status"></span></div></div></details>
+    <p class="caveat">測り方：決めた日の寄付で買い、その日を1日目として${DUEL.horizon}営業日目の終値で売ったとみなします。利確・損切・手数料・税は入れていません。AIの上位2つは順位の1位と2位、候補全体はその日ここに載った銘柄の平均です。締切はこの端末の時計で見ています。練習の記録で、売買の推奨ではありません。</p>`;
+}
+function renderDuel() {
+  const el = $("#duel");
+  if (!DUEL) { el.innerHTML = `<div class="card empty">まだ候補がありません</div>`; return; }
+  const st = duelScored(), open = duelOpen();
+  el.innerHTML = (open ? duelPickHtml() : duelTodayHtml(st)) + duelScoreHtml(st) + duelMoveHtml(st);
+  if (open) duelBar();
+  const inv = $("#d-invite"); if (inv) inv.remove();
+  if (open) $("#today").insertAdjacentHTML("afterbegin", `<div class="card dinvite" id="d-invite"><span><b>順位を見る前に、自分で2つ選ぶ</b><br><span class="small muted">直感 vs AI・${dLabel(DUEL.pick_date)} 9:00 まで</span></span><button class="dbtn" data-act="go">選ぶ</button></div>`);
+}
+function duelRecord(rec) {  // 1日1件。別の画面で先に決めていたら上書きしない
+  const st = duelLoad();
+  if (st.days[DUEL.signal_date] || Date.now() >= duelDeadline()) { renderDuel(); return; }
+  if (!Object.keys(st.days).length) st.hide = true;  // 使い始めたら、次からは先に選ぶ
+  st.days[DUEL.signal_date] = {...rec, at: new Date().toISOString()};
+  if (!duelSave(st)) { const m = $("#d-msg"); if (m) m.textContent = "このブラウザでは記録を保存できません。プライベートブラウズを切って開き直してください。"; return; }
+  duelSel = []; duelWhy = {}; duelAsk = false; renderDuel();
+}
+function duelImport(text) {
+  let got; try { got = JSON.parse(text).days; } catch (e) {}
+  if (!got || typeof got !== "object") return "読めませんでした。コピーした文字を全部貼ってください。";
+  const st = duelLoad(), num = v => typeof v === "number" && isFinite(v) ? v : null, str = (v, n) => String(v ?? "").slice(0, n); let n = 0;
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  for (const [d, r] of Object.entries(got)) {
+    if (!day.test(d) || st.days[d] || !r) continue;
+    const picks = (Array.isArray(r.picks) ? r.picks : []).slice(0, 2).map(p => ({code: str(p.code, 8), name: str(p.name, 60), reason: str(p.reason, 40)})), g = r.result;
+    if (!r.skip && picks.length !== 2) continue;
+    st.days[d] = r.skip ? {skip: true, at: str(r.at, 30)} : {picks, note: str(r.note, 120), at: str(r.at, 30)};
+    if (!r.skip && g && day.test(g.entry) && day.test(g.exit) && Array.isArray(g.mine) && Array.isArray(g.ai)) st.days[d].result = {entry: g.entry, exit: g.exit,
+      mine: picks.map((_, i) => num(g.mine[i])), ai: g.ai.slice(0, 2).map(a => ({code: str(a.code, 8), name: str(a.name, 60), ret: num(a.ret)})), mineAvg: num(g.mineAvg), aiAvg: num(g.aiAvg), allAvg: num(g.allAvg)};
+    n++;
+  }
+  return duelSave(st) ? `${n}日分を足しました。` : "保存できませんでした。";
+}
+document.addEventListener("click", async e => {
+  const act = e.target.closest("[data-act]")?.dataset.act, card = e.target.closest("#d-list .dcard");
+  if (card && !act) {
+    const c = card.dataset.code, w = e.target.closest(".dwhy button");
+    if (w) duelWhy[c] = duelWhy[c] === w.textContent ? "" : w.textContent;
+    else if (e.target.closest(".dsel")) {
+      if (duelSel.includes(c)) { duelSel = duelSel.filter(x => x !== c); delete duelWhy[c]; }
+      else if (duelSel.length < 2) duelSel.push(c);
+      else { $("#d-msg").textContent = "選べるのは2つまでです。外したいほうをもう一度押してください。"; return; }
+    } else return;
+    duelAsk = false; duelBar(); return;
+  }
+  if (act === "go") { show("duel"); scrollTo(0, 0); }
+  else if (act === "ask" || act === "no") { duelAsk = act === "ask"; duelBar(); }
+  else if (act === "yes") { duelRecord({picks: duelSel.map(c => ({code: c, name: duelRows(DUEL.signal_date).find(r => r.code === c).name, reason: duelWhy[c] || ""})), note: $("#d-note").value.trim()});
+    if (!duelOpen()) scrollTo(0, 0); }
+  else if (act === "peek") { duelRecord({skip: true}); show(gateFor); }
+  else if (act === "export") { const t = $("#d-text"); t.value = JSON.stringify(duelLoad());
+    try { await navigator.clipboard.writeText(t.value); $("#d-moved").textContent = "コピーしました。"; } catch (err) { t.select(); $("#d-moved").textContent = "上の文字を選んでコピーしてください。"; } }
+  else if (act === "import") { const m = duelImport($("#d-text").value); renderDuel(); $(".dmove").open = true; $("#d-moved").textContent = m; }
+});
+document.addEventListener("change", e => { if (e.target.id === "d-hide") { const st = duelLoad(); st.hide = e.target.checked; duelSave(st); } });
+document.addEventListener("toggle", e => { const c = e.target.closest?.("#d-list .dcard"); if (c && e.target.open && !$("svg", e.target)) $("div", e.target).innerHTML = chart(c.dataset.code); }, true);
+let duelWas = duelOpen(), gateFor = "today";
+setInterval(() => { const o = duelOpen(); if (o !== duelWas) { duelWas = o; renderDuel(); show(gateFor === "duel" ? "duel" : gateFor); } else if (o) $("#d-left").textContent = duelLeft(); }, 30000);
+
 function show(tab) {
+  const gate = duelBlind() && ["today", "history", "paper"].includes(tab);
+  gateFor = tab;
+  if (gate) $("#gate").innerHTML = `<div class="card empty"><p style="color:var(--text);font-size:17px;font-weight:650;margin:0 0 4px">先に2つ選ぶと、AIの順位が見られます</p>
+    <p style="margin:0 0 16px">${duelLeft()}</p><div class="drow" style="justify-content:center"><button class="dbtn" data-act="go">2つ選ぶ</button><button class="dbtn sub" data-act="peek">今日は見送って順位を見る</button></div></div>`;
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
-  document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== tab);
+  document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== (gate ? "gate" : tab));
   try { history.replaceState(null, "", "#" + tab); } catch (e) {}
 }
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => show(b.dataset.tab)));
@@ -599,8 +808,8 @@ $("#theme").addEventListener("click", () => {
 });
 try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 $("#gen").textContent = "更新 " + DATA.generated.slice(5).replace("-", "/");
-renderToday(); renderHistory(); renderPaper(); renderAI();
-const fromHash = () => { const h = location.hash.slice(1); if (["today", "history", "paper", "ai"].includes(h)) show(h); };
+renderToday(); renderDuel(); renderHistory(); renderPaper(); renderAI();
+const fromHash = () => { const h = location.hash.slice(1); show(["today", "duel", "history", "paper", "ai"].includes(h) ? h : "today"); };
 addEventListener("hashchange", fromHash); fromHash();
 </script>
 </body>

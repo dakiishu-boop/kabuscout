@@ -21,18 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "50572394076-seeds", cmd: "wf asis inc inc 0"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 0"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 1"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 2"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 3"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 4"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 5"}
-          - {key: "50572394076-seeds", cmd: "wf excl inc inc 6"}
-          - {key: "50572394076-seeds", cmd: "wf excl px inc 0"}
-          - {key: "50572394076-seeds", cmd: "wf excl px inc 1"}
-          - {key: "50572394076-seeds", cmd: "wf excl fin inc 0"}
-          - {key: "50572394076-seeds", cmd: "wf excl fin inc 1"}
+          - {key: "51055258784", cmd: "upcoming"}
     name: ${{ matrix.cmd }}
     runs-on: ubuntu-latest
     timeout-minutes: 60

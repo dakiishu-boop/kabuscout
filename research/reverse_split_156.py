@@ -224,6 +224,53 @@ def autotrade_part(cfg: dict, root: Path) -> None:
                         lost_rows=int((a["y5"].isna() & f["y5"].notna()).sum()) if same else None))
 
 
+def upcoming() -> None:
+    """これから上場廃止になる銘柄（12/22 時点の alerts と universe）の、シグナル表に残っている古い行の数。同じことが次に起きる大きさの見積もり。"""
+    from kabuscout import alerts
+    from kabuscout.strategies import plan_for
+    cfg = load_config()
+    al = alerts.load(cfg, pd.Timestamp("2026-12-22")) or {}
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    lab = cfg["labeling"]
+    glob = (lab["tp_atr"], lab["sl_atr"], lab["horizon_days"])
+    res = []
+    for c, why in al.items():
+        g = ds[(ds["code"] == c) & ds["complete"]]
+        own = [tuple(plan_for(k.split(","), lab)[x] for x in ("tp_atr", "sl_atr", "horizon_days")) != glob for k in g["strategies"]]
+        res.append(dict(code=c, why=why, ds_rows=len(g), own_plan_rows=int(sum(own))))
+    out("NEXT", res)
+    # 株式併合で上場廃止になる銘柄を1つずつ、3676 と同じ形（株価は未調整・比だけが入る）と仮定して、学び直しの線がどれだけ動くか
+    H, base = learner.plan_horizon(cfg), ds[ds["complete"]]
+    store = PriceStore(cfg["data"]["price_dir"])
+    c, sp = store._raw("close"), store._raw("splits")
+
+    def run(codes):
+        def f(self, index, cs):
+            x = _ORIG(self, index, cs)
+            for k in codes:
+                if k in x.columns:
+                    x[k] = x[k] * 3e-7
+            return x
+        PriceStore.split_factor = f if codes else _ORIG
+        d = learner.with_plan_outcomes(base, cfg)
+        d = learner.order_rows(d[d["complete_plan"]])
+        dates = np.array(sorted(d["date"].unique()))
+        split = dates[int(len(dates) * (1 - cfg["learning"]["holdout_fraction"]))]
+        tr, ho = d[d["date"] < dates[max(0, np.searchsorted(dates, split) - H)]], d[d["date"] >= split]
+        return d, dict(codes=codes, q_final=q(d["ret_plan"]), q_train=q(tr["ret_plan"]), ho_base=ho["ret_plan"].mean(), below_m1=int((d["ret_plan"] < -1).sum()),
+                       ho_below=int((ho["ret_plan"] < -1).sum()), min=d["ret_plan"].min())
+    d0, r0 = run([])
+    out("NEXT_SIM", r0)
+    k0 = d0.groupby("date")["ret_plan"].rank(pct=True)
+    todo = [x["code"] for x in res if "株式併合" in x["why"]]
+    for codes in [[k] for k in todo] + [todo]:
+        d1, r1 = run(codes)
+        dr = (d1.groupby("date")["ret_plan"].rank(pct=True) - k0).abs() if len(d1) == len(d0) else pd.Series(dtype=float)
+        out("NEXT_SIM", dict(r1, rank_rows=int((dr > 1e-12).sum()), total=len(d1), why=[x["why"] for x in res if x["code"] in codes],
+                             tail={k: {str(i.date()): float(v) for i, v in c[k].dropna().tail(3).items()} for k in codes if k in c},
+                             splits={k: {str(i.date()): float(v) for i, v in sp[k].dropna().items() if v not in (0, 1)} for k in codes if k in sp}))
+
+
 def rebuild1211() -> None:
     """12/11 の学び直し（v20261211-1706）の組み直し。当時のキャッシュは無いので、当時のコード（557f3a7）と 12/18 の株価を 12/11 までに
     切ったもので、(1) 併合の前に作られた表（12/9 に全部作り直したもの）→ (2) 12/11 の直近200日の作り直し（足切りが効く）→ (3) 結果の計算、の順にたどる。
@@ -350,6 +397,8 @@ if __name__ == "__main__":
         count(a[1])
     elif a[0] == "rebuild1211":
         rebuild1211()
+    elif a[0] == "upcoming":
+        upcoming()
     elif a[0] == "at":
         c0 = load_config()
         autotrade_part(c0, c0["data"]["db_path"].parent)

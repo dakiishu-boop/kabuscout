@@ -3833,7 +3833,9 @@
   - 「次に取り込む候補」の 10.: GitHub Actions（米国）からは、キーの確認より前に HTTP 403 の HTMLページが返る（日本からは、間違ったキーでも JSON の 401 が返る）。
   - §46: 有報は Mac で取得してリポジトリに置いた（2026-10-23）。
   - §79（2026-11-10）: 「クラウドのログに EDINET の 403（2014-06-02 の書類一覧）の警告が1件。1日分だけで結果に影響しないので様子見」。
-  - `edinet_data/metrics.parquet` の最後の更新は 2026-11-05 の commit 63aaca8（git log）。
+  - `edinet_data/metrics.parquet` の最後の更新は 2026-10-23 17:23 JST の commit 61a2102（"EDINET financial metrics for 4,447 companies ..."）。
+    確かめ方: 履歴を全部取った clone で `git log --full-history --format='%h %ci %s' origin/main -- edinet_data/metrics.parquet`（12/22）。
+    最初に書いた「2026-11-05 の 63aaca8」は誤り（63aaca8 が変えたのは docs/JOURNAL.md だけ。途中までの履歴の clone で見たため）。
 
 #### 推測
 - `listed_until` は 2014-06-01（か 06-02）のまま進まず、毎日同じ日付からやり直している（推測。キャッシュの state.json は見ていない）。
@@ -3849,7 +3851,7 @@
 
 #### 影響
 - 本番の売買: 無し（財務の特徴量を本番の AI が使っていないため）。daily の screen ジョブが毎日約30秒長くなるだけ。
-- 研究: クラウドの財務のデータは、リポジトリの `edinet_data/metrics.parquet`（2026-11-05 が最後）から増えない。
+- 研究: クラウドの財務のデータは、リポジトリの `edinet_data/metrics.parquet`（2026-10-23 の 61a2102 が最後）から増えない。
   日本の PC で `python -m kabuscout edinet` を回して commit しない限り、新しい有報は入らない（推測。設計どおりなら、これは今回の 403 とは別の、もともとの決まり）。
 
 #### 次に確かめることの案（案だけ。やらない）

@@ -17,15 +17,22 @@ env:
 jobs:
   run:
     strategy:
-      max-parallel: 3  # 別の研究（lab-manual、同時4本）と合わせて8本までにする
+      max-parallel: 4  # 別の研究（lab-manual、同時4本）と合わせて8本までにする
       fail-fast: false
       matrix:
         include:
-          - {key: "50250990279", cmd: "rebuild1211", ref: "557f3a7108b44349ec42a471da70f9c637cf66dd"}
-          - {key: "50444823676", cmd: "plans asis 2026-12-19"}
-          - {key: "50444823676", cmd: "plans excl 2026-12-19"}
-          - {key: "50444823676", cmd: "plans fix 2026-12-19"}
-          - {key: "50250990279", cmd: "at"}
+          - {key: "50572394076-seeds", cmd: "wf asis inc inc 0"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 0"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 1"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 2"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 3"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 4"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 5"}
+          - {key: "50572394076-seeds", cmd: "wf excl inc inc 6"}
+          - {key: "50572394076-seeds", cmd: "wf excl px inc 0"}
+          - {key: "50572394076-seeds", cmd: "wf excl px inc 1"}
+          - {key: "50572394076-seeds", cmd: "wf excl fin inc 0"}
+          - {key: "50572394076-seeds", cmd: "wf excl fin inc 1"}
     name: ${{ matrix.cmd }}
     runs-on: ubuntu-latest
     timeout-minutes: 60

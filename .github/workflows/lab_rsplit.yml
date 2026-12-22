@@ -21,7 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51055258784", cmd: "upcoming"}
+          - {key: "51055258784", cmd: "checka"}
+          - {key: "50444823676", cmd: "ledgerv asis"}
+          - {key: "50444823676", cmd: "ledgerv a"}
     name: ${{ matrix.cmd }}
     runs-on: ubuntu-latest
     timeout-minutes: 60

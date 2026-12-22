@@ -3,9 +3,12 @@
   python research/reverse_split_156.py count                    # 行数・ret の大きさ・切り詰めの線・ほかの銘柄・口座・autotrade
   python research/reverse_split_156.py at | rebuild1211         # autotrade だけ | 12/11 の学び直しの組み直し
   python research/reverse_split_156.py plans ARM CUTOFF                       # 売買ルールの研究（research.plan_search）をやり直す
+  python research/reverse_split_156.py checka                   # 直し方の案 (a) で変わる行が、極端な併合の行だけか
+  python research/reverse_split_156.py ledgerv ARM              # 試行台帳の 12/19 の行を計算し直し、V と合格の線がどれだけ動くか
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
-ARM: asis = 当時のまま / excl = 2銘柄の行を除く / fix = 行は残し、株価がその比で調整されていない分割の比を使わない。
+ARM: asis = 当時のまま / excl = 2銘柄の行を除く / fix = 行は残し、株価がその比で調整されていない分割の比を使わない
+/ a = 直し方の案 (a)（1ティックが約定値の 10% を超える行だけ倍率を 1 にする）を、この道具の中だけで当てる。本番の learner.py は変えない。
 キャッシュの写し（ワークフローの中の data/）だけで動かし、保存しない。結果は1行の JSON（RS156_…）でログに出す。
 """
 from __future__ import annotations
@@ -26,6 +29,8 @@ from kabuscout.data import PriceStore  # noqa: E402
 
 BAD = ["2997", "3676"]
 _ORIG = PriceStore.split_factor
+_OUTCOMES = learner.outcomes
+SLIP_MAX = 0.10  # 案 (a) の線: 1ティックが約定値のこの割合を超えたら、その行の倍率を使わない（実際の株価で 10円未満に当たる）
 
 
 def out(tag: str, obj) -> None:
@@ -45,8 +50,23 @@ def _fixed(self, index, codes):
     return f
 
 
+def tick_share(entry, fac):
+    """1ティックが約定値の何割か（learner.outcomes の slip と同じ式）。"""
+    from kabuscout.risk import tick_size
+    return tick_size(np.nan_to_num(entry, nan=1000.0) * fac) / fac / entry
+
+
+def _outcomes_a(p, *args, **kw):
+    """案 (a) を当てた learner.outcomes。"""
+    if p.get("fac") is not None:
+        fac = np.nan_to_num(np.asarray(p["fac"], dtype="float64"), nan=1.0)
+        p = dict(p, fac=np.where(tick_share(p["entry"], fac) > SLIP_MAX, 1.0, fac))
+    return _OUTCOMES(p, *args, **kw)
+
+
 def set_arm(arm: str) -> None:
     PriceStore.split_factor = _fixed if arm == "fix" else _ORIG
+    learner.outcomes = _outcomes_a if arm == "a" else _OUTCOMES
 
 
 def pool_of(cfg: dict, arm: str) -> pd.DataFrame:
@@ -351,6 +371,144 @@ def plans(arm: str, cutoff: str) -> None:
                       + [dict(strategy=x["strategy"], **{k: x[k] for k in keep}) for x in r["per_strategy"]]))
 
 
+# ---------------------------------------------------------------- 直し方の案 (a) の確認
+def _scaled(codes):
+    """codes だけ、3676 と同じ大きさの比（0.0000003）が入ったと仮定した split_factor。"""
+    def f(self, index, cs):
+        x = _ORIG(self, index, cs)
+        for k in codes:
+            if k in x.columns:
+                x[k] = x[k] * 3e-7
+        return x
+    return f
+
+
+def checka() -> None:
+    """案 (a) の前後で、表の全部の行 × 売買ルールの研究の全部のルールの結果を1行ずつ比べ、変わった行の銘柄と倍率を出す。
+    そのあと、これから併合で廃止になる銘柄に極端な比が入ったと仮定し、(a) で併合が無いときの値に戻るかを見る。"""
+    from kabuscout import alerts
+    cfg = load_config()
+    lab, grid = cfg["labeling"], cfg["research"]["plan_grid"]
+    pl = pool_of(cfg, "asis")
+    rows = pl[["date", "code", "atr"]]
+    plans_ = [(t, s, h) for t in grid["tp_atr"] for s in grid["sl_atr"] for h in grid["horizon_days"]]
+    for e in [lab] + list((lab.get("per_strategy") or {}).values()):
+        k = (e["tp_atr"], e["sl_atr"], e["horizon_days"])
+        plans_ += [k] if k not in plans_ else []
+    store = PriceStore(cfg["data"]["price_dir"])
+    px = store.load(codes=sorted(rows["code"].unique()))
+    c = px["close"].ffill(limit=5)
+    o, h, l = (px[k].fillna(c) for k in ("open", "high", "low"))
+    ti, ci = c.index.get_indexer(rows["date"]), c.columns.get_indexer(rows["code"])
+    ok = (ti >= 0) & (ci >= 0)
+    rows, ti, ci = rows[ok].reset_index(drop=True), ti[ok], ci[ok]
+    p = learner.forward_paths(*(x.to_numpy("float32") for x in (o, h, l, c)), ti, ci, max(x[2] for x in plans_),
+                              fac=store.split_factor(c.index, c.columns).to_numpy())
+    del px, c, o, h, l
+    atr = rows["atr"].to_numpy("float64")
+    fac = np.nan_to_num(np.asarray(p["fac"], dtype="float64"), nan=1.0)
+    share = tick_share(p["entry"], fac)
+    over = share > SLIP_MAX
+    fin = np.isfinite(share)
+    out("A_SHARE", dict(rows=len(rows), over=int(over.sum()), over_codes=rows.loc[over, "code"].value_counts().to_dict(),
+                        over_fac_max=fac[over].max() if over.any() else None, over_share_min=share[over].min() if over.any() else None,
+                        max_not_over=share[fin & ~over].max(), above_2pct_not_over=int((share[fin & ~over] > 0.02).sum()),
+                        extreme_fac_rows=int((fac < 1 / 100).sum()), extreme_fac_not_over=int(((fac < 1 / 100) & ~over).sum()),
+                        extreme_fac_not_over_codes=rows.loc[(fac < 1 / 100) & ~over, "code"].value_counts().to_dict()))
+    changed = np.zeros(len(rows), bool)
+    per, below = [], [0, 0]
+    for (kt, ks, hz) in plans_:
+        a = _OUTCOMES(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
+        b = _outcomes_a(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
+        d = np.zeros(len(rows), bool)
+        for k in ("entry", "tp", "sl", "label", "ret", "exit_days", "complete"):
+            x, y = np.asarray(a[k], dtype="float64"), np.asarray(b[k], dtype="float64")
+            d |= ~((x == y) | (np.isnan(x) & np.isnan(y)))
+        changed |= d
+        per.append(int(d.sum()))
+        below[0] += int((a["ret"][a["complete"]] < -1).sum())
+        below[1] += int((b["ret"][b["complete"]] < -1).sum())
+    out("A_CHANGED", dict(plans=len(plans_), rows=len(rows), changed=int(changed.sum()), codes=rows.loc[changed, "code"].value_counts().to_dict(),
+                          fac_max=fac[changed].max() if changed.any() else None, outside_over=int((changed & ~over).sum()),
+                          per_plan=[min(per), max(per)], below_m1_before=below[0], below_m1_after=below[1]))
+    # これから廃止になる銘柄に極端な比が入ったと仮定する
+    al = alerts.load(cfg, pd.Timestamp("2026-12-22")) or {}
+    todo = [k for k, w in al.items() if "株式併合" in w]
+    base = pipeline.dataset(cfg, pl)
+    base = base[base["complete"]]
+    res = {}
+    for name, codes, arm in (("今", [], "asis"), ("比が入る", todo, "asis"), ("比が入る+a", todo, "a")):
+        set_arm(arm)
+        PriceStore.split_factor = _scaled(codes) if codes else _ORIG
+        d = learner.with_plan_outcomes(base, cfg)
+        res[name] = d = learner.order_rows(d[d["complete_plan"]])
+        dates = np.array(sorted(d["date"].unique()))
+        ho = d[d["date"] >= dates[int(len(dates) * (1 - cfg["learning"]["holdout_fraction"]))]]
+        out("A_SIM", dict(arm=name, codes=codes, rows=len(d), below_m1=int((d["ret_plan"] < -1).sum()), q=q(d["ret_plan"]), ho_base=ho["ret_plan"].mean()))
+    set_arm("asis")
+    a, b = res["今"], res["比が入る+a"]
+    same = len(a) == len(b) and (a[["date", "code"]].to_numpy() == b[["date", "code"]].to_numpy()).all()
+    if same:
+        e = (a["ret_plan"] - b["ret_plan"]).abs()
+        out("A_SIM_DIFF", dict(rows=int((e > 0).sum()), max=e.max(), codes=a.loc[e > 0, "code"].value_counts().to_dict()))
+    else:
+        out("A_SIM_DIFF", dict(same_rows=False))
+
+
+# ---------------------------------------------------------------- 試行台帳の V
+def ledgerv(arm: str) -> None:
+    """12/19 の売買ルールの研究が台帳に書いた行を ARM で計算し直し、台帳の値と比べる。そのうえで、壊れた行を
+    そのまま・除く・直した値に替える、のそれぞれで V と G7 の線を出す。台帳には書かない。"""
+    from research import gates
+    set_arm(arm)
+    cfg = load_config()
+    rows = ledger.read(cfg)
+    got: list[dict] = []
+
+    class Keep(ledger.Recorder):
+        def flush(self):
+            got.extend(self.rows)
+            return 0
+    ledger.Recorder = Keep
+    con = sqlite3.connect(str(cfg["data"]["db_path"]))
+    n = ledger.n_trials(cfg, rows=rows, con=con)
+    pl = pool_of(cfg, arm)
+    dates = np.array(sorted(pl.loc[pl["complete"], "date"].unique()))
+    from kabuscout.strategies import load_params
+    research.plan_search(con, cfg, pl, load_params(pipeline.params_path(cfg)), dates[-cfg["research"]["vault_days"]], np.random.default_rng(0), 0)
+    con.rollback()
+
+    def key(r):
+        return r["strategy_name"], json.dumps(r["params"], sort_keys=True)
+    week = [r for r in rows if r["timestamp"] >= "2026-12-19" and r.get("source") == "research:plan"]
+    new = {key(r): r["sharpe_daily"] for r in got}
+    out("LV_ROWS", dict(arm=arm, ledger=len(rows), counted=sum(ledger.counted(r) for r in rows), week=len(week), recomputed=len(got),
+                        last=max(r["timestamp"] for r in rows), kinds=pd.Series([r.get("kind", "") for r in rows]).value_counts().to_dict()))
+    for s in sorted({r["strategy_name"] for r in week}):
+        z = [r for r in week if r["strategy_name"] == s and r["sharpe_daily"] is not None and new.get(key(r)) is not None]
+        x, y = np.array([r["sharpe_daily"] for r in z]), np.array([new[key(r)] for r in z])
+        out("LV_STRAT", dict(arm=arm, strategy=s, n=len(z), rec_mean=x.mean(), new_mean=y.mean(), rec_var=x.var(ddof=1), new_var=y.var(ddof=1), max_diff=np.abs(x - y).max()))
+    bad = {"_plan", "_plan:pullback_25"}
+    isbad = [r["timestamp"] >= "2026-12-19" and r.get("source") == "research:plan" and r["strategy_name"] in bad for r in rows]
+    sets = {"そのまま": rows, "壊れた行を除く": [r for r, b in zip(rows, isbad) if not b],
+            "壊れた行を計算し直しに替える": [dict(r, sharpe_daily=new.get(key(r), r["sharpe_daily"])) if b else r for r, b in zip(rows, isbad)],
+            "12/19 より前だけ": [r for r in rows if r["timestamp"] < "2026-12-19"]}
+    th = gates.thresholds()["G7_min_dsr"]
+    for name, rs in sets.items():
+        for scope, pick in (("全体", rs), ("_plan の系統だけ（参考）", [r for r in rs if r["strategy_name"].startswith("_plan")])):
+            V, nv = ledger.sharpe_variance(pick)
+            sr0 = gates.expected_max_sharpe(n["N"], V)
+            # DSR がちょうど線になる日次 Sharpe（歪度 0・尖度 3、2019 年からの約 1,900 日と 2008 年からの約 4,600 日）
+            need = {}
+            for T in (1900, 4600):
+                lo, hi = sr0, sr0 + 1
+                for _ in range(80):
+                    m = (lo + hi) / 2
+                    lo, hi = (m, hi) if gates.deflated_sharpe(m, T, 0.0, 3.0, sr0) < th else (lo, m)
+                need[T] = hi * np.sqrt(252)
+            out("LV", dict(arm=arm, rows=name, scope=scope, V=V, n=nv, N=n["N"], bad=int(sum(isbad)), sr0_daily=sr0, sr0_annual=sr0 * np.sqrt(252), need_annual=need, dsr=th))
+
+
 # ---------------------------------------------------------------- 過去ペーパートレード1本
 def wf(arm: str, feats: str, params: str, seed: int) -> None:
     """backtest.seed_drawdowns と research._wf_row の1本分。"""
@@ -402,6 +560,10 @@ if __name__ == "__main__":
     elif a[0] == "at":
         c0 = load_config()
         autotrade_part(c0, c0["data"]["db_path"].parent)
+    elif a[0] == "checka":
+        checka()
+    elif a[0] == "ledgerv":
+        ledgerv(a[1])
     elif a[0] == "plans":
         plans(a[1], a[2])
     else:

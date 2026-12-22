@@ -1,0 +1,40 @@
+# 研究用（作業ブランチだけ・読むだけ）。上場廃止に伴う極端な株式併合（2997・3676）が学習と研究に入ったかの調べ（JOURNAL §156）。
+# キャッシュは写しを読むだけで、保存しない（restore だけ）。
+name: lab-rsplit
+
+on:
+  push:
+    branches: ["claude/project-thread-tu6sk7"]
+    paths: [".github/workflows/lab_rsplit.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONWARNINGS: ignore
+
+jobs:
+  run:
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        include:
+          - {key: "50250990279", cmd: "count 1218-daily"}
+          - {key: "50444823676", cmd: "count 1219-research"}
+          - {key: "51055258784", cmd: "count 1222-daily"}
+    name: ${{ matrix.cmd }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 .github/scripts/research_gate.py --minutes 60
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.key }}", fail-on-cache-miss: true}
+      - run: python research/reverse_split_156.py ${{ matrix.cmd }}

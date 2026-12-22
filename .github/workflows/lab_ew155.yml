@@ -1,0 +1,37 @@
+# 研究用（作業ブランチだけ・読むだけ）。§155 早期警報の読み直し: 週の値が本番の forward.json と一致するかと、過去の特例の時期の値。
+# データはその daily の実行が保存したキャッシュを読むだけ。キャッシュの保存・本番のファイルや台帳への書き込み・通知はしない。
+name: lab-ew155
+
+on:
+  push:
+    branches: ["claude/project-thread-oxeicc"]
+    paths: [".github/workflows/lab_ew155.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-51003616826   # 12/22 16:47 JST の daily（forward.json は 16:52 JST）
+  MODE: check
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: git log --oneline -1 && python research/early_warning_155.py "$MODE" out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "ew155-${{ env.MODE }}", path: out}

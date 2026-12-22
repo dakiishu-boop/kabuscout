@@ -42,6 +42,7 @@ PASS_DD = 0.389           # 最大下落の100組の最悪がこれ以内
 N_BOOT = 10_000
 BOOT_SEED = 153
 TAX = 0.20315
+MAX_SPLIT = 100           # これより極端な分割・併合の比は、株価の元の誤りとみなして使わない
 OPEN_END = 10 ** 6        # データの終わりまでに売りが決まらない取引（時価のまま持ち続ける）
 P_KEYS = ("cagr", "max_dd", "sharpe_annual", "t_stat", "last30_sharpe_annual")
 # 東証の制限値幅（基準値段がこの値「未満」なら、この幅）。https://www.jpx.co.jp/equities/trading/domestic/06.html
@@ -299,7 +300,8 @@ def _detail(form: str, r: dict, rows: pd.DataFrame) -> dict:
     return out
 
 
-def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str, mems: str, out: str, smoke: bool) -> None:
+def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str, mems: str, out: str, smoke: bool,
+               p_only: bool = False) -> None:
     import ensemble_lab as E
     from kabuscout import backtest
     from kabuscout.data import PriceStore
@@ -368,7 +370,7 @@ def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str
         p2 = _stats(run("P2", cal, MAIN_COST))
         line = dict(id=g["id"], p_match=ok, p_max_abs_diff=diff, trades=sp["trades"], trades_want=w["trades"],
                     p2_cagr_diff=p2["cagr"] - sp["cagr"], p2_trades=p2["trades"])
-        if gi == 0:  # 口座の計算が本体の backtest.simulate と同じか（M の形・2019年からの口座でも）
+        if gi == 0 and not p_only:  # 口座の計算が本体の backtest.simulate と同じか（M の形・2019年からの口座でも）
             for f in FORMS:
                 q = pr[since].assign(ret=arr[f][0][since], exit_days=arr[f][1][since])
                 s = backtest.simulate(q, cal19, cfg, "ai")["equity"]
@@ -378,6 +380,8 @@ def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str
         marker("MO_CHECK", line)
         if not ok:
             bad += 1
+            continue
+        if p_only:
             continue
         r = dict(id=g["id"], members=ids, p_match=ok, start=str(cal19[0].date()), end=str(cal19[-1].date()), forms={})
         for f in FORMS:
@@ -400,7 +404,7 @@ def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str
         notice(f"P が過去の結果と一致しない組が {bad}/{len(G)}。止めます")
         raise SystemExit(1)
     notice(f"P は {len(G)}/{len(G)} 組で groups_3v10_130.jsonl と一致（{G[0]['id']}〜{G[-1]['id']}）")
-    if not smoke:
+    if not smoke and not p_only:
         (o / f"groups_{first}.json").write_text(json.dumps(dict(rows=chk, data=fp, groups=res), default=float, ensure_ascii=False))
         mon = months["P"][0].index
         np.savez(o / f"months_{first}.npz", ids=[r["id"] for r in res], months=[str(x) for x in mon],
@@ -418,8 +422,10 @@ def cut_prices(price_dir: str, last: str) -> dict:
         t.index = pd.to_datetime(t.index)
     sp = tab.get("splits", pd.DataFrame())
     late = sp[sp.index > end]
-    fac = {c: float(v[(v > 0) & (v != 1)].prod()) for c, v in late.items() if ((v > 0) & (v != 1)).any()}
-    info = dict(before_end=str(tab["close"].index.max().date()), late_splits=fac, rows={})
+    ok = lambda v: (v >= 1 / MAX_SPLIT) & (v <= MAX_SPLIT) & (v != 1)
+    fac = {c: float(v[ok(v)].prod()) for c, v in late.items() if ok(v).any()}
+    odd = {c: v[(v > 0) & (v != 1) & ~ok(v)].tolist() for c, v in late.items() if ((v > 0) & (v != 1) & ~ok(v)).any()}
+    info = dict(before_end=str(tab["close"].index.max().date()), late_splits=fac, ignored_splits=odd, rows={})
     for k, t in tab.items():
         t = t[t.index <= end].copy()
         for c, x in fac.items():
@@ -433,6 +439,27 @@ def cut_prices(price_dir: str, last: str) -> dict:
     if info["end"] != last:
         raise SystemExit(f"切った後の最後の日が {last} でない: {info}")
     return info
+
+
+def cmd_diag(prep: str, last: str) -> None:
+    """切る前の株価と、12/7 に作ったシグナル表の終値を銘柄ごとに比べる（P が一致しない原因の調べ。M は計算しない）。"""
+    from kabuscout.config import load_config
+    from kabuscout.data import PriceStore
+    d = Path(load_config()["data"]["price_dir"])
+    pl = pd.read_parquet(Path(prep) / "pool.parquet", columns=["date", "code", "close"])
+    c, sp = pd.read_parquet(d / "close.parquet"), pd.read_parquet(d / "splits.parquet")
+    c.index, sp.index = pd.to_datetime(c.index), pd.to_datetime(sp.index)
+    pl = pl[pl["date"].isin(c.index) & pl["code"].isin(c.columns)]
+    now = c.ffill(limit=5).to_numpy("float64")[c.index.get_indexer(pl["date"]), c.columns.get_indexer(pl["code"])]
+    x = pl.assign(ratio=pl["close"].to_numpy("float64") / now)
+    x = x[~np.isclose(x["ratio"], 1, rtol=1e-6)]
+    late = sp[sp.index > pd.Timestamp(last)]
+    late = {k: {str(i.date()): float(v) for i, v in s[(s > 0) & (s != 1)].items()} for k, s in late.items() if ((s > 0) & (s != 1)).any()}
+    codes = sorted(set(late) | set(x["code"].value_counts().index[:15]))
+    marker("MO_DIAG", dict(rows=len(pl), diff_rows=len(x), late_splits=late,
+                           diff_codes={k: dict(n=len(g), ratio_min=g["ratio"].min(), ratio_max=g["ratio"].max(), first=str(g["date"].min().date()),
+                                               last=str(g["date"].max().date())) for k, g in x.groupby("code")},
+                           closes={k: {str(i.date()): float(v) for i, v in c[k].loc["2026-12-03":].items()} for k in codes if k in c.columns}))
 
 
 # ---------------------------------------------------------------- まとめ
@@ -564,8 +591,10 @@ def cmd_report(all_dir: str, out: str) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
-    if sys.argv[1] in ("groups", "smoke"):
-        cmd_groups(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:9], smoke=sys.argv[1] == "smoke")
+    if sys.argv[1] in ("groups", "smoke", "pcheck"):
+        cmd_groups(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:9], smoke=sys.argv[1] == "smoke", p_only=sys.argv[1] == "pcheck")
+    elif sys.argv[1] == "diag":
+        cmd_diag(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "cut":
         marker("MO_CUT", cut_prices(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "report":

@@ -43,6 +43,34 @@ def test_m2_no_orders_on_the_entry_day():
     assert _run([(100, 130, 99, 125), (123, 126, 99, 100), FLAT, FLAT], "M2") == (123, 2, "take")
 
 
+def test_real_forms_when_the_stop_cannot_be_placed():
+    # 終値 100 → 制限値幅は 50円、101〜199円も 50円。atr 60 で損切 40・利確 220（どちらも翌日の値幅の外）
+    kw = dict(atr=60.0)
+    d1 = (100, 110, 39, 100)
+    assert _run([d1, FLAT, FLAT, FLAT], "M1", **kw) == (39, 1, "stop")            # §153: 値幅の外でも置いてあるものとしていた
+    assert _run([d1, FLAT, FLAT, FLAT], "M1R", **kw) == (100, 4, "time")          # 置けないので売れない。終値は損切より上
+    assert _run([(100, 110, 30, 38), (45, 50, 42, 48), FLAT, FLAT], "M1R", **kw) == (45, 2, "under")  # 終値が損切以下 → 翌朝の寄付（1ティック引かない）
+    assert _run([(100, 101, 60, 80), (70, 75, 39, 60), FLAT, FLAT], "M1R", **kw) == (100, 4, "time")  # 終値 80 → 下限 50。まだ置けない
+    assert _run([(100, 101, 60, 65), (60, 65, 39, 60), FLAT, FLAT], "M1R", **kw) == (39, 2, "stop")   # 終値 65 → 下限 35。同じ値段で置き直せる
+    r = mo.exits(_path([d1, FLAT, FLAT, FLAT]), [100.0], [60.0], 2.0, 1.0, H, "M1R", np.array([False]))
+    assert r["touched"][0] and r["out_nights"][0] == 3
+
+
+def test_real_forms_same_as_before_when_orders_fit():
+    for bars in ([(88, 130, 80, 100)] + [FLAT] * 3, [(105, 121, 89, 100)] + [FLAT] * 3, [FLAT, (85, 95, 84, 90), FLAT, FLAT], [FLAT] * 4):
+        assert _run(bars, "M1R") == _run(bars, "M1")
+        assert _run(bars, "M2R") == _run(bars, "M2")
+    # M2R: 買った日の終値がもう損切以下なら、翌朝の寄付で売る（§153 の M2 は、寄付が損切より上なら損切の値段まで待っていた）
+    assert _run([(100, 101, 80, 85), (95, 96, 86, 90), FLAT, FLAT], "M2") == (89, 2, "stop")
+    assert _run([(100, 101, 80, 85), (95, 96, 86, 90), FLAT, FLAT], "M2R") == (95, 2, "under")
+
+
+def test_verdict_real_wording():
+    assert mo.verdict_real(-0.005, 0.30, -0.009, 0.0) == (True, "実際どおりにしても線を満たす")
+    assert mo.verdict_real(-0.012, 0.30, -0.03, 0.01) == (False, "実際どおりにすると線を割る（決めきれない）")
+    assert mo.verdict_real(-0.005, 0.40, -0.009, 0.0) == (False, "実際どおりにすると線を割る")
+
+
 def test_end_of_data_stays_open_and_gap_is_cashed():
     assert _run([FLAT, FLAT], "M1", beyond=True)[1:] == (mo.OPEN_END, "")
     assert _run([FLAT, (98, 99, 97, 98)], "M1") == (98, 3, "gone")               # 値段の途切れ → 最後の終値
@@ -104,7 +132,7 @@ def test_rows_and_account_match_backtest(world):
     assert (chk["entry_diff"], chk["close_diff"], chk["p_ret_diff"], chk["p_exit_diff"]) == (0, 0, 0, 0)
     assert set(rows["M1_why"]) >= {"stop", "take", "time"} and (rows["M2_exit"] > 1).all()
     days = mo.day_table(d, cfg)
-    ret = {"P": (d["ret"], d["exit_days"]), "M1": (rows["M1_ret"], rows["M1_exit"]), "M2": (rows["M2_ret"], rows["M2_exit"])}
+    ret = {"P": (d["ret"], d["exit_days"]), "M1": (rows["M1_ret"], rows["M1_exit"]), **{f: (rows[f"{f}_ret"], rows[f"{f}_exit"]) for f in ("M2", "M1R", "M2R")}}
     for cost in (0.0, 0.002, 0.005):
         for r, x in ret.values():
             a = mo.account(days, r.to_numpy(), x.to_numpy(), rows["limit_px"].to_numpy(), store.close, cal, cfg, cost)

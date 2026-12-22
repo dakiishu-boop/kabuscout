@@ -4,11 +4,13 @@
   P  : 過去ペーパートレード（backtest.simulate）と同じ。利確・損切は約定した寄付 ± ATR、期限は H 日目の引け。
   M1 : 利確・損切は「シグナルの日の終値 ± ATR」で前の晩に固定し、買った日から有効。期限は H 日目の翌営業日の寄付。
   M2 : 利確・損切は実際の寄付 ± ATR。買った日の夜に置き、翌営業日から有効。期限は M1 と同じ。
+  M1R・M2R（続き、PLAN.md の追記3）: M1・M2 で、値段が翌日の制限値幅の外の注文は置けないものとする。損切を置けない日は利確だけ。
+       次に置ける晩に同じ値段で置き直す。終値がもう損切以下なら、翌朝の寄付で売る。
 
   python research/manual_orders.py groups FIRST LAST GROUPS_JSON BASELINE_JSONL PREP_DIR MEMS_DIR OUT   # 組の口座（P の一致も確かめる）
   python research/manual_orders.py smoke  FIRST LAST GROUPS_JSON BASELINE_JSONL PREP_DIR MEMS_DIR OUT   # 同じ計算。P の確認だけ出し、M の成績は出さない
   python research/manual_orders.py cut PRICE_DIR LAST_DAY                                               # 株価の写しを LAST_DAY までに切る
-  python research/manual_orders.py report ALL_DIR OUT                                                   # 100組をまとめて読む
+  python research/manual_orders.py report ALL_DIR OUT PRIOR_JSONL                                       # 100組をまとめて読む（PRIOR＝§153 の組ごとの結果）
 
 groups・smoke はワークフローで 9f6709f＋fix127.patch の research/ に写して動かす（ensemble_lab.py・robust_p5.py を使う）。
 本番のファイル・台帳・キャッシュには書かない。
@@ -32,7 +34,8 @@ import pandas as pd  # noqa: E402
 
 log = logging.getLogger("manual_orders")
 
-FORMS = ("P", "M1", "M2")
+FORMS = ("P", "M1", "M2", "M1R", "M2R")
+BASE = {"M1": "M1", "M2": "M2", "M1R": "M1", "M2R": "M2"}  # 利確・損切の値段と、効き始める日の決め方
 START = "2019-01-01"      # 主な口座を始める年（この日以降の最初の営業日から）
 MAIN_COST = 0.002
 REF_COSTS = (0.0, 0.005)
@@ -53,15 +56,17 @@ LIMITS = ((100, 30), (200, 50), (500, 80), (700, 100), (1000, 150), (1500, 300),
 
 
 # ---------------------------------------------------------------- 1取引の結果
-def exits(p: dict, close0, atr, k_tp: float, k_sl: float, H: int, form: str, beyond) -> dict:
+def exits(p: dict, close0, atr, k_tp: float, k_sl: float, H: int, form: str, beyond, block_take: bool = True) -> dict:
     """M1・M2 の売りの結果。p は learner.forward_paths を H+1 日分で作ったもの、close0 はシグナルの日の終値、
     beyond は「約定日を1日目として H+1 日目がデータの終わりより後」の印。
     P と同じきまり: 同じ日に両方に触れたら損切、2日目以降に窓を開けて超えたら寄付、損切は1ティック不利。
+    M1R・M2R は、前の晩の終値から見て翌日の制限値幅の外になる注文を、その日は無いものとする（block_take=False なら損切だけ。確かめ用）。
     返す exit_days は約定日を1とする日数。売りがデータの中で決まらなければ OPEN_END。"""
     from kabuscout.risk import tick_size
     entry = np.asarray(p["entry"], dtype="float64")
     close0, atr = np.asarray(close0, dtype="float64"), np.asarray(atr, dtype="float64")
     n = len(entry)
+    real, form = form.endswith("R"), BASE[form]
     base = {"M1": close0, "M2": entry}[form]
     first = {"M1": 1, "M2": 2}[form]
     tp, sl = base + k_tp * atr, base - k_sl * atr
@@ -69,6 +74,7 @@ def exits(p: dict, close0, atr, k_tp: float, k_sl: float, H: int, form: str, bey
     slip = tick_size(np.nan_to_num(entry, nan=1000.0) * fac) / fac
     done, px, day, why = np.zeros(n, bool), np.full(n, np.nan), np.full(n, OPEN_END, dtype="int64"), np.full(n, "", dtype="U7")
     last = entry.copy()  # 最後にあった終値
+    touched = np.zeros(n, bool)  # M1R・M2R: 損切を置けなかった日に、損切の値段に触れた
     out_nights = np.zeros(n, "int64")  # 損切の値段が翌日の制限値幅の下限より下で、逆指値を置けない・失効する晩の数（参考）
 
     def close(mask, price, k, name):
@@ -83,23 +89,32 @@ def exits(p: dict, close0, atr, k_tp: float, k_sl: float, H: int, form: str, bey
         close(~have & ~np.asarray(beyond) & (k > 1), last, k, "gone")  # 値段の途切れ（6営業日目）: 最後の終値で現金に（§118 と同じ考え）
         if k >= first:
             prev = close0 if k == 1 else last
-            out_nights += ~done & (sl < prev - limit_width(prev * fac) / fac)
+            w = limit_width(prev * fac) / fac
+            no_sl = sl < prev - w
+            out_nights += ~done & no_sl
+            if real:
+                if k > 1:  # 前の晩の終値がもう損切以下 → 寄付の成行で売る
+                    close(have & (prev <= sl), o, k, "under")
+                touched |= ~done & have & no_sl & (l <= sl)
+                can_sl, can_tp = ~no_sl, ~((tp > prev + w) & block_take)
+            else:
+                can_sl = can_tp = np.ones(n, bool)
             if k == 1:  # M1 だけ: 寄付の時点でもう利確・損切の外
-                close(have & (entry <= sl), entry - slip, k, "stop")
-                close(have & (entry >= tp), entry, k, "take")
-            close(have & (l <= sl), (np.minimum(o, sl) if k > 1 else sl) - slip, k, "stop")
-            close(have & (h >= tp), np.maximum(o, tp) if k > 1 else tp, k, "take")
+                close(have & can_sl & (entry <= sl), entry - slip, k, "stop")
+                close(have & can_tp & (entry >= tp), entry, k, "take")
+            close(have & can_sl & (l <= sl), (np.minimum(o, sl) if k > 1 else sl) - slip, k, "stop")
+            close(have & can_tp & (h >= tp), np.maximum(o, tp) if k > 1 else tp, k, "take")
         last = np.where(have, c, last)
     o = np.asarray(p["o"][H], dtype="float64")  # 期限: H 日目の翌営業日の寄付
     close(np.isfinite(o), o, H + 1, "time")
     close(~np.isfinite(o) & ~np.asarray(beyond), last, H + 1, "gone")
-    return dict(ret=np.where(done, px / entry - 1, 0.0), exit_days=day, why=why, tp=tp, sl=sl, out_nights=out_nights)
+    return dict(ret=np.where(done, px / entry - 1, 0.0), exit_days=day, why=why, tp=tp, sl=sl, out_nights=out_nights, touched=touched)
 
 
 def renewals(exit_days, H, form: str):
     """有効期限（VALID_DAYS 営業日、有効になる最初の日を1日目と数える）が切れて、前の晩に同じ値段で置き直した回数。
     期限の売り（H+1 日目の寄付）は別の注文なので、利確・損切の注文が要るのは H 日目まで。"""
-    first = {"M1": 1, "M2": 2}[form]
+    first = {"M1": 1, "M2": 2}[BASE[form]]
     last = np.minimum(np.asarray(exit_days), np.asarray(H))
     return np.maximum(last - first, 0) // VALID_DAYS
 
@@ -136,7 +151,8 @@ def build_rows(cfg: dict, pr: pd.DataFrame, store, chunk: int = 60_000) -> tuple
     key = pr["strategies"].map({s: (p["tp_atr"], p["sl_atr"], int(p["horizon_days"])) for s, p in plans.items()})
     n = len(pr)
     out = {"H": np.zeros(n, "int64"), "P2_ret": np.full(n, np.nan), "P2_exit": np.full(n, np.nan)}
-    for f in ("M1", "M2"):
+    for f in FORMS[1:]:
+        out.update({f"{f}_touch": np.zeros(n, bool), f"{f}_tkdiff": np.zeros(n, bool)})
         out.update({f"{f}_ret": np.zeros(n), f"{f}_exit": np.zeros(n, "int64"), f"{f}_why": np.full(n, "", "U7"), f"{f}_out": np.zeros(n, "int64")})
     out["hit_at_close"] = np.zeros(n, bool)
     c0_all = arrs[3][ti, ci].astype("float64")
@@ -149,17 +165,20 @@ def build_rows(cfg: dict, pr: pd.DataFrame, store, chunk: int = 60_000) -> tuple
             r = learner.outcomes(p0, atr[j], kt, ks, H, stop="intraday")
             out["H"][j], out["P2_ret"][j], out["P2_exit"][j] = H, r["ret"], r["exit_days"]
             beyond = ti[j] + H + 1 >= T
-            for f in ("M1", "M2"):
+            for f in FORMS[1:]:
                 m = exits(p, c0_all[j], atr[j], kt, ks, H, f, beyond)
                 out[f"{f}_ret"][j], out[f"{f}_exit"][j], out[f"{f}_why"][j] = m["ret"], m["exit_days"], m["why"]
-                out[f"{f}_out"][j] = m["out_nights"]
+                out[f"{f}_out"][j], out[f"{f}_touch"][j] = m["out_nights"], m["touched"]
+                if f.endswith("R"):  # 利確を値幅の外に置けないことで、結果が変わる行（無いはず）
+                    q = exits(p, c0_all[j], atr[j], kt, ks, H, f, beyond, block_take=False)
+                    out[f"{f}_tkdiff"][j] = (q["exit_days"] != m["exit_days"]) | (q["ret"] != m["ret"])
                 if f == "M2":  # 買った日の終値がもう損切以下・利確以上（夜に置く注文が条件を満たしている）
                     c1 = p["c"][0].astype("float64")
                     out["hit_at_close"][j] = (c1 <= m["sl"]) | (c1 >= m["tp"])
     d = pd.DataFrame(out, index=pr.index)
     f0 = fac[ti, ci].astype("float64")
     d["limit_px"] = c0_all + limit_width(c0_all * f0) / f0  # 翌営業日の制限値幅の上限（分割調整後の単位）
-    for f in ("P", "M1", "M2"):  # 保有中の権利落ちの数（約定日の翌日〜売った日）
+    for f in FORMS:  # 保有中の権利落ちの数（約定日の翌日〜売った日）
         x = pr["exit_days"].to_numpy("float64") if f == "P" else d[f"{f}_exit"].to_numpy("float64")
         end = np.minimum(ti + np.minimum(x, T), T - 1).astype(int)
         d[f"{f}_exdiv"] = 0 if exd is None else exd[end + 1, ci] - exd[np.minimum(ti + 2, T), ci]
@@ -168,8 +187,9 @@ def build_rows(cfg: dict, pr: pd.DataFrame, store, chunk: int = 60_000) -> tuple
     chk = dict(rows=n, entry_diff=int((~same(e2, pr["entry"].to_numpy("float64"))).sum()),
                close_diff=int((~same(c0_all, pr["close"].to_numpy("float64"))).sum()),
                p_ret_diff=int((~same(d["P2_ret"], pr["ret"])).sum()), p_exit_diff=int((~same(d["P2_exit"], pr["exit_days"])).sum()),
-               plans={str(k): int(v) for k, v in key.value_counts().items()}, open_end={f: int((d[f"{f}_exit"] == OPEN_END).sum()) for f in ("M1", "M2")},
-               gone={f: int((d[f"{f}_why"] == "gone").sum()) for f in ("M1", "M2")}, price_end=str(c.index[-1].date()))
+               plans={str(k): int(v) for k, v in key.value_counts().items()}, open_end={f: int((d[f"{f}_exit"] == OPEN_END).sum()) for f in FORMS[1:]},
+               gone={f: int((d[f"{f}_why"] == "gone").sum()) for f in FORMS[1:]},
+               touched={f: int(d[f"{f}_touch"].sum()) for f in ("M1R", "M2R")}, take_diff={f: int(d[f"{f}_tkdiff"].sum()) for f in ("M1R", "M2R")}, price_end=str(c.index[-1].date()))
     return d, chk
 
 
@@ -293,10 +313,15 @@ def _detail(form: str, r: dict, rows: pd.DataFrame) -> dict:
     out["stop_day1"] = int(((ex == 1) & (x[f"{form}_why"] == "stop")).sum())
     rn = renewals(x[f"{form}_exit"], x["H"], form)
     out.update(renewals=int(rn.sum()), renewed_trades=int((rn > 0).sum()),
-               **{f"n_{k}": int((x[f"{form}_why"] == k).sum()) for k in ("stop", "take", "time", "gone")})
+               **{f"n_{k}": int((x[f"{form}_why"] == k).sum()) for k in ("stop", "take", "time", "gone", "under")})
     out.update(out_nights=int(x[f"{form}_out"].sum()), out_trades=int((x[f"{form}_out"] > 0).sum()))
-    if form == "M2":
-        out["hit_at_close"] = int((x["hit_at_close"] & (x["M2_exit"] > 1)).sum())
+    if form.endswith("R"):  # 損切を置けなかった日に損切の値段に触れた取引: 結果と、置けたとした場合（§153 の形）の結果
+        t, b = x[x[f"{form}_touch"] & (ex < OPEN_END)], BASE[form]
+        out.update(touched=int(len(t)), touched_ret_sum=float(t[f"{form}_ret"].sum()), touched_base_ret_sum=float(t[f"{b}_ret"].sum()),
+                   touched_worse=int((t[f"{form}_ret"] < t[f"{b}_ret"]).sum()), touched_ret_min=float(t[f"{form}_ret"].min()) if len(t) else 0.0,
+                   touched_base_ret_min=float(t[f"{b}_ret"].min()) if len(t) else 0.0, take_diff=int(x[f"{form}_tkdiff"].sum()))
+    if BASE[form] == "M2":
+        out["hit_at_close"] = int((x["hit_at_close"] & (ex > 1)).sum())
     return out
 
 
@@ -335,7 +360,7 @@ def cmd_groups(first: int, last: int, groups_json: str, baseline: str, prep: str
         log.warning("2019年の最初の営業日 %s に候補が無い（口座はその日から始める）", cal19[0].date())
     arr = {"P": (pr0["ret"].to_numpy("float64"), pr0["exit_days"].to_numpy("float64")),
            "P2": (rows["P2_ret"].to_numpy(), rows["P2_exit"].to_numpy()),
-           **{f: (rows[f"{f}_ret"].to_numpy(), rows[f"{f}_exit"].to_numpy()) for f in ("M1", "M2")}}
+           **{f: (rows[f"{f}_ret"].to_numpy(), rows[f"{f}_exit"].to_numpy()) for f in FORMS[1:]}}
     lim = rows["limit_px"].to_numpy()
     files = {int(f.name[1:].split("_")[0]): f.parent for f in Path(mems).rglob("m*_main.npy")}
     o = Path(out)
@@ -487,9 +512,9 @@ def boot_diff(mon: dict, labels: list[str], years: float, n: int = N_BOOT, seed:
     cuts = np.flatnonzero(np.r_[True, yr[1:] != yr[:-1]])
     M = len(labels)
     rng = np.random.default_rng(seed)
-    logs = {f: np.log(mon[f]) for f in FORMS}
+    logs = {f: np.log(m) for f, m in mon.items()}
     val = lambda f, idx: after_tax_paths(np.exp(np.add.reduceat(logs[f][:, idx], cuts, axis=-1)), years).mean(axis=0)
-    out = {"M1": [], "M2": []}
+    out = {f: [] for f in mon if f != "P"}
     for s in range(0, n, step):
         idx = rng.integers(0, M, size=(min(step, n - s), M))
         p = val("P", idx)
@@ -506,6 +531,13 @@ def verdict(mean_diff: float, worst_dd: float, lo: float, hi: float) -> tuple[bo
         return ok, "再現できる" + ("（合格の線は満たすが決めきれない）" if straddle else "")
     why = "・".join(([] if mean_diff >= PASS_DIFF else ["年率の差が線に届かない"]) + ([] if worst_dd <= PASS_DD else ["最大下落が線を超える"]))
     return ok, f"再現できない（{why}" + ("。年率の差は決めきれない" if straddle else "") + "）"
+
+
+def verdict_real(mean_diff: float, worst_dd: float, lo: float, hi: float) -> tuple[bool, str]:
+    """PLAN.md の追記3 の読み方そのまま（線は §153 と同じ）。"""
+    ok, _ = verdict(mean_diff, worst_dd, lo, hi)
+    straddle = lo < PASS_DIFF < hi
+    return ok, ("実際どおりにしても線を満たす" if ok else "実際どおりにすると線を割る") + ("（決めきれない）" if straddle else "")
 
 
 def index_ref(cfg: dict, start: str, end: str, cal: pd.DatetimeIndex) -> dict:
@@ -525,7 +557,7 @@ def index_ref(cfg: dict, start: str, end: str, cal: pd.DatetimeIndex) -> dict:
                 taxable=(1 + (tot - 1) * (1 - (TAX if tot > 1 else 0))) ** (1 / years) - 1, max_dd=float((eq / np.maximum.accumulate(eq) - 1).min()))
 
 
-def cmd_report(all_dir: str, out: str) -> None:
+def cmd_report(all_dir: str, out: str, prior: str) -> None:
     from kabuscout.config import load_config
     from kabuscout.data import PriceStore
     fs = sorted(Path(all_dir).rglob("groups_*.json"), key=lambda f: int(f.stem.split("_")[1]))
@@ -544,27 +576,35 @@ def cmd_report(all_dir: str, out: str) -> None:
     err = max(float(np.abs(after_tax_paths(np.multiply.reduceat(mon[f], cuts, axis=-1), years) - col(f, "main", "after_tax")).max()) for f in FORMS)
     if err > 1e-9:
         raise SystemExit(f"税引き後の年率の作り直しが合わない（{err}）")
+    # M1・M2 が §153 の結果と同じか（計算を足したことで、前の形が変わっていないか）
+    old = {r["id"]: r for r in map(json.loads, Path(prior).read_text().splitlines())}
+    same = max(abs(g["forms"][f]["main"][k] - old[g["id"]]["forms"][f]["main"][k]) for g in G for f in ("P", "M1", "M2") for k in ("after_tax", "max_dd"))
+    if same > 1e-9:
+        raise SystemExit(f"M1・M2 が §153 の結果と合わない（{same}）。判定しない")
     boot = boot_diff(mon, labels, years)
-    res = dict(start=start, end=end, groups=len(G), months=len(labels), after_tax_check=err, line=dict(diff=PASS_DIFF, dd=PASS_DD), forms={}, judge={})
+    res = dict(start=start, end=end, groups=len(G), months=len(labels), after_tax_check=err, prior_check=same, line=dict(diff=PASS_DIFF, dd=PASS_DD), forms={}, judge={})
     for f in FORMS:
         r = {}
         for a in ("main", "full", *(f"cost{c:g}" for c in REF_COSTS)):
             r[a] = {k: dict(mean=float(np.nanmean(col(f, a, k))), median=float(np.nanmedian(col(f, a, k))), min=float(np.nanmin(col(f, a, k))),
                             max=float(np.nanmax(col(f, a, k)))) for k in ("after_tax", "cagr", "max_dd", "trades", "win", "avg", "sharpe_annual", "t_stat", "T")}
         dt = [g["forms"][f]["detail"] for g in G]
-        r["detail_sum"] = {k: int(sum(x[k] for x in dt)) for k in dt[0]}
+        r["detail_sum"] = {k: (min if k.endswith("_min") else sum)(x[k] for x in dt) for k in dt[0]}
         res["forms"][f] = r
-    for f in ("M1", "M2"):
+    for f in FORMS[1:]:
         d = col(f, "main", "after_tax") - col("P", "main", "after_tax")
         lo, hi = (float(x) for x in np.quantile(boot[f], [0.025, 0.975]))
         worst = float(-col(f, "main", "max_dd").min())
-        ok, text = verdict(float(d.mean()), worst, lo, hi)
+        ok, text = (verdict_real if f.endswith("R") else verdict)(float(d.mean()), worst, lo, hi)
         ref = {a: float((col(f, a, "after_tax") - col("P", a, "after_tax")).mean()) for a in ("full", *(f"cost{c:g}" for c in REF_COSTS))}
         res["judge"][f] = dict(ok=ok, text=text, mean_diff=float(d.mean()), ci=[lo, hi], boot_mean=float(boot[f].mean()),
                                boot_share_below_line=float((boot[f] < PASS_DIFF).mean()), worst_dd=worst, groups_worse=int((d < 0).sum()),
                                diff_min=float(d.min()), diff_max=float(d.max()), ref_diff=ref,
                                avg_diff=float((col(f, "main", "avg") - col("P", "main", "avg")).mean()),
                                same_signal_diff=float(np.mean([g["forms"][f]["same_signal_diff"] for g in G])))
+    at = {f: col(f, "main", "after_tax") for f in FORMS}
+    res["pairs"] = {f"{a}-{b}": dict(mean_diff=float((at[a] - at[b]).mean()), ci=[float(x) for x in np.quantile(boot[a] - boot[b], [0.025, 0.975])],
+                                     groups_worse=int((at[a] < at[b]).sum())) for a, b in (("M2R", "M1R"), ("M2", "M1"), ("M1R", "M1"), ("M2R", "M2"))}
     cfg = load_config()
     proxy = cfg["universe"]["market_proxy"]
     cal = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna().index
@@ -579,7 +619,7 @@ def cmd_report(all_dir: str, out: str) -> None:
     marker("MO_MONTHS", dict(months=labels, **{f: np.round(np.log(mon[f]).mean(axis=0), 6).tolist() for f in FORMS}))
     lines = [f"{start}〜{end}・100組・往復0.2%・税引き後（区間は月ごとの引き直し95%。100組は同じ相場なので独立な100回ではない）",
              f"P: 年率 {res['forms']['P']['main']['after_tax']['mean']:+.2%}、最大下落の最悪 {-res['forms']['P']['main']['max_dd']['min']:.1%}"]
-    for f in ("M1", "M2"):
+    for f in FORMS[1:]:
         j = res["judge"][f]
         lines.append(f"{f}: {j['text']}。年率 {res['forms'][f]['main']['after_tax']['mean']:+.2%}、P との差 {j['mean_diff'] * 100:+.2f}pt"
                      f"（{j['ci'][0] * 100:+.2f}〜{j['ci'][1] * 100:+.2f}）、最大下落の最悪 {j['worst_dd']:.1%}")
@@ -598,6 +638,6 @@ if __name__ == "__main__":
     elif sys.argv[1] == "cut":
         marker("MO_CUT", cut_prices(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "report":
-        cmd_report(sys.argv[2], sys.argv[3])
+        cmd_report(*sys.argv[2:5])
     else:
         sys.exit(__doc__)

@@ -1,0 +1,63 @@
+"""§167 の続き B の監査の確かめ: 制限値幅との比べ方、買わない期間の作り方、読み方の文。"""
+import numpy as np
+import pandas as pd
+
+from research import short_167 as B
+from research import short_167_audit as A
+from research import slow_167 as S
+
+
+def _mkt(c, o=None, fac=None, seen=None):
+    c = np.asarray(c, float)
+    T, N = c.shape
+    one = np.ones((T, N))
+    return S.Mkt(cal=pd.bdate_range("2020-01-06", periods=T), codes=np.array([f"{1000 + j}" for j in range(N)]), o=c.copy() if o is None else np.asarray(o, float), c=c,
+                 seen=one > 0 if seen is None else np.asarray(seen, bool), fac=one if fac is None else np.asarray(fac, float), div=one * 0, can=one > 0, turn20=one * 1e9, sector=np.array(["a"] * N))
+
+
+def test_moves_are_measured_in_the_day_limit_and_across_splits():
+    # 1,000円の株の値幅は300円。寄付が上限の1,300円、終値は1,150円
+    op, cl = A.moves(_mkt([[1000.0], [1150.0]], o=[[1000.0], [1300.0]]))
+    assert np.isnan(op[0, 0]) and op[1, 0] == 1.0 and cl[1, 0] == 0.5
+    # 2分割の日: 分割の前は fac=2（実際は 2,000円）。分割の後の基準は 1,000円なので、1,000円のままなら動きは0
+    op, cl = A.moves(_mkt([[1000.0], [1000.0]], fac=[[2.0], [1.0]]))
+    assert op[1, 0] == 0 and cl[1, 0] == 0
+    # 値の付かなかった日の終値は数えない
+    assert np.isnan(A.moves(_mkt([[1000.0], [1000.0]], seen=[[1], [0]]))[1][1, 0])
+
+
+def test_no_buying_when_an_impossible_move_is_near():
+    f = np.zeros((10, 1), bool)
+    f[6] = True
+    assert A.soon(f, ahead=3)[:, 0].tolist() == [False, False, False, True, True, True, False, False, False, False]   # 6日目が、次の日から3日以内に入る晩だけ
+
+
+def test_trades_holding_through_an_impossible_move_are_marked():
+    c = np.full((8, 2), 1000.0)
+    c[4:, 0] = 1500.0                                   # 1,000円の株が1日で +500円（値幅は300円）
+    m = _mkt(c)
+    res = dict(eq=pd.Series(np.full(8, 1_000_000.0), index=m.cal), trades=pd.DataFrame([(0, 1, 6, 1000.0, 1500.0, 100.0, "順位"), (0, 5, 7, 1500.0, 1500.0, 10.0, "順位"), (1, 1, 6, 1000.0, 1000.0, 100.0, "順位")],
+                                                                                    columns=["j", "i0", "i1", "e", "x", "u", "why"]))
+    t = A.trade_rows(m, res, *A.moves(m), {1: [3]})
+    assert t["odd"].tolist() == [True, False, False] and t["fixed"].tolist() == [False, False, True]
+    assert abs(t["part"][0] - 0.05) < 1e-12 and t["d0"][0] == str(m.cal[1].date())
+
+
+def _sets(both, late):
+    rows = [dict(form=f, k=k, offset=0, cagr=.28, after_tax=t, dd=-.4) for k in (0, 1) for f, t in
+            {A.AS_IS: .22, A.NO_ODD: .22, A.NO_STUCK: .22, A.BOTH: both, A.LATE: late, A.BIG: .2, A.C30: .2, A.C300: .2}.items()]
+    sh = dict(n=100, ret=.005, part=1.0)
+    mon = lambda k: [dict(month=q, start=f"2019-{q:02d}-01", after_tax=.2 + .01 * (q > 6), **(dict(nisa=.205, taxed=.19) if k == 0 else {})) for q in range(1, 13)]  # noqa: E731
+    return [dict(k=k, start="2019-01-04", end="2026-12-18", rows=[r for r in rows if r["k"] == k], all=sh, odd=dict(n=1, ret=.5, part=.1), fixed=dict(n=0, ret=0., part=0.), stuck_buy=1, stuck_sell=2,
+                 top=[["1234", "2020-01-06", "2020-01-14", 500.0, .4, .08, False, False]], months=mon(k)) for k in (0, 1)]
+
+
+def test_reading_follows_the_lines_written_before_the_run():
+    a = A.table(_sets(.215, .20))
+    assert "続き B の数字はそのまま" in a and "特定口座の S&P500 は下回らない" in a and "NISA の S&P500 に勝ったのは 12/24" in a and "| 1234 | 2020-01-06 | 2020-01-14 | 500円 | +40% | +8.0% | 2 | — | — |" in a
+    b = A.table(_sets(.205, .18))
+    assert "続き B の主な数字を置き換えて読み直す" in b and "決めた朝に必ず注文できる人だけの候補" in b
+
+
+def test_audit_uses_the_same_rule_as_the_main_row():
+    assert A.RULE == B.FORMS[B.MAIN]

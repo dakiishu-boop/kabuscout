@@ -114,3 +114,15 @@ def test_one_set_and_table_run_end_to_end(monkeypatch):
     assert "（2027-01〜2027-12 の12か月、10口座の平均" in txt and "| 2026-12-24 |" in txt
     past = A.one_set({}, 0, "2027-01-01", "2027-12-30")
     assert len(past["months"]) == 12
+
+
+def test_lead_counts_earnings_used_before_they_were_published():
+    cal = pd.bdate_range("2024-05-01", "2024-05-31")
+    y = pd.DataFrame(dict(code=["1", "2", "3", "4", "5"], date=pd.to_datetime(["2024-05-10", "2024-05-09", "2024-05-09", "2024-05-13", "2024-05-20"]), surprise=[1.0, 2.0, np.nan, 3.0, 4.0]))
+    t = pd.DataFrame(dict(code=["1", "2", "3", "4"], pubdate=pd.to_datetime(["2024-05-10 15:00", "2024-05-10 15:30", "2024-05-10 13:00", "2024-05-10 15:00"])))
+    q = A.lead(y, t, cal).set_index("code")
+    assert q.at["1", "early"] == 0                          # 同じ日: 翌営業日の引けから使う（発表は前の日の15時）→ 正しい
+    assert q.at["2", "early"] == 1 and q.at["2", "gap"] == -1    # Yahoo が1日早く、発表は引けの後: 発表の日の引けで使ってしまう
+    assert q.at["3", "early"] == 0                          # Yahoo が1日早いが、発表は13時: その日の引けには出ている
+    assert q.at["4", "early"] == -1                         # Yahoo が遅い: 遅れて使うだけ
+    assert np.isnan(q.at["5", "early"])                     # TDnet に無い

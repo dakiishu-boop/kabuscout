@@ -3,6 +3,7 @@
   python research/short_167_audit.py seed --set 0 --out out     # 種の組1つ（クラウドで約17分）
   python research/short_167_audit.py table --out out            # 7組をまとめて表にする
   python research/short_167_audit.py peek --cut 2024-06-28      # 先の情報の点検（途中までのデータで作った特徴量と、全期間のデータで作った特徴量の比べ）
+  python research/short_167_audit.py dates                      # 決算の日付の点検（Yahoo の日付が、TDnet の本当の発表より早くないか）
 
 点数の作り方と口座は short_167.py と同じ（同じデータ・同じ種なら「そのまま」の行は続き B と同じ数字になる）。
 """
@@ -30,6 +31,7 @@ AS_IS, NO_ODD, NO_STUCK, BOTH = "そのまま", "起こりえない動きのあ�
 HOLD, REAL = "買いの余力を値幅の上限で押さえられる", "余力の押さえ＋上の2つの両方（実際に注文できる形）"
 LATE, BIG, C30, C300, TEN = "1営業日遅れ", "売買代金の上位500だけ", "元手30万円", "元手300万円", "10銘柄（余力の押さえあり）"
 ORDER = (AS_IS, NO_ODD, NO_STUCK, BOTH, HOLD, REAL, LATE, BIG, C30, C300, TEN)
+EARLY = 0.01                                  # 発表の前に使っている決算の割合がこれを超えたら、日付を TDnet に合わせて測り直す
 PEEK = 0.001                                  # 先の情報の点検で、食い違いの割合がこれを超えたら調べる
 FROZEN, LINE = "2026-12-24", -0.17            # 形を凍結した日と、12か月で等金額との差の線（JOURNAL §167「凍結」）。この日より後の株価だけで読む
 
@@ -203,13 +205,60 @@ def peek(cfg: dict, cut: str, days: int = 250) -> str:
     return "\n".join(L)
 
 
+def lead(yahoo: pd.DataFrame, short: pd.DataFrame, cal: pd.DatetimeIndex, near: int = 10) -> pd.DataFrame:
+    """Yahoo の決算の日付を、いちばん近い TDnet の決算短信（near 日以内）と合わせる。
+    use = コードがその決算を使い始める営業日（Yahoo の日付の翌営業日の引け）、true = 本当に使える最初の営業日（発表が15時より前ならその日の引け、以降は翌営業日の引け）。
+    early = true − use。1以上なら、発表の前に使っている。TDnet に無い決算は NaN。short: code・pubdate（決算短信だけ）。"""
+    from kabuscout.events import known_dates
+    y = yahoo[["code", "date", "surprise"]].copy()
+    y["date"] = y["date"].astype("datetime64[ns]")
+    y = y.sort_values("date").reset_index(drop=True)
+    t = short[["code", "pubdate"]].copy()
+    t["pubdate"] = t["pubdate"].astype("datetime64[ns]")
+    t["day"] = t["pubdate"].dt.normalize()
+    t = t.sort_values(["day", "pubdate"]).drop_duplicates(["code", "day"])          # 同じ日に何回か出ていれば、最初の時刻
+    q = pd.merge_asof(y, t, left_on="date", right_on="day", by="code", direction="nearest", tolerance=pd.Timedelta(days=near))
+    hit = q["day"].notna()
+    q["gap"] = (q["date"] - q["day"]).dt.days
+    q["use"] = cal.searchsorted(q["date"].to_numpy()) + 1
+    q["true"] = np.nan
+    q.loc[hit, "true"] = known_dates(q.loc[hit, "pubdate"], cal)
+    q["early"] = q["true"] - q["use"]
+    return q
+
+
+def dates(cfg: dict) -> str:
+    from kabuscout import earnings, tdnet
+    from kabuscout.data import PriceStore
+    proxy = cfg["universe"]["market_proxy"]
+    cal = PriceStore(cfg["data"]["price_dir"]).load(codes=[proxy], fields=["close"])["close"][proxy].dropna().index
+    td, y = tdnet.load(cfg), earnings.load(cfg)
+    y = y[y["date"] <= cal[-1]]
+    q = lead(y, td[td["events"].str.contains("earnings")], cal)
+    q["year"], q["has"] = q["date"].dt.year, q["surprise"].notna()
+    L = [f"Yahoo の決算 {len(q):,}件（予想との差があるもの {int(q['has'].sum()):,}件）、TDnet の決算短信 {int(td['events'].str.contains('earnings').sum()):,}件（{td['pubdate'].min().date()}〜）", "",
+         "| 年 | Yahoo の決算 | TDnet と合う（10日以内） | 同じ日 | 発表の前に使っている | うち予想との差があるもの | 早すぎる日数の平均 |", "|---|---|---|---|---|---|---|"]
+    for name, g in [*q[q["year"] >= 2010].groupby("year"), ("2010年〜", q[q["year"] >= 2010]), ("2019年〜", q[q["year"] >= 2019])]:
+        h = g[g["day"].notna()]
+        bad = h[h["early"] >= 1]
+        s_ = h[h["has"]]
+        L.append(f"| {name} | {len(g):,} | {len(h) / max(len(g), 1):.1%} | {(h['gap'] == 0).mean():.1%} | {len(bad):,}（{len(bad) / max(len(h), 1):.2%}） | {int((s_['early'] >= 1).sum()):,}（{(s_['early'] >= 1).mean():.2%}） | {bad['early'].mean():.1f} |")
+    h = q[(q["year"] >= 2010) & q["day"].notna()]
+    L += ["", "Yahoo の日付 − TDnet の日付（暦日、2010年〜）: " + "、".join(f"{int(k):+d}日 {v:.2%}" for k, v in h["gap"].value_counts(normalize=True).sort_index().items()),
+          "早すぎる営業日数（1以上が漏れ）: " + "、".join(f"{int(k)}日 {v:,}件" for k, v in h["early"].value_counts().sort_index().items()),
+          "決算短信の時刻: " + "、".join(f"{k}時 {v:.1%}" for k, v in h["pubdate"].dt.hour.value_counts(normalize=True).sort_index().items())]
+    r = float((h["early"] >= 1).mean())
+    L += ["", f"→ 読み方: 発表の前に使っている決算 {r:.2%}（線は {EARLY:.0%}）。" + ("線を超えた。日付を TDnet に合わせて測り直す" if r > EARLY else "線より少ない")]
+    return "\n".join(L)
+
+
 def main(argv=None) -> int:
     import argparse
 
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["seed", "table", "peek"])
+    p.add_argument("cmd", choices=["seed", "table", "peek", "dates"])
     p.add_argument("--cut", default="2024-06-28")
     p.add_argument("--set", type=int, default=0, dest="k")
     p.add_argument("--out", default="out")
@@ -226,6 +275,9 @@ def main(argv=None) -> int:
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
+    if a.cmd == "dates":
+        print("=====167DATES=====\n" + dates(cfg) + "\n=====167DATES=====")
+        return 0
     if a.cmd == "peek":
         print("=====167PEEK=====\n" + peek(cfg, a.cut) + "\n=====167PEEK=====")
         return 0

@@ -37,12 +37,27 @@ FORMS = {
 }
 
 
-def model_score(d: dict, m: S.Mkt, k: int, y0: int, y1: int, drop=()) -> np.ndarray:
-    """種の組 k の点数（T×N）: 学習日の間引き方が違う3つのモデルの出力の平均（autotrade.live.train・model.predict と同じ）。drop: 使わない特徴量。"""
+def model_score(d: dict, m: S.Mkt, k: int, y0: int, y1: int, drop=(), swap: dict | None = None) -> np.ndarray:
+    """種の組 k の点数（T×N）: 学習日の間引き方が違う3つのモデルの出力の平均（autotrade.live.train・model.predict と同じ）。drop: 使わない特徴量。
+    swap: 点を付けるときだけ差し替える列（名前 → 行ごとの値）。学習は元の値のまま（本番の「学習は直った後の値、晩は直る前の値」と同じ食い違い）。"""
     if set(drop) - set(d.get("names", [])):
         raise ValueError(f"表に無い特徴量は抜けません: {sorted(set(drop) - set(d.get('names', [])))}")
     kw = dict(cols=[c for c in d["names"] if c not in drop]) if drop else {}
-    return S.to_wide(d, np.mean([S.walk_forward(d, m, f"y{H}", H, y0, y1, 3 * k + q, EVERY, **kw) for q in range(3)], axis=0), m)
+    if not swap:
+        return S.to_wide(d, np.mean([S.walk_forward(d, m, f"y{H}", H, y0, y1, 3 * k + q, EVERY, **kw) for q in range(3)], axis=0), m)
+    out, year = np.full(len(d["ii"]), np.nan, "float32"), m.cal.year.to_numpy()[d["ii"]]
+    for yr in range(y0, y1 + 1):                  # その年の行（点を付ける側）だけ差し替える。その年の学習に使う行は、前の年までなので元の値のまま
+        te = year == yr
+        at = {d["names"].index(n): v for n, v in swap.items()}
+        old = {j: d["X"][te, j].copy() for j in at}
+        try:
+            for j, v in at.items():
+                d["X"][te, j] = v[te]
+            out[te] = np.mean([S.walk_forward(d, m, f"y{H}", H, yr, yr, 3 * k + q, EVERY, **kw)[te] for q in range(3)], axis=0)
+        finally:
+            for j, v in old.items():
+                d["X"][te, j] = v
+    return S.to_wide(d, out, m)
 
 
 def one_set(cfg: dict, k: int, start: str = START, end: str | None = None, events: bool = True) -> dict:

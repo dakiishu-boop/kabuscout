@@ -50,6 +50,28 @@ def test_dropping_a_feature_equals_a_table_without_it():
         B.model_score(d, m, 0, y, y, drop=("earn_surprize",))
 
 
+def test_swapped_values_are_used_only_when_scoring():
+    """swap は点を付ける行だけに効く: 同じ値なら元と完全に同じ点数、変えた行だけ点数が変わり、表そのものは元に戻る。"""
+    from tests.test_slow_167 import _market
+    m = _market(T=900, N=60)[2]
+    rng = np.random.default_rng(0)
+    ii, jj = (x.ravel().astype("int32") for x in np.indices((900, 60)))
+    X = rng.random((len(ii), 3)).astype("float32")
+    d = dict(X=X.copy(), names=["a", "b", "earn_surprise"], ii=ii, jj=jj, elig=np.ones(len(ii), bool), y5=(0.5 * X[:, 1] + 0.5 * X[:, 2]).astype("float32"))
+    y1 = int(m.cal[-1].year)
+    y0 = y1 - 1
+    full = B.model_score(d, m, 0, y0, y1)
+    assert len(set(m.cal.year[np.isfinite(full).any(axis=1)])) == 2                       # 2年分に点が付いている（翌年の学習に、差し替えた値が混ざらないことも見る）
+    np.testing.assert_array_equal(full, B.model_score(d, m, 0, y0, y1, swap={"earn_surprise": X[:, 2]}))
+    hide = np.zeros(len(ii), bool)
+    hide[(jj == 3) & (ii >= 300)] = True
+    a = B.model_score(d, m, 0, y0, y1, swap={"earn_surprise": np.where(hide, np.nan, X[:, 2]).astype("float32")})
+    same = np.delete(np.arange(60), 3)
+    np.testing.assert_array_equal(a[:, same], full[:, same])
+    assert (a[:, 3] != full[:, 3])[np.isfinite(full[:, 3])].mean() > 0.5
+    np.testing.assert_array_equal(d["X"], X)
+
+
 def test_tax_is_paid_once_at_the_end():
     v = pd.Series([1.0, 2.0], index=[pd.Timestamp("2019-01-04"), pd.Timestamp("2019-01-04") + pd.Timedelta(days=round(365.25 * 4))])
     assert abs(B.taxed_once(v) - ((1 + 0.79685) ** 0.25 - 1)) < 1e-4

@@ -1,6 +1,7 @@
 """§167 の続き B の監査の確かめ: 制限値幅との比べ方、買わない期間の作り方、読み方の文。"""
 import numpy as np
 import pandas as pd
+import pytest
 
 from research import short_167 as B
 from research import short_167_audit as A
@@ -106,7 +107,7 @@ def test_one_set_and_table_run_end_to_end(monkeypatch):
     m.cal = pd.bdate_range("2026-10-01", periods=420)
     monkeypatch.setattr(S, "build", lambda cfg, **k: (dict(fixes=[], names=[]), m))
     monkeypatch.setattr(S, "elig_wide", lambda d, m: elig)
-    monkeypatch.setattr(B, "model_score", lambda d, m, k, y0, y1, drop=(): score.astype("float32"))
+    monkeypatch.setattr(B, "model_score", lambda d, m, k, y0, y1, drop=(), swap=None: score.astype("float32"))
     monkeypatch.setattr(S, "indices", lambda cfg, cal: {"S&P500（円建て・配当込み）": pd.Series(np.linspace(1.0, 1.2, len(cal)), index=cal)})
     s = [A.one_set({}, k, "2026-12-24", "2027-12-30") for k in (0, 1)]
     assert [x["start"] for x in s[0]["months"]] == ["2026-12-24"] and len(s[0]["by_month"][A.HOLD]) == len(B.OFFS)
@@ -126,3 +127,54 @@ def test_lead_counts_earnings_used_before_they_were_published():
     assert q.at["3", "early"] == 0                          # Yahoo が1日早いが、発表は13時: その日の引けには出ている
     assert q.at["4", "early"] == -1                         # Yahoo が遅い: 遅れて使うだけ
     assert np.isnan(q.at["5", "early"])                     # TDnet に無い
+
+
+def test_unseen_hides_only_the_first_night_and_reranks_that_day():
+    age = pd.DataFrame([[0, 3, 5, np.nan], [1, 4, 0, 0]], dtype="float32")
+    sur = pd.DataFrame([[10., 20., 30., np.nan], [10., 20., 30., 40.]], dtype="float32")
+    ii, jj = np.array([0, 0, 0, 0, 1, 1, 1]), np.array([0, 1, 2, 3, 0, 1, 2])          # 2日目の4銘柄目は表に無い
+    on = pd.DataFrame(np.nan, index=range(2), columns=range(4))
+    for i, j in zip(ii, jj):
+        on.iloc[i, j] = sur.iloc[i, j]
+    col = on.rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
+    d = dict(X=np.column_stack([col]), names=["earn_surprise"], ii=ii, jj=jj)
+    out = A.unseen(d, {"earn_age": age, "earn_surprise": sur})
+    np.testing.assert_allclose(out, [np.nan, .5, 1., np.nan, .5, 1., np.nan], rtol=1e-6)
+    d["X"] = d["X"] + 0.01
+    with pytest.raises(RuntimeError, match="作り直せませんでした"):
+        A.unseen(d, {"earn_age": age, "earn_surprise": sur})
+
+
+def test_blind_passes_the_hidden_column_only_to_the_scoring(monkeypatch):
+    """--blind: 表を作る途中の値を控えて、使い始めの晩だけ欠けた列を、点を付けるときの差し替えとして渡す。表の列はそのまま。"""
+    from autotrade import features as F
+    from tests.test_slow_167 import _market
+    _, _, m, score, elig = _market(T=420, seed=2)
+    m.cal = pd.bdate_range("2026-10-01", periods=420)
+    shape = score.shape
+    age = pd.DataFrame(np.tile(np.arange(shape[0])[:, None] % 60, (1, shape[1]))).astype("float32")
+    sur = pd.DataFrame(np.random.default_rng(0).normal(size=shape)).astype("float32")
+    ii, jj = (x.ravel() for x in np.indices(shape))
+    col = sur.rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
+    monkeypatch.setattr(F, "event_features", lambda *a: dict(earn_age=age, earn_surprise=sur))
+
+    def build(cfg, **k):
+        F.event_features(cfg, None, None, None)
+        return dict(fixes=[], names=["earn_surprise"], X=col[:, None].copy(), ii=ii, jj=jj), m
+    monkeypatch.setattr(S, "build", build)
+    monkeypatch.setattr(S, "elig_wide", lambda d, m: elig)
+    monkeypatch.setattr(S, "indices", lambda cfg, cal: {"S&P500（円建て・配当込み）": pd.Series(np.linspace(1.0, 1.2, len(cal)), index=cal)})
+    got = {}
+
+    def score_(d, m, k, y0, y1, drop=(), swap=None):
+        got.update(swap or {}, x=d["X"][:, 0].copy())
+        return score.astype("float32")
+    monkeypatch.setattr(B, "model_score", score_)
+    A.one_set({}, 1, "2026-12-24", "2027-12-30", blind=("earn_surprise",))
+    first = age.to_numpy()[ii, jj] == 0
+    assert np.isnan(got["earn_surprise"][first]).all() and not np.isnan(got["earn_surprise"][~first]).any()
+    np.testing.assert_array_equal(got["earn_surprise"][~first], col[~first])          # 同じ日は全銘柄が同じ age なので、ほかの日の順位は変わらない
+    np.testing.assert_array_equal(got["x"], col)
+    got.clear()
+    A.one_set({}, 1, "2026-12-24", "2027-12-30")
+    assert list(got) == ["x"]

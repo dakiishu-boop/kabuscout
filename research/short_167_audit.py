@@ -67,12 +67,37 @@ def trade_rows(m: S.Mkt, res: dict, op: np.ndarray, cl: np.ndarray, fixed: dict[
     return t
 
 
-def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, events: bool = True, drop=()) -> dict:
-    d, m = S.build(cfg, horizons=(B.H,), end=end, events=events, fund=False)
+def unseen(d: dict, raw: dict[str, pd.DataFrame], name: str = "earn_surprise") -> np.ndarray:
+    """name の値が、使い始めの晩（earn_age = 0）だけ見えなかったときの列（行ごと）。その日の順位も付け直す。
+    何も隠さなければ表の列と同じになることを、毎回確かめる。"""
+    a, age = raw[name].to_numpy("float64"), raw["earn_age"].to_numpy("float64")
+    on = np.zeros(a.shape, bool)
+    on[d["ii"], d["jj"]] = True
+    rk = lambda x: pd.DataFrame(np.where(on, x, np.nan)).rank(axis=1, pct=True).to_numpy("float32")[d["ii"], d["jj"]]  # noqa: E731
+    if not np.array_equal(rk(a), d["X"][:, d["names"].index(name)], equal_nan=True):
+        raise RuntimeError(f"{name} の列を作り直せませんでした")
+    return rk(np.where(age == 0, np.nan, a))
+
+
+def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, events: bool = True, drop=(), blind=()) -> dict:
+    from unittest.mock import patch
+
+    from autotrade import features as F
+    raw, make = {}, F.event_features
+
+    def keep(*a, **kw):                           # 表を作る途中の、順位に直す前の値を控える（表の中身は変えない）
+        x = make(*a, **kw)
+        raw.update({n: x[n].copy() for n in ("earn_age", *blind)})
+        return x
+    with patch.object(F, "event_features", keep if blind else make):
+        d, m = S.build(cfg, horizons=(B.H,), end=end, events=events, fund=False)
     end = end or str(m.cal[-1].date())
     elig = S.elig_wide(d, m)
     ew = S.ew_monthly(m, elig, start, end)
-    sc = B.model_score(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year, drop)
+    swap = {n: unseen(d, raw, n) for n in blind}
+    for n, v in swap.items():
+        log.info("使い始めの晩を隠した行 %s: %d / 値のある行 %d", n, int((np.isnan(v) & ~np.isnan(d["X"][:, d["names"].index(n)])).sum()), int((~np.isnan(d["X"][:, d["names"].index(n)])).sum()))
+    sc = B.model_score(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year, drop, swap)
     op, cl = moves(m)
     with np.errstate(invalid="ignore"):
         odd, stuck = (np.abs(op) > OVER) | (np.abs(cl) > OVER), np.abs(op) >= STUCK
@@ -267,6 +292,7 @@ def main(argv=None) -> int:
     p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
     p.add_argument("--no-events", action="store_true")
     p.add_argument("--drop", nargs="*", default=[], help="使わない特徴量（確かめ7: earn_surprise）")
+    p.add_argument("--blind", nargs="*", default=[], help="点を付けるとき、使い始めの晩（earn_age = 0）だけ見えなかったことにする特徴量（確かめ10: earn_surprise）")
     a = p.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -283,7 +309,7 @@ def main(argv=None) -> int:
         print("=====167PEEK=====\n" + peek(cfg, a.cut) + "\n=====167PEEK=====")
         return 0
     end = a.end or json.loads((cfg["data"]["db_path"].parent / "stop_seeds.json").read_text())["end"]
-    (out / f"audit{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, end, not a.no_events, a.drop), ensure_ascii=False))
+    (out / f"audit{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, end, not a.no_events, a.drop, a.blind), ensure_ascii=False))
     return 0
 
 

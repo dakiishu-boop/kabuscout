@@ -86,7 +86,7 @@ def pool_of(cfg: dict, arm: str) -> pd.DataFrame:
         if arm == "cut2":
             ec = _wide(cl)
         h = _cross(pl, ec, cl.index, np.full(len(pl), float(max(cfg["research"]["plan_grid"]["horizon_days"]))))
-        out("CUT", dict(rows=len(pl), dropped=int(h.sum())))
+        out("CUT", dict(arm=arm, rows=len(pl), dropped=int(h.sum()), steps=len(ec), codes=pl.loc[h, "code"].value_counts().to_dict()))
         return pl[~h].reset_index(drop=True)
     return pl[~pl["code"].isin(BAD)].reset_index(drop=True) if arm == "excl" else pl
 
@@ -1137,7 +1137,12 @@ def jb(seed: int, arm: str) -> None:
     cross = _cross(ds, ec, cl.index, np.maximum(z["exit_plan"].fillna(H).to_numpy("float64"), ds["exit_days"].fillna(0).to_numpy("float64")))
     prev = _before(ds, ec, cl.index, 200)
     out("JB_N", dict(seed=seed, arm=arm, events=len(ec), rows=len(ds), cross=int(cross.sum()), before=int((prev & ~cross).sum())))
-    drop = {"asis": np.zeros(len(ds), bool), "cut": cross, "cutf": cross | prev}[arm]
+    # cutr: 段差と関係のない行を、cut と同じ数だけ同じ年からくじで除く（行を少し除くだけで結果がどれだけ動くかを見る比べ）
+    rnd = np.zeros(len(ds), bool)
+    g_, yr = np.random.default_rng(156), ds["date"].dt.year.to_numpy()
+    for y in yr[cross]:
+        rnd[g_.choice(np.flatnonzero((yr == y) & ~cross & ~prev & ~rnd & ds["complete"].to_numpy()))] = True
+    drop = {"asis": np.zeros(len(ds), bool), "cut": cross, "cutf": cross | prev, "cutr": rnd}[arm]
     ds = ds[~drop].reset_index(drop=True)
     pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=dict(learner.model_params(cfg), random_state=seed))
     pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)

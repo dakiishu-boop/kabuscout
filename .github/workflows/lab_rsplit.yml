@@ -21,35 +21,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51279417046", cmd: "px 8766 2005-09-15 2005-10-20"}
-          - {key: "51279417046", cmd: "px 2323 2005-08-15 2005-09-20"}
-          - {key: "51279417046", cmd: "near"}
-          - {key: "51279417046", cmd: "jledger"}
-          - {key: "51279417046", cmd: "plans asis 2026-12-19"}
-          - {key: "51279417046", cmd: "plans cut 2026-12-19"}
-          - {key: "51279417046", cmd: "ledgerv asis"}
-          - {key: "51279417046", cmd: "ledgerv cut"}
-          - {key: "51279417046", cmd: "jb 42 asis"}
-          - {key: "51279417046", cmd: "jb 43 asis"}
-          - {key: "51279417046", cmd: "jb 44 asis"}
-          - {key: "51279417046", cmd: "jb 45 asis"}
-          - {key: "51279417046", cmd: "jb 46 asis"}
-          - {key: "51279417046", cmd: "jb 47 asis"}
-          - {key: "51279417046", cmd: "jb 48 asis"}
-          - {key: "51279417046", cmd: "jb 42 cut"}
-          - {key: "51279417046", cmd: "jb 43 cut"}
-          - {key: "51279417046", cmd: "jb 44 cut"}
-          - {key: "51279417046", cmd: "jb 45 cut"}
-          - {key: "51279417046", cmd: "jb 46 cut"}
-          - {key: "51279417046", cmd: "jb 47 cut"}
-          - {key: "51279417046", cmd: "jb 48 cut"}
-          - {key: "51279417046", cmd: "jb 42 cutf"}
-          - {key: "51279417046", cmd: "jb 43 cutf"}
-          - {key: "51279417046", cmd: "jb 44 cutf"}
-          - {key: "51279417046", cmd: "jb 45 cutf"}
-          - {key: "51279417046", cmd: "jb 46 cutf"}
-          - {key: "51279417046", cmd: "jb 47 cutf"}
-          - {key: "51279417046", cmd: "jb 48 cutf"}
+          - {key: "51279417046", cmd: "plans cut3 2026-12-19"}
+          - {key: "51279417046", cmd: "plans cut2 2026-12-19"}
+          - {key: "51279417046", cmd: "watch"}
+          - {key: "51279417046", cmd: "jb 42 cutr"}
+          - {key: "51279417046", cmd: "jb 43 cutr"}
+          - {key: "51279417046", cmd: "jb 44 cutr"}
+          - {key: "51279417046", cmd: "jb 45 cutr"}
+          - {key: "51279417046", cmd: "jb 46 cutr"}
+          - {key: "51279417046", cmd: "jb 47 cutr"}
+          - {key: "51279417046", cmd: "jb 48 cutr"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 75

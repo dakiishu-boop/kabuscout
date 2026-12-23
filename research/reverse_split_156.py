@@ -9,6 +9,7 @@
   python research/reverse_split_156.py a2                       # その日の daily で、併合の比が入ったか・壊れた損益が出ていないか
   python research/reverse_split_156.py b1 | b2                  # 掃除されずに読まれる最後の終値: かかる行と口座 | 過去の検証への影響
   python research/reverse_split_156.py hold SEED [hyp] | kuji0  # 12/22 以降の廃止の銘柄の保有と12月の大きな動き | くじ0 の差の原因
+  python research/reverse_split_156.py ratio | fclose           # 4722 の比が入ったと仮定して a2 | 試行台帳用の終値が読む行
   python research/reverse_split_156.py athash                   # autotrade の学習データの指紋（直す前と後の枝で同じか）
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
@@ -532,7 +533,8 @@ def a2() -> None:
         d = learner.with_plan_outcomes(base, cfg)
         res[name] = d = d[d["complete_plan"]]
         bad = d[d["ret_plan"] < -1]
-        out("A2_TRAIN", dict(arm=name, rows=len(d), below_m1=len(bad), codes=bad["code"].value_counts().to_dict(), min=d["ret_plan"].min(), mean=d["ret_plan"].mean(),
+        out("A2_TRAIN", dict(arm=name, rows=len(d), below_m1=len(bad), codes=bad["code"].value_counts().to_dict(), min=d["ret_plan"].min(), mean=d["ret_plan"].mean(), max=d["ret_plan"].max(), max_ret=d["ret"].max(),
+                             top=d.nlargest(5, "ret_plan")[["date", "code", "strategies", "ret_plan"]].astype(str).to_dict("records"),
                              ret_below_m1=int((d["ret"] < -1).sum())))
     learner.outcomes = real
     # 売買ルールの研究と同じ、表の全部の行 × 全部のルール
@@ -550,6 +552,7 @@ def a2() -> None:
     p = learner.forward_paths(*(z.to_numpy("float32") for z in (o, h, l, x)), ti, ci, max(z[2] for z in plans_), fac=store.split_factor(x.index, x.columns).to_numpy())
     atr = rows["atr"].to_numpy("float64")
     n, codes = {"直しなし": 0, "本番": 0}, {"直しなし": set(), "本番": set()}
+    best = {"直しなし": (-9.0, None), "本番": (-9.0, None)}
     changed = np.zeros(len(rows), bool)
     for (kt, ks, hz) in plans_:
         rr = {}
@@ -558,9 +561,13 @@ def a2() -> None:
             b = z["complete"] & (z["ret"] < -1)
             n[name] += int(b.sum())
             codes[name] |= set(rows.loc[b, "code"])
+            v = np.where(z["complete"] & np.isfinite(z["ret"]), z["ret"], -9.0)
+            j = int(v.argmax())
+            if v[j] > best[name][0]:
+                best[name] = (float(v[j]), dict(code=rows.at[j, "code"], date=str(rows.at[j, "date"].date()), plan=[kt, ks, hz]))
             rr[name] = z["ret"]
         changed |= ~((rr["直しなし"] == rr["本番"]) | (np.isnan(rr["直しなし"]) & np.isnan(rr["本番"])))
-    out("A2_PLANS", dict(rows=len(rows), plans=len(plans_), below_m1=n, codes={k: sorted(v) for k, v in codes.items()},
+    out("A2_PLANS", dict(rows=len(rows), plans=len(plans_), below_m1=n, max=best, codes={k: sorted(v) for k, v in codes.items()},
                          changed=rows.loc[changed, "code"].value_counts().to_dict()))
     m = connect(cfg["data"]["db_path"]).execute("SELECT version, data_end, n_train, active, metrics FROM models ORDER BY version DESC LIMIT 3").fetchall()
     out("A2_MODELS", [dict(version=v[0], data_end=v[1], n=v[2], active=v[3], **{k: json.loads(v[4]).get(k) for k in ("auc", "base_ret", "daily_top_ret", "alpha")}) for v in m])
@@ -667,6 +674,53 @@ def _logged():
     ns = dict(vars(backtest), _HELD=held)
     exec(compile(src.replace(mark, mark + "; _HELD.append((d, o['code'], n, o['entry'], o['exit_i'], o['exit_px']))"), "simulate_logged", "exec"), ns)
     return held, ns
+
+
+def ratio() -> None:
+    """4722 の比（12/22 の終値から逆算した 1/10,000,000）が 12/23 の行に入ったと仮定し、写しの上で直近を計算し直して（pool.refresh）、
+    4722 の行が残るか、−1 より小さい損益と損益の最大を見る。"""
+    from kabuscout import pool
+    from kabuscout.db import connect
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    sp = store._raw("splits")
+    day = pd.Timestamp("2026-12-23")
+    if day not in sp.index:
+        raise SystemExit("12/23 の行が無い")
+    sp.loc[day, "4722"] = 1e-7
+    sp.sort_index().to_parquet(store._path("splits"), compression="zstd")
+    old = pool_of(cfg, "asis")
+    uni = pd.read_sql("SELECT * FROM universe", connect(cfg["data"]["db_path"]))
+    _, new = pool.refresh(PriceStore(cfg["data"]["price_dir"]), cfg, uni, day)
+    a, b = old[old["code"] == "4722"], new[new["code"] == "4722"]
+    out("RATIO", dict(in_universe=bool((uni["code"] == "4722").any()), before=len(a), after=len(b), last_before=str(a["date"].max().date()),
+                      last_after=str(b["date"].max().date()), after_since_dec=int((b["date"] >= "2026-12-01").sum())))
+    a2()
+
+
+def fclose() -> None:
+    """試行台帳用の終値（research._forward_closes）が読む行（S）のうち、保有が 12/22 以降にかかるもの。"""
+    from kabuscout.data import PriceStore as P
+    cfg = load_config()
+    pl = pool_of(cfg, "asis")
+    H = int(cfg["labeling"]["horizon_days"])
+    d = pl[pl["complete"]]
+    dates = np.array(sorted(d["date"].unique()))
+    end = dates[-cfg["research"]["vault_days"] - H]
+    S = d[d["date"] < end].reset_index(drop=True)
+    raw = P(cfg["data"]["price_dir"]).load(fields=["close"], codes=sorted(S["code"].unique()))["close"]
+    cl = P(cfg["data"]["price_dir"]).load(codes=sorted(S["code"].unique()))["close"].reindex(columns=raw.columns)
+    ti, ci = raw.index.get_indexer(S["date"]), raw.columns.get_indexer(S["code"])
+    bad = (raw.notna() & cl.isna()).to_numpy()
+    exd = S["exit_days"].to_numpy("float64")
+    hit = np.zeros(len(S), bool)
+    for k in range(1, H + 1):
+        i = np.minimum(ti + k, len(raw) - 1)
+        hit |= bad[i, ci] & (k < exd)
+    last = raw.index[np.minimum(ti + H, len(raw) - 1)]
+    out("FCLOSE", dict(search_end=str(end)[:10], rows=len(S), last_window=str(last.max().date()), window_after_1222=int((last >= pd.Timestamp("2026-12-22")).sum()),
+                       rows_4722=int((S["code"] == "4722").sum()), last_4722=str(S.loc[S["code"] == "4722", "date"].max()),
+                       rows_holding_a_cleaned_close=int(hit.sum()), codes=S.loc[hit, "code"].value_counts().head(15).to_dict()))
 
 
 def hold(seed: int, hyp: bool) -> None:
@@ -932,6 +986,10 @@ if __name__ == "__main__":
         checka()
     elif a[0] == "b1":
         b1()
+    elif a[0] == "ratio":
+        ratio()
+    elif a[0] == "fclose":
+        fclose()
     elif a[0] == "hold":
         hold(int(a[1]), len(a) > 2 and a[2] == "hyp")
     elif a[0] == "kuji0":

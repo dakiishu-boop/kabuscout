@@ -62,7 +62,9 @@
 選ぶ力が本物かは、前向きの記録だけでは何年もかかる（上乗せが年 +5% なら約14年、+10% でも約3年半）。成績が良くても悪くても、短い期間で決めつけない。
 
 ## 6. 始める前に SBI の画面で確かめること
-- [ ] S株を売った代金が、その日の晩の余力に入っているか【未確認】。
+- [ ] 配当の受け取り方が「株式数比例配分方式」になっているか。ほかの方式だと、NISA でも配当に 20.315% の税がかかる。権利確定日までに登録が要る【抜粋 4】。
+- [ ] S株を売った代金が、その日の晩の余力に入っているか。ふつうの株は、約定するとすぐに余力に入る【抜粋 5】。S株も同じかは【未確認】。
+- [ ] 注文の画面で、S株の手数料が 0円になっているか。インターネットの注文と、書面の電子交付の設定が条件と書くページと、S株は条件に関わらず 0円と書くページがある【抜粋 6】。
 - [ ] S株の成行の買いで、実際に押さえられる余力の額【抜粋 1 で確かめただけ】。
 - [ ] NISA の成長投資枠の残りも、約定まで上限の値段で押さえられるか【未確認】。
 - [ ] 夜に出した S株の注文が、翌朝の寄付の値段で約定するか。約定したら下の記録で確かめる。
@@ -77,3 +79,6 @@ python -m kabuscout fills
 1. [単元未満株（S株）取引ルール](https://search.sbisec.co.jp/v2/popwin/attention/trading/stock_07.html)
 2. [単元未満株注文入力方法](https://search.sbisec.co.jp/v2/popwin/help/trade_stock_22_01.html)
 3. [2024年以降の NISA の対象商品（SBI証券の NISA のページ）](https://www.sbisec.co.jp/visitor/nisa)、[NISAのご注意事項](https://search.sbisec.co.jp/v2/popwin/attention/trading/nisa_01.html)
+4. [NISA の国内株の配当を非課税にするための受け取り方（FAQ）](https://faq.sbisec.co.jp/answer/5eec67ad144d40001145df77/)、[株式数比例配分方式（FAQ）](https://faq.sbisec.co.jp/answer/5ee9bb74144d40001145dc89/)
+5. [買付余力（FAQ）](https://faq.sbisec.co.jp/answer/5ee9c9bd144d40001145dcd2/)、[現物売注文の各種余力への反映](https://search.sbisec.co.jp/v2/popwin/help/trade_stock_18_02.html)
+6. [国内株式の手数料が無料になる条件（FAQ）](https://faq.sbisec.co.jp/answer/64f176ea8e582c2aa5655c2a/)、[ゼロ革命](https://www.sbisec.co.jp/visitor/zero-revolution)

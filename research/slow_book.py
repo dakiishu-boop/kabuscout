@@ -245,8 +245,10 @@ def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> lis
     keep = t[(t[col] >= 0) & (t[col] <= edge)].sort_values(col)["code"]
     L = ["**自分の口座で回すとき**: 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る（1晩目）。空いた数だけ、候補の上から、まだ持っていないものを買う（2晩目）。",
          "S株の成行の買いは、約定するまで「注文に要る余力」の分だけ余力が押さえられる。入り切らない注文は、約定した後の次の晩に出す。", "",
-         f"新しく買う候補（上から{top}。株数は1銘柄 {one:,.0f}円のとき）", "", "| 順 | コード | 銘柄 | 終値 | 株数 | 注文に要る余力 |", "|---|---|---|---|---|---|"]
-    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {shares(one // r.close)} | {held(one // r.close, r.close):,.0f}円 |"
+         f"新しく買う候補（上から{top}。元手 {rule.capital / 1e4:,.0f}万円なら1銘柄 {one:,.0f}円、その半分なら {one / 2:,.0f}円。1株も買えない銘柄は飛ばして次へ）", "",
+         f"| 順 | コード | 銘柄 | 終値 | 株数（{one:,.0f}円） | 注文に要る余力 | 株数（{one / 2:,.0f}円） | 注文に要る余力 |", "|---|---|---|---|---|---|---|---|"]
+    cell = lambda yen, px: f"{shares(yen // px)} | {held(yen // px, px):,.0f}円" if yen >= px else "0 | —"  # noqa: E731
+    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {cell(one, r.close)} | {cell(one / 2, r.close)} |"
           for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
     return L + ["", f"持ち続けてよい銘柄（{rule.keep}位以内、上から順）: " + " ".join(keep), ""]
 

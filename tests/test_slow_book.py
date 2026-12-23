@@ -160,3 +160,10 @@ def test_orders_of_100_shares_or_more_are_split():
     """S株は1回に1〜99株まで。"""
     assert B.shares(86) == "86" and B.shares(99.0000001) == "99"
     assert B.shares(442) == "442（通常 400＋S株 42）" and B.shares(1200) == "1,200（通常 1,200）"
+
+
+def test_hand_list_shows_shares_and_buying_power_for_the_full_and_half_amount():
+    t = pd.DataFrame({"code": ["1111", "2222"], "name": ["あ", "い"], "close": [1000.0, 30000.0], B.AVG: [1, 2], "elig": [1, 1]})
+    L = B.by_hand(t, S.replace(B.RULE, keep=2))
+    assert "| 1 | 1111 | あ | 1,000円 | 50 | 65,000円 | 25 | 32,500円 |" in L          # 1,000円の株の値幅は300円
+    assert "| 2 | 2222 | い | 30,000円 | 1 | 37,000円 | 0 | — |" in L                   # 半分の金額では1株も買えない

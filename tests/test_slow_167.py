@@ -312,10 +312,16 @@ def test_verdict_follows_the_registered_lines():
     assert "先に決めていなかった" in weak and weak.count("→ 不合格") >= 1
 
 
-def test_final_spec_must_be_set(tmp_path, monkeypatch):
-    if S.FINAL == S.Spec():
-        with pytest.raises(SystemExit):
-            S.main(["seed", "--seed", "0", "--out", str(tmp_path), "--end", "2018-12-28", "--data", str(tmp_path)])
+def test_final_spec_is_the_registered_one(tmp_path, monkeypatch):
+    from autotrade import features as F
+    f = S.FINAL
+    assert f.kinds == (("res", 60),) and f.cols == list(F.PRICE_FEATURES) and len(f.cols) == 30 and f.smooth == 20 and f.members == 1 and f.every == 10
+    assert not f.events and not f.slow and f.params is None and not S.uses_fund(f)
+    r = f.rule
+    assert (r.n, r.every, r.keep, r.min_hold, r.cost, r.lot, r.capital, r.buy) == (20, 20, 240, 0, 0.002, 1, 1_000_000, "next_open")
+    monkeypatch.setattr(S, "FINAL", S.Spec())                      # 仮の設定のままでは判定を始めない
+    with pytest.raises(SystemExit):
+        S.main(["seed", "--seed", "0", "--out", str(tmp_path), "--end", "2018-12-28", "--data", str(tmp_path)])
 
 
 def test_nisa_capped_taxes_only_the_part_over_the_cap():

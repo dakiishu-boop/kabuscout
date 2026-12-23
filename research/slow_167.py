@@ -1018,7 +1018,12 @@ def compare_trials(seeds: list[dict], base: str) -> str:
     return "\n".join(L)
 
 
-FINAL = Spec()                        # 最終版の設定（ループの後に決めて commit する）
+# 最終版の設定（ループの T6。2019年以降を見る前に commit した。変えない）: 株価・配当の30本、答えは60営業日先の「残り」の順位、
+# 点数は20日のならし、20銘柄・20営業日ごと・順位が240位以内なら持ち続ける
+FINAL = Spec(kinds=(("res", 60),), cols=[
+    "ret1", "ret5", "ret20", "ret60", "ret120", "ret250", "mom12_1", "vol20", "vol60", "atr_pct", "dev5", "dev25", "dev75",
+    "dev200", "hi252", "lo252", "vr5_60", "vr1_20", "turn_log", "amihud20", "max_ret20", "min_ret20", "gap20", "intra20",
+    "skew60", "beta120", "ivol120", "rs_sector20", "sector_ret60", "div_yield"], smooth=20, rule=Rule(keep=240))
 JUDGE_START = "2019-01-04"
 
 

@@ -479,11 +479,18 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
     (tmp / "requirements.txt").write_text(req_text)
     steps = []
     lock = None
+    drift = []
 
     def make_lock():
-        nonlocal lock
+        nonlocal lock, drift
+        from .lockfile import HashDrift
         try:
             lock = build_lock(tmp / "requirements.txt", root, free)
+        except HashDrift as e:   # §159: 差し替えのおそれ。ただの検証の失敗と分けて返す
+            drift = e.drift
+            steps.append(dict(name="🚨 lock の作り直し（ハッシュが今の lock と違う）", ok=False, tail=str(e)[-3000:]))
+            log.warning("検証 lock の作り直し: ハッシュが今の lock と違う")
+            return False
         except Exception as e:
             steps.append(dict(name="lock の作り直し", ok=False, tail=str(e)[-1500:]))
             log.info("検証 lock の作り直し: NG")
@@ -517,7 +524,7 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
         reg = canary_regressions(base_canary, canary_js)
         steps.append(dict(name="カナリア（実地の取得・今の版より悪くならない）", ok=not reg, tail="\n".join(reg)))
         ok = not reg
-    return dict(ok=bool(ok), steps=steps, canary=canary_js, lock=lock)
+    return dict(ok=bool(ok), steps=steps, canary=canary_js, lock=lock, hash_drift=drift)
 
 
 def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict], verification: dict, compare: str, base: str = "main") -> dict:
@@ -960,6 +967,15 @@ def run_deps(cfg: dict, gh: GitHub, repair: bool, verify: bool, base_canary: dic
     if d["candidates"] and verify:
         new = apply_candidates(req, d["candidates"])
         v = verify_requirements(new, base_canary=base_canary, free=tuple(c["name"] for c in d["candidates"]))
+        if v.get("hash_drift"):   # §159: PR は作らず、🔴 で毎回知らせる（「検証の失敗」に埋もれさせない）
+            from .lockfile import describe_drift
+            names = "、".join(f"{x['name']} {x['version']}" for x in v["hash_drift"])
+            it.update(status="alert", summary=f"🚨 ハッシュが今の lock と違う（版は同じ）: {names}。lock を作らず、更新の PR も作らなかった",
+                      action="自動では受け入れない。下の前後の sha256 とファイル名を見て、PyPI のその版の様子を人が確かめる"
+                             "（ファイル名が同じなら差し替えのおそれ、違うなら同じ版に別の wheel が足された可能性）。確かめるまで lock を作り直さない",
+                      hash_drift=v["hash_drift"])
+            it["details"] += ["ハッシュの違い: " + describe_drift(x) for x in v["hash_drift"]]
+            return it, None
         cmp_ok, cmp = (False, "比べていない")
         if v["ok"] and v.get("canary") and base_canary and base_canary.get("yahoo_ok"):
             a = next(p for p in base_canary["probes"] if p["name"] == "Yahoo 株価").get("closes", {})
@@ -1080,6 +1096,7 @@ def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = Tru
     print(md)
     prop = None
     if repairing:
+        it = None
         try:
             c = canary(cfg)
             it, prop = run_deps(cfg, gh, repair=True, verify=verify, base_canary=c)
@@ -1095,6 +1112,8 @@ def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = Tru
                 gh.writes.append(dict(method="NOTE", path="", body=dict(body=note))) if gh.dry_run else None
         except Exception as e:
             log.warning("修復の結果を Issue に書けません: %s", e)
+        if it and it.get("hash_drift"):
+            _notify(cfg, "🚨 KabuScout: ハッシュが今の lock と違う", it["summary"] + "\n→ " + it["action"] + f"\n詳しく: {link}", dry_run)
         if prop and (prop.get("url") or prop.get("created")):
             _notify(cfg, "🔧 KabuScout: 修復の提案", f"{prop.get('title')}\n{prop.get('url') or prop.get('compare')}", dry_run)
     elif t["repair"]:

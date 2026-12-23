@@ -93,6 +93,7 @@ python -m kabuscout restore --from /tmp/kabuscout-backup
 - 自己保守（upkeep、毎週水曜）の版を上げる PR は、requirements.txt と一緒に requirements.lock も作り直します（JOURNAL §159）。
   - 上げるもののほかは今の lock の版にそろえます。そろえると解けないときだけ、上げるものの依存（その先も）を上げ、PR の本文に「⚠️ 依存もそろえずに解いた」と書きます。PR の本文の「lock で変わった版」を見てからマージしてください。
   - requirements.txt で版を決めていないもの（pyyaml・requests など）と間接の依存は、自己保守は上げません。上の月1回の更新で上げます。
+  - 作り直した lock に、今の lock と版が同じなのに sha256 が違うものが1つでもあれば、lock を作らず、PR も作らずに「🚨 ハッシュが今の lock と違う」として毎回知らせます（`scripts/make_lock.py --keep` でも同じに止まります）。ファイル名が同じなら差し替えのおそれ、違うなら同じ版に別の wheel が足された可能性です。どちらも自動では受け入れないので、人が PyPI のその版を確かめてください。
 - 本番の失敗のログに「THESE PACKAGES DO NOT MATCH THE HASHES」が出たら、自己保守は新しい版を試さずに「🚨 ハッシュの不一致」として知らせるだけにします。
   - PyPI の同じ版のファイルが差し替えられたか、途中で書き換えられたおそれがあります。ログの「Expected / Got」とライブラリ名を見て、PyPI のその版の様子を確かめるまで、lock を作り直したり再実行したりしないでください。
   - lock も triage 用の lock も入らないときは、ライブラリを使わない `scripts/notify_plain.py` が Discord・ntfy に決まった文だけを送り、upkeep の実行は失敗で終わります。

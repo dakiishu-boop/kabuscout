@@ -366,3 +366,23 @@ def test_propose_update_pushes_a_branch_and_returns(tmp_path):
     assert shown_lock == new_lock and "sha256:aa" in (tmp_path / "work" / "requirements.lock").read_text()
     again = u.propose_update(gh, tmp_path / "work", u.apply_candidates(REQ, cands), cands, v, "一致")
     assert again["note"].startswith("同じ提案のブランチがもうある")
+
+
+def test_triage_repair_with_hash_drift_notifies_and_makes_no_pr(cfg, monkeypatch):
+    """§159 の直し: 修復で lock を作り直すとき、同じ版でハッシュが違えば PR を作らず、🚨 の通知を別に出す。"""
+    gh = FakeGH({
+        "repos/o/r/actions/runs/8": dict(name="daily-screening", html_url="https://x/8", conclusion="failure", created_at="t"),
+        "repos/o/r/actions/runs/8/jobs": dict(jobs=[dict(id=3, name="screen", conclusion="failure", steps=[dict(name="Run screening", conclusion="failure")])]),
+        "repos/o/r/issues": [],
+    }, texts={"repos/o/r/actions/jobs/3/logs": "##[group]Run python -m kabuscout daily\nyfinance.exceptions.YFRateLimitError: Too Many Requests\n##[error]exit 1"})
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    sent = []
+    monkeypatch.setattr(u, "_notify", lambda c, t, x, d: sent.append((t, x)))
+    monkeypatch.setattr(u, "canary", lambda c: dict(ok=False, yahoo_ok=False, probes=[]))
+    monkeypatch.setattr(u, "canary_item", lambda c: dict(summary="Yahoo から取れない"))
+    drift_item = dict(key="deps", status="alert", summary="🚨 ハッシュが今の lock と違う（版は同じ）: protobuf 7.37.0", action="人が確かめる",
+                      details=["ハッシュの違い: protobuf"], hash_drift=[dict(name="protobuf")])
+    monkeypatch.setattr(u, "run_deps", lambda *a, **k: (drift_item, None))
+    res = u.triage_cmd(cfg, 8, dry_run=True)
+    assert res["proposal"] is None and not any(w["method"] == "PR" for w in gh.writes)
+    assert any(t.startswith("🚨 KabuScout: ハッシュが今の lock と違う") and "protobuf 7.37.0" in x for t, x in sent)

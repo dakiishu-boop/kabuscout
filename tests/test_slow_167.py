@@ -161,6 +161,29 @@ def test_repair_fixes_impossible_moves_and_keeps_real_crashes():
     assert S.repair_prices(*b) == []
 
 
+def test_repair_prices_keeps_the_turnover_in_yen_and_real_moves_under_the_widened_limit():
+    """段差をつなぐとき、売買代金（株価 × 出来高）は変えない。2日続けてストップ高の後に値幅が4倍に広げられた動きは消さない。"""
+    b = _bars([700, 690, 680, 7800, 7900, 7700] + [7800] * 12, [1e5, 2e5, 3e5] + [4e4] * 15)
+    assert [x[4] for x in S.repair_prices(*b)] == ["続く"]
+    assert np.allclose((b[3] * b[4])[:3, 0], [700 * 1e5, 690 * 2e5, 680 * 3e5]) and np.allclose(b[4][3:, 0], 4e4)
+    c = [203, 206, 198, 248, 328, 648, 1048, 1340, 1140] + [1060] * 12               # 6072 の 2026-02（198 → 248 → 328 → 648円）
+    b = _bars(c)
+    assert S.repair_prices(*b) == [] and np.allclose(b[3][:, 0], c)
+    b = _bars([203, 206, 198, 240, 328, 648, 1048, 1340, 1140] + [1060] * 12)        # 2日続きのストップ高ではない → 起こりえない動き
+    assert [x[4] for x in S.repair_prices(*b)] == ["続く"]
+
+
+def test_repair_prices_scales_dividends_for_a_squeeze_out_merger():
+    """3676 の 2026-12 の形: 買収の株式併合（約300万分の1）だけが記録され、株価も配当も古い単位のまま、最後に出来高0の約31億円の足が付く。"""
+    c = [1052, 1053, 1052, 1052, 1055, 3.13e9]
+    b, div = _bars(c, [1e4, 1e4, 2e4, 3e4, 1e4, 0]), np.zeros((len(c), 1))
+    b[5][:] = 1055 / 3.13e9                                         # 併合の日はこの後なので、どの日も同じ
+    b[5][-1] = 1.0
+    div[1] = 13.5
+    assert [x[4] for x in S.repair_prices(*b, div)] == ["続く"]
+    assert np.isclose(div[1, 0] / b[3][1, 0], 13.5 / 1053) and np.allclose((b[3] * b[4])[:5, 0], [1052e4, 1053e4, 1052 * 2e4, 1052 * 3e4, 1055e4])
+
+
 def test_repair_prices_leaves_dividends_when_the_split_is_recorded():
     """しまむら 2026-02 の形: 3分割は記録されているのに、株価の古い分だけが直っていない（11,040円 → 3,713円）。配当と fac は正しいので触らない。"""
     c = [11000, 11050, 11030, 11040, 3713, 3628, 3537] + [3550] * 12

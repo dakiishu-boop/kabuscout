@@ -178,16 +178,25 @@ def _reach(p: float, days: int, up: bool, margin: float) -> float:
     return p
 
 
+def _stop_high(c, fac) -> bool:
+    """続いた終値の並びが、どの日もストップ高（前の終値からの上げが制限値幅の 0.95倍以上）か。"""
+    raw = c[:-1] * fac[:-1]                     # 前の日の実際の株価
+    return bool((raw * (c[1:] / c[:-1] - 1) >= 0.95 * limit_width(raw)).all())
+
+
 def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
     """制限値幅では行けない終値の動きは、実際には起こらないので「データの誤り」とみなして直す（配列は書き換える）。
 
     - 動きは実際の株価（調整後 × fac）で測る。値が付かなかった日（出来高0）が続いた後は、その日数の分だけ幅を足す（張り付きの後の動きを誤りにしない）
+    - 2日続けてストップ高で終わった次の日は、取引所が値幅を4倍に広げるので、4.2倍まで本当の動きとみなす（6072 の 2026-02-13、328 → 648円）
     - 制限値幅の1.6倍ずつでも届かない動きが、back 営業日以内に元の水準へ戻る → 誤った足とみなして欠損にする
     - 戻らない場合は、上げは1.6倍ずつでも届かないとき、下げは次のどれかのときだけ誤りとみなす:
       比率がちょうど 1/2・1/3・1/10 など（分割の調整もれ）／売買が3日以上止まって値段も変わらず、再開で 40% 以上変わった（経営統合による入れ替わり）／
       出来高0なのに値段だけ変わった／制限値幅の4.2倍ずつでも届かない
       → 段差より前の調整後の株価を、後の水準につなぐ（段差の騰落を0にする。実際の株価 = 調整後 × fac は変えない。配当も同じ比率で直し、利回りを変えない）
+        出来高は同じ比率で割り、売買代金（株価 × 出来高）を変えない
         ただし、近く（前後8営業日）に同じ比率の分割が記録されているときは、株価の古い分だけが直っていない（しまむら 2026-02）ので、fac と配当には触れない
+        （買収の株式併合のような、50倍を超える・1/50 より小さい比率では、配当も直っていないので株価に合わせる）
     段差の後の値を見て直すが、直すのは起こりえない動きだけ。日本航空（2010年1月）やスカイマーク（2015年2月）のような本当の暴落は残る
     （整理銘柄は値幅が広げられるので、下げは4.2倍まで許す）。返す: 直した一覧（列・前の日・後の日・比率・種類）。"""
     T, N = c.shape
@@ -218,6 +227,8 @@ def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
             p1 = p0 * ratio                         # 分割の日をまたいでも、動きは調整後の比率で測る
             far = _reach(p0, days, up, 1.6)
             swap = flat >= 3 and (up or ratio < 0.6)  # 売買が止まったまま値段が変わらず、再開で大きく変わる = 別の会社への入れ替わり
+            if up and not swap and q >= 2 and _stop_high(c[k[q - 2:q + 1], j], fac[k[q - 2:q + 1], j]):
+                far = _reach(p0, days, True, 4.2)     # 値幅が4倍に広げられた日
             if not swap and ((p1 <= far) if up else (p1 >= far)):
                 continue
             fut = [t for t in range(t1 + 1, min(T, t1 + back + 1)) if np.isfinite(c[t, j])]
@@ -235,10 +246,11 @@ def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
                 known = bool((np.abs(f[:-1] / f[1:] * ratio - 1) < 0.12).any())       # 近くに同じ比率の分割が記録されている = 株価の古い分だけが直っていない
                 for x in (o, h, l, c):
                     x[:t1, j] *= ratio
+                v[:t1, j] /= ratio
                 if not known:
                     fac[:t1, j] /= ratio
-                    if div is not None:
-                        div[:t1, j] *= ratio
+                if div is not None and (not known or not 0.02 < ratio < 50):
+                    div[:t1, j] *= ratio
                 done.append((j, t0, t1, ratio, "続く"))
     return done
 
@@ -340,7 +352,9 @@ def load_prices(cfg: dict, start: str, end: str | None, repair: bool = True):
         f = fac.to_numpy("float64", copy=True)
         idx, cols = fac.index, fac.columns
         dv = div.reindex(index=idx, columns=cols).to_numpy("float64", copy=True) if div is not None else None
-        fixes = repair_prices(a["open"], a["high"], a["low"], a["close"], px["volume"].to_numpy("float64"), f, dv)
+        vol = px["volume"].to_numpy("float64", copy=True)
+        fixes = repair_prices(a["open"], a["high"], a["low"], a["close"], vol, f, dv)
+        px = {**px, "volume": pd.DataFrame(vol, index=px["volume"].index, columns=px["volume"].columns).astype(px["volume"].dtypes.iloc[0])}
         if dv is not None:
             unit = repair_dividends(dv, f)
             log.info("分割の前の単位のままの配当を直した: %d件 %s", len(unit), [(cols[j], str(idx[t].date()), round(x, 2), round(y, 2)) for j, t, _, x, y in unit][-12:])

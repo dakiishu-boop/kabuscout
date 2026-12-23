@@ -6,6 +6,7 @@
   python research/reverse_split_156.py checka                   # 直し方の案 (a) で変わる行が、極端な併合の行だけか
   python research/reverse_split_156.py ledgerv ARM              # 試行台帳の 12/19 の行を計算し直し、V と合格の線がどれだけ動くか
   python research/reverse_split_156.py checkprod FILE           # 直す前（この枝）と直した後（FILE の learner.py）の本番のコードを、全部の行 × 全部のルールで比べる
+  python research/reverse_split_156.py a2                       # その日の daily で、併合の比が入ったか・壊れた損益が出ていないか
   python research/reverse_split_156.py athash                   # autotrade の学習データの指紋（直す前と後の枝で同じか）
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
@@ -490,6 +491,79 @@ def athash() -> None:
                         all=hashlib.sha256(json.dumps(h, sort_keys=True).encode()).hexdigest()[:16]))
 
 
+def a2() -> None:
+    """PR 96 のマージの後、その日の daily のキャッシュで、廃止になる銘柄の併合の比が入ったか・壊れた損益が出ていないかを見る。
+    「直しなし」は本番の learner.outcomes の線（SLIP_MAX）を無限大にしたもの。"""
+    from kabuscout import alerts
+    from kabuscout.db import connect
+    cfg = load_config()
+    lab, grid = cfg["labeling"], cfg["research"]["plan_grid"]
+    store = PriceStore(cfg["data"]["price_dir"])
+    c, sp = store._raw("close"), store._raw("splits")
+    pl = pool_of(cfg, "asis")
+    al = alerts.load(cfg, c.index.max()) or {}
+    todo = sorted({"4722", "3276", "4420", "4413", "4320"} | {k for k, w in al.items() if "株式併合" in w})
+    out("A2_DATA", dict(last_price=str(c.index.max().date()), pool_last=str(pl["date"].max().date()), pool=len(pl), alerts=len(al), slip_max=learner.SLIP_MAX))
+    for k in todo + BAD:
+        ev = sp[k].dropna() if k in sp else pd.Series(dtype=float)
+        s = c[k].dropna() if k in c else pd.Series(dtype=float)
+        out("A2_CODE", dict(code=k, why=al.get(k), splits={str(i.date()): float(v) for i, v in ev.items() if v not in (0, 1)},
+                            tail={str(i.date()): float(v) for i, v in s.tail(4).items()}, pool_rows=int((pl["code"] == k).sum())))
+    cut = c.index.max() - pd.Timedelta(days=30)
+    r = sp[sp.index >= cut].stack()
+    r = r[(r > 0) & (r < 1 / 100)]
+    out("A2_NEW_EXTREME", {f"{i[1]} {i[0].date()}": float(v) for i, v in r.items()})
+
+    real, line = learner.outcomes, learner.SLIP_MAX
+
+    def off(*a, **k):
+        learner.SLIP_MAX = np.inf
+        try:
+            return real(*a, **k)
+        finally:
+            learner.SLIP_MAX = line
+    base = pipeline.dataset(cfg, pl)
+    base = base[base["complete"]]
+    res = {}
+    for name, f in (("直しなし", off), ("本番", real)):
+        learner.outcomes = f
+        d = learner.with_plan_outcomes(base, cfg)
+        res[name] = d = d[d["complete_plan"]]
+        bad = d[d["ret_plan"] < -1]
+        out("A2_TRAIN", dict(arm=name, rows=len(d), below_m1=len(bad), codes=bad["code"].value_counts().to_dict(), min=d["ret_plan"].min(), mean=d["ret_plan"].mean(),
+                             ret_below_m1=int((d["ret"] < -1).sum())))
+    learner.outcomes = real
+    # 売買ルールの研究と同じ、表の全部の行 × 全部のルール
+    rows = pl[["date", "code", "atr"]]
+    px = store.load(codes=sorted(rows["code"].unique()))
+    x = px["close"].ffill(limit=5)
+    o, h, l = (px[k].fillna(x) for k in ("open", "high", "low"))
+    ti, ci = x.index.get_indexer(rows["date"]), x.columns.get_indexer(rows["code"])
+    ok = (ti >= 0) & (ci >= 0)
+    rows, ti, ci = rows[ok].reset_index(drop=True), ti[ok], ci[ok]
+    plans_ = [(t, sl, hz) for t in grid["tp_atr"] for sl in grid["sl_atr"] for hz in grid["horizon_days"]]
+    for e in [lab] + list((lab.get("per_strategy") or {}).values()):
+        k = (e["tp_atr"], e["sl_atr"], e["horizon_days"])
+        plans_ += [k] if k not in plans_ else []
+    p = learner.forward_paths(*(z.to_numpy("float32") for z in (o, h, l, x)), ti, ci, max(z[2] for z in plans_), fac=store.split_factor(x.index, x.columns).to_numpy())
+    atr = rows["atr"].to_numpy("float64")
+    n, codes = {"直しなし": 0, "本番": 0}, {"直しなし": set(), "本番": set()}
+    changed = np.zeros(len(rows), bool)
+    for (kt, ks, hz) in plans_:
+        rr = {}
+        for name, f in (("直しなし", off), ("本番", real)):
+            z = f(p, atr, kt, ks, hz, stop=lab.get("stop_mode", "intraday"))
+            b = z["complete"] & (z["ret"] < -1)
+            n[name] += int(b.sum())
+            codes[name] |= set(rows.loc[b, "code"])
+            rr[name] = z["ret"]
+        changed |= ~((rr["直しなし"] == rr["本番"]) | (np.isnan(rr["直しなし"]) & np.isnan(rr["本番"])))
+    out("A2_PLANS", dict(rows=len(rows), plans=len(plans_), below_m1=n, codes={k: sorted(v) for k, v in codes.items()},
+                         changed=rows.loc[changed, "code"].value_counts().to_dict()))
+    m = connect(cfg["data"]["db_path"]).execute("SELECT version, data_end, n_train, active, metrics FROM models ORDER BY version DESC LIMIT 3").fetchall()
+    out("A2_MODELS", [dict(version=v[0], data_end=v[1], n=v[2], active=v[3], **{k: json.loads(v[4]).get(k) for k in ("auc", "base_ret", "daily_top_ret", "alpha")}) for v in m])
+
+
 # ---------------------------------------------------------------- 試行台帳の V
 def ledgerv(arm: str) -> None:
     """12/19 の売買ルールの研究が台帳に書いた行を ARM で計算し直し、台帳の値と比べる。そのうえで、壊れた行を
@@ -597,6 +671,8 @@ if __name__ == "__main__":
         autotrade_part(c0, c0["data"]["db_path"].parent)
     elif a[0] == "checka":
         checka()
+    elif a[0] == "a2":
+        a2()
     elif a[0] == "checkprod":
         checkprod(a[1])
     elif a[0] == "athash":

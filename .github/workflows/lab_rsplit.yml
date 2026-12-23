@@ -21,9 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51055258784", cmd: "checkprod /tmp/learner_after.py"}
-          - {key: "51055258784", cmd: "athash"}
-          - {key: "51055258784", cmd: "athash", ref: "claude/project-thread-tu6sk7-fix"}
+          - {key: "51279417046", cmd: "a2"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 45

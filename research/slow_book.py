@@ -219,6 +219,28 @@ def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
     return "report" if before in lists or after.isocalendar()[:2] != day.isocalendar()[:2] else "none"
 
 
+def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> list[str]:
+    """自分の口座で回す人のための一覧（ペーパーの口座と持ち高がずれていても使える）: 新しく買う候補と、持ち続けてよい銘柄。
+    今は新しく買えない銘柄（売買代金が減ったなど）を持っているときだけ、240位の境目の数銘柄がペーパーの口座とずれることがある。"""
+    ok = t[(t[col] >= 0) & (t["elig"] == 1)].sort_values(col).reset_index(drop=True)
+    one = rule.capital / rule.n
+    edge = ok[col].iloc[min(rule.keep, len(ok)) - 1]                  # 買ってよい銘柄の 240 番目。今は新しく買えない銘柄も、これより上なら持ち続けてよい
+    keep = t[(t[col] >= 0) & (t[col] <= edge)].sort_values(col)["code"]
+    L = [f"**自分の口座で回すとき**: 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る（1晩目）。空いた数だけ、候補の上から、まだ持っていないものを買う（2晩目）。", "",
+         f"新しく買う候補（上から{top}。株数は1銘柄 {one:,.0f}円のとき）", "", "| 順 | コード | 銘柄 | 終値 | 株数 |", "|---|---|---|---|---|"]
+    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {int(one // r.close)} |" for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
+    return L + ["", f"持ち続けてよい銘柄（{rule.keep}位以内、上から順）: " + " ".join(keep), ""]
+
+
+def since_start(cfg: dict, cal: pd.DatetimeIndex) -> list[str]:
+    """同じ期間の指数（円建て・配当込み）。取れなければ、取れなかったと書く。"""
+    try:
+        return [f"| {k} | — | {v.iloc[-1] / v.iloc[0] - 1:+.2%} | {(v / v.cummax() - 1).min():.1%} | — | — |" for k, v in S.indices(cfg, cal).items()]
+    except Exception as e:
+        log.warning("指数が取れません: %s", type(e).__name__)
+        return ["| 指数 | — | 取れませんでした | — | — | — |"]
+
+
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     lists = read_lists(folder)
     if not lists:
@@ -249,6 +271,11 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
         q = R[c]
         e = q["eq"]
         L.append(f"| {c} | {e.iloc[-1]:,.0f}円 | {e.iloc[-1] / e.iloc[0] - 1:+.2%} | {(e / e.cummax() - 1).min():.1%} | {len(q['held'])} | {len(q['trades'])} |")
+    if len(e) > 1:
+        L.extend(since_start(cfg, e.index))
+    newest = max(lists)
+    if (day - newest).days <= 6:                                   # 一覧ができてから1週間だけ載せる（古い一覧で売買しないように）
+        L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], S.FINAL.rule)])
     L.extend(["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.2%のコストを引いています。"])
     return "\n".join(L)
 

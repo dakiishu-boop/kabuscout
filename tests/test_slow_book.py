@@ -119,3 +119,20 @@ def test_night_and_work_of_the_day():
     assert w("2027-01-23") == "none"                                # 土曜
     assert w("2027-01-25") == "decide" and w("2027-01-25", {**ls, pd.Timestamp("2027-01-25"): None}) == "none"
     assert w("2027-01-26", {**ls, pd.Timestamp("2027-01-25"): None}) == "report"
+
+
+def test_by_hand_list_gives_the_same_trades_as_the_book():
+    """手で回す人の決まり（一覧に無いものを売る → 空いた数だけ上から買う）が、口座の計算と同じ売買になる。"""
+    _, _, m, score, elig = _market(T=120, seed=5)
+    m.can[:], elig[:] = True, True
+    ls = _lists(m, score, elig, [30, 50, 70])
+    for t, _ in ls.values():
+        t.insert(1, "name", "x")
+        t.insert(2, "close", [float(m.c[30, list(m.codes).index(c)]) for c in t["code"]])
+    eve = B.replay(_cut(m, 51), {k: v for k, v in ls.items() if k <= m.cal[50]}, "s0", RULE)
+    L = B.by_hand(ls[m.cal[50]][0], RULE, "s0", top=20)
+    keep = next(x for x in L if x.startswith("持ち続けてよい")).split(": ")[1].split()
+    assert {c for c, _ in eve["sell"]} == set(eve["held"]) - set(keep)
+    cand = [x.split("|")[2].strip() for x in L if x.startswith("| ") and x.split("|")[1].strip().isdigit()]
+    after = set(eve["held"]) & set(keep)
+    assert [c for c in cand if c not in after][:len(eve["sell"])] == [c for c, _ in eve["buy2"]]

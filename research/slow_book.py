@@ -2,6 +2,7 @@
 
   python research/slow_book.py decide --out out                             # 点数を付けて、その晩の一覧を1つ書き出す（クラウドで約6分）
   python research/slow_book.py report --book research/slow_book --out out   # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す（約1分）
+  python research/slow_book.py due --book research/slow_book                # 今夜することがあるか（ワークフロー用）
 
 決まり（docs/JOURNAL.md §167「前向きの記録」）:
 - 一覧は、決めた晩のものを後から書き換えない（1つの晩に1ファイル）。口座は、一覧と株価から毎回計算し直す。
@@ -180,6 +181,11 @@ def replay(m: S.Mkt, lists: dict, col: str, rule: S.Rule = None) -> dict:
     return dict(eq=eq, sell=sell[n], buy=buy[n], sell2=sell[n + 1], buy2=buy[n + 1], held=now, trades=tr[tr["i1"] < n], bought=res["bought"])
 
 
+def night_of(now: pd.Timestamp) -> pd.Timestamp:
+    """どの日の晩か。場が閉まる 15:30 より前は、前の日の晩として数える（夜中や朝に遅れて動いたとき。本番の数え方と同じ）。"""
+    return (now - pd.Timedelta(hours=15, minutes=30)).normalize()
+
+
 def next_decision(first: pd.Timestamp, day: pd.Timestamp, every: int) -> tuple[bool, pd.Timestamp]:
     """day が入れ替えの晩か（最初の晩から every 営業日ごと）と、次の入れ替えの晩。土日・祝日・年末年始を除く（本番と同じ暦）。"""
     from kabuscout.pipeline import is_trading_day
@@ -193,6 +199,24 @@ def next_decision(first: pd.Timestamp, day: pd.Timestamp, every: int) -> tuple[b
         n += pd.Timedelta(days=1)
         left -= is_trading_day(n)
     return today, n
+
+
+def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
+    """その晩にすること: decide=一覧を作る（入れ替えの晩） / report=表だけ作り直す（買いの晩と、週の最後の営業日） / none=何もしない。"""
+    from kabuscout.pipeline import is_trading_day
+    if not lists:
+        return "decide"
+    if day < min(lists) or not is_trading_day(day):
+        return "none"
+    if next_decision(min(lists), day, every)[0]:
+        return "none" if day in lists else "decide"
+    before = day - pd.Timedelta(days=1)
+    while not is_trading_day(before):
+        before -= pd.Timedelta(days=1)
+    after = day + pd.Timedelta(days=1)
+    while not is_trading_day(after):
+        after += pd.Timedelta(days=1)
+    return "report" if before in lists or after.isocalendar()[:2] != day.isocalendar()[:2] else "none"
 
 
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
@@ -245,16 +269,15 @@ def main(argv=None) -> int:
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
-    if a.cmd == "due":                                              # 今夜が入れ替えの晩か（重い計算の前に見る）
-        now = pd.Timestamp(a.end) if a.end else pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None).normalize()
+    if a.cmd == "due":                                              # 今夜の仕事（重い計算の前に見る）。GitHub Actions の出力の形で書く
+        day = pd.Timestamp(a.end) if a.end else night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
         ls = read_lists(Path(a.book))
-        due, nxt = next_decision(min(ls), now, S.FINAL.rule.every) if ls else (True, now)
-        due = due and now not in ls
-        print(f"due={'true' if due else 'false'}")
-        log.info("%s: 入れ替えの晩%s。次は %s", now.date(), "です" if due else "ではありません", nxt.date())
+        print(f"work={work_tonight(ls, day, S.FINAL.rule.every)}\nday={day.date()}")
         return 0
     if a.cmd == "decide":
         t, info = decide(cfg, a.end)
+        if a.end and info["day"] != str(pd.Timestamp(a.end).date()):
+            raise SystemExit(f"{a.end} の株価がまだ揃っていません（揃っているのは {info['day']} まで）。一覧は作りません")
         info.update(made_at=pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M JST"), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
         f = write_list(t, info, Path(a.out))
         print(f"=====SLOWBOOK {f.name}=====\n{f.read_text(encoding='utf-8')}=====END=====")

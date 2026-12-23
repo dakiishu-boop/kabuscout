@@ -107,3 +107,15 @@ def test_last_full_day_ignores_a_day_with_few_prices():
     seen = np.ones((30, 100), bool)
     seen[-1, 10:] = False
     assert B.last_full_day(seen) == 28
+
+
+def test_night_and_work_of_the_day():
+    assert B.night_of(pd.Timestamp("2027-01-25 22:41")) == B.night_of(pd.Timestamp("2027-01-26 04:41")) == pd.Timestamp("2027-01-25")
+    ls = {pd.Timestamp("2026-12-23"): None}
+    w = lambda d, x=ls: B.work_tonight(x, pd.Timestamp(d), 20)  # noqa: E731
+    assert w("2026-12-23", {}) == "decide" and w("2026-12-23") == "none"
+    assert w("2026-12-24") == "report"                              # 買いの晩
+    assert w("2026-12-28") == "none" and w("2026-12-25") == "report" and w("2026-12-30") == "report"      # 週の最後の営業日（12/31 は休み）
+    assert w("2027-01-23") == "none"                                # 土曜
+    assert w("2027-01-25") == "decide" and w("2027-01-25", {**ls, pd.Timestamp("2027-01-25"): None}) == "none"
+    assert w("2027-01-26", {**ls, pd.Timestamp("2027-01-25"): None}) == "report"

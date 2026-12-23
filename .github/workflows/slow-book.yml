@@ -1,0 +1,49 @@
+# 前向きの記録（ジャーナル §167「ゆっくり持つ AI」。ペーパーだけで、注文は出さない）。
+# 20営業日ごとの晩に一覧を1つ作り、次の晩（買いの晩）と週の最後の営業日に表を作り直して、slow-book ブランチに残す。それ以外の晩は何もせずに終わる。
+# 本番のデータ（キャッシュ）は読むだけで保存しない。本番の口座・台帳・Web ページ・通知には触れない。main にも書かない。
+name: slow-book
+
+on:
+  schedule:
+    - cron: "41 13 * * 1-5"   # 22:41 JST（本番の 21:17 の実行の後）
+    - cron: "41 16 * * 1-5"   # 翌 1:41 JST（予備。GitHub の定時実行は遅れたり飛んだりする）
+    - cron: "41 19 * * 1-5"   # 翌 4:41 JST（予備）
+  workflow_dispatch:
+
+concurrency: slow-book
+
+permissions:
+  actions: read
+  contents: write             # slow-book ブランチに一覧と表を置くため
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - name: これまでの一覧を読む
+        run: bash .github/scripts/slow_book_branch.sh read book
+      - id: due
+        name: 今夜することがあるか
+        run: python research/slow_book.py due --book book | tee -a "$GITHUB_OUTPUT"
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        if: steps.due.outputs.work != 'none'
+        run: python3 .github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        if: steps.due.outputs.work != 'none'
+        with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - name: 一覧を作る（入れ替えの晩だけ。その日の株価が揃っていなければ失敗で止まり、次の予備の実行でやり直す）
+        if: steps.due.outputs.work == 'decide'
+        run: python research/slow_book.py decide --out book --end ${{ steps.due.outputs.day }}
+      - name: 口座を計算し直して表にする
+        if: steps.due.outputs.work != 'none'
+        run: python research/slow_book.py report --book book --out out && cat out/slow_book.md >> "$GITHUB_STEP_SUMMARY"
+      - name: slow-book ブランチに残す
+        if: steps.due.outputs.work != 'none'
+        run: bash .github/scripts/slow_book_branch.sh write book out/slow_book.md

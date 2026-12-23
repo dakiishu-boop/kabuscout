@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 import yaml
 
 from research import short_167 as B
@@ -29,6 +30,24 @@ def test_score_is_the_mean_of_three_models_on_different_training_days(monkeypatc
     monkeypatch.setattr(S, "to_wide", lambda d, v, m: v)
     assert (B.model_score({}, None, 2, 2019, 2026) == 7.0).all()            # 種 6・7・8 の平均
     assert [x[2] % 3 for x in seen] == [0, 1, 2] and {x[:2] + x[3:] for x in seen} == {("y5", 5, 3)}
+
+
+def test_dropping_a_feature_equals_a_table_without_it():
+    """drop を付けた学習は、その列の中身を変えても同じ点数になる（その列を見ていない）。名前のまちがいは止める。"""
+    from tests.test_slow_167 import _market
+    m = _market(T=700, N=60)[2]
+    rng = np.random.default_rng(0)
+    ii, jj = (x.ravel().astype("int32") for x in np.indices((700, 60)))
+    X = rng.random((len(ii), 3)).astype("float32")
+    d = dict(X=X, names=["a", "b", "earn_surprise"], ii=ii, jj=jj, elig=np.ones(len(ii), bool), y5=(0.5 * X[:, 1] + 0.5 * X[:, 2]).astype("float32"))
+    y = int(m.cal[-1].year)
+    a = B.model_score(d, m, 0, y, y, drop=("earn_surprise",))
+    full = B.model_score(d, m, 0, y, y)
+    d["X"] = np.column_stack([X[:, :2], rng.random(len(ii)).astype("float32")])
+    np.testing.assert_array_equal(a, B.model_score(d, m, 0, y, y, drop=("earn_surprise",)))
+    assert np.isfinite(a).any() and not np.array_equal(a, full, equal_nan=True)
+    with pytest.raises(ValueError, match="earn_surprize"):
+        B.model_score(d, m, 0, y, y, drop=("earn_surprize",))
 
 
 def test_tax_is_paid_once_at_the_end():

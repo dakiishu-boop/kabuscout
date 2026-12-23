@@ -67,12 +67,12 @@ def trade_rows(m: S.Mkt, res: dict, op: np.ndarray, cl: np.ndarray, fixed: dict[
     return t
 
 
-def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, events: bool = True) -> dict:
+def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, events: bool = True, drop=()) -> dict:
     d, m = S.build(cfg, horizons=(B.H,), end=end, events=events, fund=False)
     end = end or str(m.cal[-1].date())
     elig = S.elig_wide(d, m)
     ew = S.ew_monthly(m, elig, start, end)
-    sc = B.model_score(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year)
+    sc = B.model_score(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year, drop)
     op, cl = moves(m)
     with np.errstate(invalid="ignore"):
         odd, stuck = (np.abs(op) > OVER) | (np.abs(cl) > OVER), np.abs(op) >= STUCK
@@ -266,6 +266,7 @@ def main(argv=None) -> int:
     p.add_argument("--end", default=None)
     p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
     p.add_argument("--no-events", action="store_true")
+    p.add_argument("--drop", nargs="*", default=[], help="使わない特徴量（確かめ7: earn_surprise）")
     a = p.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -282,7 +283,7 @@ def main(argv=None) -> int:
         print("=====167PEEK=====\n" + peek(cfg, a.cut) + "\n=====167PEEK=====")
         return 0
     end = a.end or json.loads((cfg["data"]["db_path"].parent / "stop_seeds.json").read_text())["end"]
-    (out / f"audit{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, end, not a.no_events), ensure_ascii=False))
+    (out / f"audit{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, end, not a.no_events, a.drop), ensure_ascii=False))
     return 0
 
 

@@ -37,9 +37,12 @@ FORMS = {
 }
 
 
-def model_score(d: dict, m: S.Mkt, k: int, y0: int, y1: int) -> np.ndarray:
-    """種の組 k の点数（T×N）: 学習日の間引き方が違う3つのモデルの出力の平均（autotrade.live.train・model.predict と同じ）。"""
-    return S.to_wide(d, np.mean([S.walk_forward(d, m, f"y{H}", H, y0, y1, 3 * k + q, EVERY) for q in range(3)], axis=0), m)
+def model_score(d: dict, m: S.Mkt, k: int, y0: int, y1: int, drop=()) -> np.ndarray:
+    """種の組 k の点数（T×N）: 学習日の間引き方が違う3つのモデルの出力の平均（autotrade.live.train・model.predict と同じ）。drop: 使わない特徴量。"""
+    if set(drop) - set(d.get("names", [])):
+        raise ValueError(f"表に無い特徴量は抜けません: {sorted(set(drop) - set(d.get('names', [])))}")
+    kw = dict(cols=[c for c in d["names"] if c not in drop]) if drop else {}
+    return S.to_wide(d, np.mean([S.walk_forward(d, m, f"y{H}", H, y0, y1, 3 * k + q, EVERY, **kw) for q in range(3)], axis=0), m)
 
 
 def one_set(cfg: dict, k: int, start: str = START, end: str | None = None, events: bool = True) -> dict:

@@ -106,7 +106,7 @@ def test_one_set_and_table_run_end_to_end(monkeypatch):
     m.cal = pd.bdate_range("2026-10-01", periods=420)
     monkeypatch.setattr(S, "build", lambda cfg, **k: (dict(fixes=[], names=[]), m))
     monkeypatch.setattr(S, "elig_wide", lambda d, m: elig)
-    monkeypatch.setattr(B, "model_score", lambda d, m, k, y0, y1: score.astype("float32"))
+    monkeypatch.setattr(B, "model_score", lambda d, m, k, y0, y1, drop=(): score.astype("float32"))
     monkeypatch.setattr(S, "indices", lambda cfg, cal: {"S&P500（円建て・配当込み）": pd.Series(np.linspace(1.0, 1.2, len(cal)), index=cal)})
     s = [A.one_set({}, k, "2026-12-24", "2027-12-30") for k in (0, 1)]
     assert [x["start"] for x in s[0]["months"]] == ["2026-12-24"] and len(s[0]["by_month"][A.HOLD]) == len(B.OFFS)

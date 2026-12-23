@@ -56,6 +56,13 @@ def send_text(cfg: dict, title: str, text: str) -> list[str]:
                  ntfy_body=text)
 
 
+def _why(e: Exception) -> str:
+    """ログに書く失敗の理由。requests の例外の文には Webhook の URL や ntfy のトピックが入るので、種類と HTTP の番号だけにする
+    （Actions のログは公開。autotrade/live.py の _why と同じ形）。"""
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    return type(e).__name__ + (f"（HTTP {code}）" if code else "")
+
+
 def _send(cfg, title, short, discord_payload, ntfy_body, click="") -> list[str]:
     n = cfg["notify"]
     sent = []
@@ -64,17 +71,17 @@ def _send(cfg, title, short, discord_payload, ntfy_body, click="") -> list[str]:
             discord(n["discord_webhook"], discord_payload)
             sent.append("discord")
         except Exception as e:
-            log.warning("Discord通知失敗: %s", e)
+            log.warning("Discord通知失敗: %s", _why(e))
     if n.get("ntfy_topic"):
         try:
             ntfy(n.get("ntfy_server", "https://ntfy.sh"), n["ntfy_topic"], title, ntfy_body, click)
             sent.append("ntfy")
         except Exception as e:
-            log.warning("ntfy通知失敗: %s", e)
+            log.warning("ntfy通知失敗: %s", _why(e))
     if n.get("macos"):
         try:
             if macos(title, short):
                 sent.append("macos")
         except Exception as e:
-            log.warning("macOS通知失敗: %s", e)
+            log.warning("macOS通知失敗: %s", _why(e))
     return sent

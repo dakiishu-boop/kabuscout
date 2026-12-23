@@ -167,3 +167,51 @@ def test_hand_list_shows_shares_and_buying_power_for_the_full_and_half_amount():
     L = B.by_hand(t, S.replace(B.RULE, keep=2))
     assert "| 1 | 1111 | あ | 1,000円 | 50 | 65,000円 | 25 | 32,500円 |" in L          # 1,000円の株の値幅は300円
     assert "| 2 | 2222 | い | 30,000円 | 1 | 37,000円 | 0 | — |" in L                   # 半分の金額では1株も買えない
+
+
+def test_review_lines_use_whole_months_only():
+    """見直しの線: 始めた月と、一覧の晩までの途中の月は数えない。12か月そろうまでは「線より悪い」と書かない。最大下落の線は知らせるだけ。"""
+    cal = pd.bdate_range("2026-12-23", "2028-02-25")
+    eq = pd.Series(1_000_000 * 0.985 ** (np.arange(len(cal)) / 21), index=cal)                    # 毎月 約 −1.5%
+    ew = [[str(k), 0.0] for k in pd.period_range("2026-12", "2028-02", freq="M")]
+    txt = B.review(eq, ew)
+    assert "2027-01〜2027-12 の12か月" in txt and "線より悪い。止めて調べる" in txt and "超えました" not in txt      # 差は約 −18pt、最大下落は −20% 台
+    young = B.review(eq[:"2027-06-20"], ew[:7])
+    assert "2027-01〜2027-05 の5か月" in young and "線より悪い" not in young and "超えました" not in young
+    deep = eq.copy()
+    deep.iloc[60] *= 0.6
+    assert "超えました。ユーザーに知らせる" in B.review(deep, None) and "等金額" not in B.review(deep, None)
+
+
+def test_report_reads_two_years_before_the_first_list(tmp_path, monkeypatch):
+    """分割の日の配当の単位の誤りは、前の配当と比べて直すので、口座の計算でも2年より前から株価を読む。"""
+    t = pd.DataFrame({"code": ["1111"], "name": ["あ"], "close": [1000.0], "elig": [1], B.AVG: [0]})
+    B.write_list(t, dict(day="2026-12-23"), tmp_path)
+    seen = {}
+
+    def market(cfg, start, end=None):
+        seen["start"] = start
+        raise KeyboardInterrupt
+    monkeypatch.setattr(B, "market", market)
+    with pytest.raises(KeyboardInterrupt):
+        B.report({}, tmp_path)
+    assert pd.Timestamp("2026-12-23") - pd.Timestamp(seen["start"]) >= pd.Timedelta(days=2 * 365)
+
+
+def test_report_warns_when_a_listed_stock_has_no_prices(tmp_path, monkeypatch):
+    """一覧の銘柄が株価のデータから消えたとき（保存データを作り直したときなど）、黙って飛ばさずに、表の上に書く。"""
+    _, _, m, score, elig = _market(T=40, seed=3)
+    m.cal = pd.bdate_range(end="2026-12-25", periods=40)
+    i = 37                                                         # 最初の一覧の晩（この後に2営業日ある）
+    t = B.shortlist({**{f"s{k}": score[i] for k in B.SEEDS}, B.AVG: score[i]}, elig[i], m.codes)
+    t.insert(1, "name", "")
+    t.insert(2, "close", 1000.0)
+    B.write_list(t, dict(day=str(m.cal[i].date())), tmp_path)
+    monkeypatch.setattr(B, "market", lambda cfg, start, end=None: m)
+    monkeypatch.setattr(B, "names", lambda cfg: {})
+    monkeypatch.setattr(B, "since_start", lambda cfg, cal: [])
+    assert "注意" not in B.report({}, tmp_path)
+    p = next(tmp_path.glob("*.csv"))
+    p.write_text(p.read_text(encoding="utf-8").replace(f"\n{t['code'][0]},", "\n9999,"), encoding="utf-8")
+    txt = B.report({}, tmp_path)
+    assert "株価のデータに無い銘柄が 1件" in txt and "9999" in txt.split("| 口座 |")[0]

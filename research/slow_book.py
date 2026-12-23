@@ -32,6 +32,8 @@ SEEDS = tuple(range(7))      # 判定と同じ種
 AVG = "平均"
 RULE = replace(S.FINAL.rule, reserve=True)
 BUY_NIGHTS = 4               # 買いの注文が続くことのある晩の数（入れ替えの晩の次の晩から。余力の押さえで、残りを後に回すため）
+PAST_DAYS = 900              # 口座の計算で読む、最初の一覧より前の株価の日数（暦日）。分割の日の配当の単位の誤りは、前の2年の配当と比べないと直せない
+LINE_DIFF, LINE_DD = -0.14, -0.36   # 見直しの線（先に決めた。JOURNAL §167「前向きの記録の決まり」）: 12か月で等金額との差、最大下落
 KEEP_ROWS = 300              # 一覧に残す深さ。持ち続ける幅（240）と、新しく買うときに見る深さ（100）より広く
 
 
@@ -89,8 +91,8 @@ def shortlist(scores: dict[str, np.ndarray], elig: np.ndarray, codes: np.ndarray
     return t.sort_values(AVG if AVG in t else list(o)[0]).reset_index(drop=True)
 
 
-def decide(cfg: dict, end: str | None = None, seeds=SEEDS) -> tuple[pd.DataFrame, dict]:
-    """最後の日（株価が揃っている日）の引け後の一覧と、その情報を返す。"""
+def decide(cfg: dict, end: str | None = None, seeds=SEEDS, since: pd.Timestamp | None = None) -> tuple[pd.DataFrame, dict]:
+    """最後の日（株価が揃っている日）の引け後の一覧と、その情報を返す。since（最初の一覧の日）からの、対象の等金額の月ごとの騰落も入れる（見直しの線のため）。"""
     H, W = S.FINAL.kinds[0][1], S.FINAL.smooth
     d, m = S.build(cfg, horizons=(H,), end=end, fund=S.uses_fund(S.FINAL))
     i, elig = last_full_day(m.seen), S.elig_wide(d, m)
@@ -109,6 +111,8 @@ def decide(cfg: dict, end: str | None = None, seeds=SEEDS) -> tuple[pd.DataFrame
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()),
                 skipped={c: w for c, w in bad.items() if c in set(m.codes[elig[i]])}, spec=asdict(S.FINAL),
                 fixes=[x for x in S._plain(d["fixes"]) if x[2] >= str(m.cal[max(i - 60, 0)].date())])
+    if since is not None and since < day:
+        info["ew"] = [[k, round(v, 6)] for k, v in S._ser(S.ew_monthly(m, elig, str(since.date()), str(day.date())))]
     return t, info
 
 
@@ -270,18 +274,35 @@ def since_start(cfg: dict, cal: pd.DatetimeIndex) -> list[str]:
     return L
 
 
+def review(eq: pd.Series, ew: list | None) -> str:
+    """先に決めた見直しの線に当たっているか。等金額との差は、まるごと終わった月だけで、最初の12か月を足す（始めた月は途中からなので入れない）。"""
+    dd = float((eq / eq.cummax() - 1).min())
+    txt = f"見直しの線（「{AVG}」の口座）: 最大下落 {dd:.1%}（{LINE_DD:.0%} を超えたら知らせる" + ("、**超えました。ユーザーに知らせる**）" if dd < LINE_DD else "）")
+    if ew:
+        base = pd.Series({pd.Period(k[:7], "M"): v for k, v in ew}).iloc[:-1]       # 最後の月は一覧の晩までの途中なので入れない
+        q = (S.monthly(eq).iloc[1:] - base).dropna().iloc[:12]
+        if len(q):
+            x = float(q.sum())
+            txt += f"、対象の等金額との差 {100 * x:+.1f}pt（{q.index[0]}〜{q.index[-1]} の{len(q)}か月。12か月で {100 * LINE_DIFF:.0f}pt より悪ければ止めて調べる" + (
+                "、**線より悪い。止めて調べる**）" if len(q) >= 12 and x < LINE_DIFF else "）")
+    return txt
+
+
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     lists = read_lists(folder)
     if not lists:
         raise SystemExit("一覧が1つもありません")
     first, every = min(lists), RULE.every
-    m = market(cfg, str((first - pd.Timedelta(days=60)).date()), end)
+    m = market(cfg, str((first - pd.Timedelta(days=PAST_DAYS)).date()), end)
     cols = [f"s{s}" for s in SEEDS] + [AVG]
+    gone = sorted({c for t, _ in lists.values() for c in t["code"]} - set(m.codes))
     R = {c: replay(m, lists, c) for c in cols}
     a, nm, px = R[AVG], names(cfg), dict(zip(m.codes, m.c[-1] * m.fac[-1]))
     day = m.cal[-1]
     L = [f"## ゆっくり持つ AI（§167）の前向きの記録（ペーパー、元手100万円）　株価 {day.date()} まで",
          f"最初の晩 {first.date()}、一覧 {len(lists)}回、次の入れ替えの晩 {next_decision(first, day, every)[1].date()}（その次の晩に買う）", ""]
+    if gone:                                                       # 上場廃止の銘柄の列は保存データに残る。消えるのは、保存データを一から作り直したときだけ
+        L += [f"**注意: 一覧にあるのに株価のデータに無い銘柄が {len(gone)}件あります（{' '.join(gone[:20])}）。この銘柄を買った分が計算から消えるので、下の口座の数字は正しくありません。**", ""]
 
     def table(title, rows, buy):
         if not rows:
@@ -303,6 +324,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     if len(e) > 1:
         L.extend(since_start(cfg, e.index))
     newest = max(lists)
+    L.extend(["", review(a["eq"], lists[newest][1].get("ew"))])
     if (day - newest).days <= 6:                                   # 一覧ができてから1週間だけ載せる（古い一覧で売買しないように）
         L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], RULE)])
     L.extend(["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.2%のコストを引いています。"])
@@ -331,7 +353,7 @@ def main(argv=None) -> int:
         print(f"work={work_tonight(ls, day, RULE.every)}\nday={day.date()}")
         return 0
     if a.cmd == "decide":
-        t, info = decide(cfg, a.end)
+        t, info = decide(cfg, a.end, since=min(read_lists(Path(a.book)), default=None))
         if a.end and info["day"] != str(pd.Timestamp(a.end).date()):
             raise SystemExit(f"{a.end} の株価がまだ揃っていません（揃っているのは {info['day']} まで）。一覧は作りません")
         info.update(made_at=pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M JST"), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))

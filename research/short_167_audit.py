@@ -2,6 +2,7 @@
 
   python research/short_167_audit.py seed --set 0 --out out     # 種の組1つ（クラウドで約17分）
   python research/short_167_audit.py table --out out            # 7組をまとめて表にする
+  python research/short_167_audit.py peek --cut 2024-06-28      # 先の情報の点検（途中までのデータで作った特徴量と、全期間のデータで作った特徴量の比べ）
 
 点数の作り方と口座は short_167.py と同じ（同じデータ・同じ種なら「そのまま」の行は続き B と同じ数字になる）。
 """
@@ -29,6 +30,8 @@ AS_IS, NO_ODD, NO_STUCK, BOTH = "そのまま", "起こりえない動きのあ�
 HOLD, REAL = "買いの余力を値幅の上限で押さえられる", "余力の押さえ＋上の2つの両方（実際に注文できる形）"
 LATE, BIG, C30, C300, TEN = "1営業日遅れ", "売買代金の上位500だけ", "元手30万円", "元手300万円", "10銘柄（余力の押さえあり）"
 ORDER = (AS_IS, NO_ODD, NO_STUCK, BOTH, HOLD, REAL, LATE, BIG, C30, C300, TEN)
+PEEK = 0.001                                  # 先の情報の点検で、食い違いの割合がこれを超えたら調べる
+FROZEN, LINE = "2026-12-24", -0.17            # 形を凍結した日と、12か月で等金額との差の線（JOURNAL §167「凍結」）。この日より後の株価だけで読む
 
 
 def moves(m: S.Mkt) -> tuple[np.ndarray, np.ndarray]:
@@ -83,27 +86,47 @@ def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, eve
     for c, _, t1, *_ in d["fixes"]:
         if c in col:
             fixed.setdefault(col[c], []).append(int(m.cal.searchsorted(pd.Timestamp(t1))))
-    rows, trades = [], []
+    rows, trades, months = [], [], {HOLD: [], REAL: []}
     for name, (mk, s, e, r) in forms.items():
         for off in B.OFFS:
             res = S.simulate(mk, s, e, replace(r, offset=off), start, end)
             rows.append(dict(form=name, k=k, offset=off, **S.summary(res, ew, r.capital)))
             if name == AS_IS:
                 trades.append(trade_rows(m, res, op, cl, fixed).assign(offset=off))
+            if name in months:
+                months[name].append(S._ser(S.monthly(res["eq"])))
         log.info("組%d %s: 税引後 %.1f%%", k, name, 100 * np.mean([x["after_tax"] for x in rows[-len(B.OFFS):]]))
     t = pd.concat(trades, ignore_index=True)
     share = lambda q: dict(n=int(len(q)), ret=float(q["ret"].mean()) if len(q) else 0.0, part=float(q["part"].sum() / len(B.OFFS)))  # noqa: E731
     out = dict(k=k, start=start, end=end, rows=rows, all=share(t), odd=share(t[t["odd"]]), fixed=share(t[t["fixed"]]),
                stuck_buy=int(sum(stuck[a, j] for j, a in zip(t["j"], t["i0"]))), stuck_sell=int(sum(stuck[b, j] for j, b in zip(t["j"], t["i1"]))),
-               top=t.sort_values("part", ascending=False).head(60)[["code", "d0", "d1", "buy_raw", "ret", "part", "odd", "fixed"]].round(4).values.tolist(), months=[])
+               top=t.sort_values("part", ascending=False).head(60)[["code", "d0", "d1", "buy_raw", "ret", "part", "odd", "fixed"]].round(4).values.tolist(), months=[], by_month=months, ew=S._ser(ew))
     sp = next(v for n, v in S.indices(cfg, m.cal[(m.cal >= start) & (m.cal <= end)]).items() if n.startswith("S&P500")) if k == 0 else None
     for mon in range(1, 13):                      # §142 と同じ: 始める年の各月の最初の営業日から始める
         a = max(str(m.cal[m.cal >= f"{start[:4]}-{mon:02d}-01"][0].date()), start)
+        if a in [x["start"] for x in out["months"]]:      # 年の途中から始めるとき（前向きの読み）に、同じ日を何度も数えない
+            continue
         row = dict(month=mon, start=a, after_tax=S.summary(S.simulate(m, sc, elig, held, a, end), ew)["after_tax"])
         if sp is not None:
             row.update(nisa=S.cagr(sp.loc[a:]), taxed=B.taxed_once(sp.loc[a:]))
         out["months"].append(row)
     return out
+
+
+def forward(sets: list[dict]) -> str:
+    """凍結した形（JOURNAL §167「凍結」）の前向きの読み: 対象の等金額との差（税の前）。まるごと終わった月だけで、最初の12か月を足す
+    （始めた月は途中からなので入れない。終わりの日は、月の最後の営業日にする）。読むのは HOLD。REAL は先の30営業日を見て「起こりえない動き」を除く形なので、
+    本当の急落まで除くおそれがある。2つの差が大きいときに、株価の誤りを1件ずつ見るために並べる。"""
+    ser = lambda q: pd.Series({k: v for k, v in q}, dtype=float)  # noqa: E731
+    ew = ser(sets[0]["ew"])
+    gap = {f: pd.DataFrame([(ser(x).iloc[1:] - ew).dropna().iloc[:12] for s in sets for x in s["by_month"][f]]) for f in (HOLD, REAL)}
+    q, n = gap[HOLD], gap[HOLD].shape[1]
+    if not n:
+        return "→ 凍結した形の読み方: まるごと終わった月がまだない"
+    x, y = (float(gap[f].sum(axis=1).mean()) for f in (HOLD, REAL))
+    out = "12か月そろうまでは決めない" if n < 12 else "線より悪いので、手動の候補から外す" if x < LINE else "線より悪くない（これだけで S&P500 に勝つとは言わない）"
+    return (f"→ 凍結した形の読み方: 等金額との差 {100 * x:+.1f}pt（{q.columns[0]}〜{q.columns[-1]} の{n}か月、{len(q)}口座の平均、税の前。線は12か月で {100 * LINE:.0f}pt）。{out}。"
+            f"起こりえない動きを除くと {100 * y:+.1f}pt" + ("（1pt より離れているので、株価の誤りかどうかを1件ずつ見る）" if abs(x - y) > 0.01 else ""))
 
 
 def table(sets: list[dict]) -> str:
@@ -138,7 +161,45 @@ def table(sets: list[dict]) -> str:
           f"→ 読み方1・2: 両方を直すと {fall:+.1f}pt。" + ("1.0pt 以上下がった" if fall <= -1.0 else "1.0pt 以上は下がらない"),
           f"→ 読み方（実際に注文できる形）: 税引後 {real:+.1%} 対 S&P500 の NISA {nisa:+.1%}・特定口座 {taxed:+.1%}。"
           + ("NISA の S&P500 も上回る" if real >= nisa else "特定口座の S&P500 は上回るが、NISA の S&P500 には届かない" if real >= taxed else "S株で回しても、特定口座の S&P500 に届かない"),
+          *([forward(sets)] if sets[0]["start"] >= FROZEN else []),
           f"→ 読み方（1営業日遅れ）: {late:+.1%} 対 特定口座の S&P500 {taxed:+.1%}。" + ("決めた朝に必ず注文できる人だけの候補" if late < taxed else "1日遅れても、特定口座の S&P500 は下回らない")]
+    return "\n".join(L)
+
+
+def compare(a: dict, ma: S.Mkt, b: dict, mb: S.Mkt, days: int = 250) -> pd.DataFrame:
+    """a（途中までのデータで作った表）と b（全期間のデータで作った表）を、a の最後の days 営業日で、同じ日・同じ銘柄どうし比べる。値はその日の順位（0〜1）。"""
+    if a["names"] != b["names"] or not (ma.cal == mb.cal[:len(ma.cal)]).all():
+        raise ValueError("特徴量の並びか、暦が違います")
+    to = pd.Index(mb.codes).get_indexer(ma.codes)
+    hi, lo = len(ma.cal), max(len(ma.cal) - days, 0)
+    ka, kb = np.nonzero(a["ii"] >= lo)[0], np.nonzero((b["ii"] >= lo) & (b["ii"] < hi))[0]
+    key = lambda i, j: i.astype("int64") * 100_000 + j  # noqa: E731
+    A, C = pd.Series(ka, index=key(a["ii"][ka], to[a["jj"][ka]])), pd.Series(kb, index=key(b["ii"][kb], b["jj"][kb]))
+    both = A.index.intersection(C.index)
+    x, y = a["X"][A[both].to_numpy()], b["X"][C[both].to_numpy()]
+    miss, d = np.isnan(x) != np.isnan(y), np.nan_to_num(np.abs(x - y))
+    code = np.asarray(mb.codes)[both.to_numpy() % 100_000]
+    t = pd.DataFrame({"feature": a["names"], "filled": 1 - np.isnan(y).mean(axis=0), "diff": (d > 1e-3).mean(axis=0), "miss": miss.mean(axis=0), "max": d.max(axis=0),
+                      "codes": [len(set(code[(d[:, k] > 1e-3) | miss[:, k]])) for k in range(d.shape[1])]})
+    t.attrs = dict(rows=len(both), only_a=len(A) - len(both), only_b=len(C) - len(both), first=str(ma.cal[lo].date()), last=str(ma.cal[-1].date()))
+    return t
+
+
+def peek(cfg: dict, cut: str, days: int = 250) -> str:
+    """先の情報の点検の表と、特徴量ごとの、値のある割合（年ごと）。"""
+    a, ma = S.build(cfg, horizons=(B.H,), end=cut, events=True, fund=False)
+    b, mb = S.build(cfg, horizons=(B.H,), events=True, fund=False)
+    t = compare(a, ma, b, mb, days)
+    q = t.attrs
+    L = [f"{cut} までのデータだけで作った表と、全期間のデータで作った表。{q['first']}〜{q['last']}、両方にある行 {q['rows']:,}（片方だけ {q['only_a']}・{q['only_b']}）", "",
+         "| 特徴量 | 値のある割合 | 違う割合 | 欠けの食い違い | 最大の差 | 違う銘柄 |", "|---|---|---|---|---|---|"]
+    L += [f"| {r.feature} | {r.filled:.1%} | {r.diff:.4%} | {r.miss:.4%} | {r.max:.4f} | {r.codes} |" for r in t.itertuples()]
+    over = t[(t["diff"] > PEEK) | (t["miss"] > PEEK)]["feature"].tolist()
+    L += ["", f"→ 読み方1: 違う割合か欠けの食い違いが {PEEK:.1%} を超えた特徴量: " + ("・".join(over) if over else "なし"), "", "値のある割合（年ごと、全期間の表）", ""]
+    ev = [k for k, n in enumerate(b["names"]) if n.startswith(("earn_", "ev_"))]
+    yr = mb.cal.year.to_numpy()[b["ii"]]
+    c = pd.DataFrame({b["names"][k]: pd.Series(~np.isnan(b["X"][:, k])).groupby(yr).mean() for k in ev})
+    L += ["| 年 | " + " | ".join(c.columns) + " |", "|---" * (len(ev) + 1) + "|"] + [f"| {y} | " + " | ".join(f"{v:.0%}" for v in row) + " |" for y, row in zip(c.index, c.to_numpy())]
     return "\n".join(L)
 
 
@@ -148,7 +209,8 @@ def main(argv=None) -> int:
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["seed", "table"])
+    p.add_argument("cmd", choices=["seed", "table", "peek"])
+    p.add_argument("--cut", default="2024-06-28")
     p.add_argument("--set", type=int, default=0, dest="k")
     p.add_argument("--out", default="out")
     p.add_argument("--start", default=B.START)
@@ -164,6 +226,9 @@ def main(argv=None) -> int:
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
+    if a.cmd == "peek":
+        print("=====167PEEK=====\n" + peek(cfg, a.cut) + "\n=====167PEEK=====")
+        return 0
     end = a.end or json.loads((cfg["data"]["db_path"].parent / "stop_seeds.json").read_text())["end"]
     (out / f"audit{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, end, not a.no_events), ensure_ascii=False))
     return 0

@@ -61,3 +61,39 @@ def test_reading_follows_the_lines_written_before_the_run():
 
 def test_audit_uses_the_same_rule_as_the_main_row():
     assert A.RULE == B.FORMS[B.MAIN]
+
+
+def test_forward_reading_of_the_frozen_form():
+    """凍結した形の読み: 始めた月を除き、12か月そろってから線と比べる。先を見て除く形は並べるだけ。"""
+    def sets(n, gap, odd=0.0):
+        mon = [str(p) for p in pd.period_range("2026-12", periods=n + 1, freq="M")]
+        hold, real = [[k, 0.01 + gap / 12] for k in mon], [[k, 0.01 + (gap + odd) / 12] for k in mon]
+        hold[0][1] = real[0][1] = -0.5                                                  # 始めた月（途中から）は数えない
+        out = _sets(.21, .2)
+        for s in out:
+            s.update(start="2026-12-24", end="2027-12-30", ew=[[k, 0.01] for k in mon], by_month={A.HOLD: [hold, hold], A.REAL: [real, real]})
+        return out
+    bad = A.table(sets(12, -0.18))
+    assert "等金額との差 -18.0pt（2027-01〜2027-12 の12か月、4口座の平均" in bad and "手動の候補から外す" in bad and "1件ずつ見る" not in bad
+    assert "線より悪くない" in A.table(sets(14, -0.10)) and "2027-01〜2027-12" in A.table(sets(14, -0.10))
+    assert "12か月そろうまでは決めない" in A.table(sets(6, -0.30)) and "まるごと終わった月がまだない" in A.table(sets(0, 0.0))
+    assert "1件ずつ見る" in A.table(sets(12, 0.02, odd=0.05))
+    assert "凍結した形の読み方" not in A.table(_sets(.21, .2))                               # 過去の監査の表は変わらない
+
+
+def test_compare_finds_values_that_change_when_later_data_arrive():
+    """先の情報の点検: 後のデータが入ると変わる値と、欠けの食い違いを見つける。同じなら0。"""
+    m, short = _mkt(np.full((6, 3), 1000.0)), _mkt(np.full((4, 3), 1000.0))
+    ii, jj = (q.ravel() for q in np.mgrid[0:6, 0:3])
+    X = np.column_stack([(jj + 1) / 3, (ii % 2) / 2.0]).astype("float32")
+    full = dict(X=X, names=["a", "earn_age"], ii=ii, jj=jj)
+    k = ii < 4
+    cut = dict(X=X[k].copy(), names=["a", "earn_age"], ii=ii[k], jj=jj[k])
+    t = A.compare(cut, short, full, m, days=2)
+    assert t.attrs["rows"] == 6 and (t[["diff", "miss", "codes"]].to_numpy() == 0).all()
+    cut["X"][-1, 1] += 0.2                                  # 最後の日の1銘柄だけ値が違う
+    cut["X"][-2, 0] = np.nan                                # 別の1銘柄は、途中までのデータでは値が無い
+    cut["X"][0, 0] = 9.0                                    # 比べる期間より前は見ない
+    t = A.compare(cut, short, full, m, days=2).set_index("feature")
+    assert abs(t.at["earn_age", "diff"] - 1 / 6) < 1e-9 and t.at["earn_age", "miss"] == 0 and t.at["earn_age", "codes"] == 1
+    assert t.at["a", "diff"] == 0 and abs(t.at["a", "miss"] - 1 / 6) < 1e-9 and t.at["a", "codes"] == 1

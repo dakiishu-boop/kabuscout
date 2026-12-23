@@ -828,6 +828,72 @@ def kuji0() -> None:
                            top={k: int(v) for k, v in z.index.get_level_values(1).value_counts().head(15).items()}))
 
 
+MEG = pd.to_datetime(["2009-09-25", "2009-09-28"])  # 2270 の大きすぎる利益の行のシグナル日
+
+
+def m2270(seed: int) -> None:
+    """2270 の 2009-09-25・09-28 の行を、AI（種 seed。種42 はくじ引き5本も）が買ったか。買っていれば、その行を除いたときの年率と最大下落も出す。
+    除き方は2つ。drop: 行ごと候補から外す（くじ引きは、その日から先の引き方も変わる）。nofill: 選ばれても約定しなかったことにする（引き方は変わらない）。
+    予測は学習し直さない（学習に入った 2270 の行の影響は、ここでは見ない）。"""
+    cfg = load_config()
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=dict(learner.model_params(cfg), random_state=seed))
+    pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
+    near = (pr["code"] == "2270") & pr["date"].between("2009-08-15", "2009-11-15")
+    bad = (pr["code"] == "2270") & pr["date"].isin(MEG)
+    rank = pr[pr["date"].isin(MEG)].groupby("date")["prob"].rank(ascending=False, method="min")
+    out("M_ROWS", dict(seed=seed, n_bad=int(bad.sum()), rows=pr.loc[near, ["date", "strategies", "prob", "close", "entry", "ret", "exit_days"]].assign(
+        prob_rank=rank.reindex(pr.index[near])).astype(str).to_dict("records"), candidates={str(d.date()): int((pr["date"] == d).sum()) for d in MEG}))
+    proxy = cfg["universe"]["market_proxy"]
+    m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna().index
+    cal = m[m >= pr["date"].min()]
+    held, ns = _logged()
+    cost = cfg["research"]["cost"]
+    arms = {"そのまま": pr, "drop": pr[~bad], "nofill": pr.assign(_nofill=bad)}
+    for who, kw in [("AI", dict(pick="ai"))] + ([(f"くじ{i}", dict(pick="random", seed=i)) for i in range(5)] if seed == 42 else []):
+        for arm, x in arms.items():
+            held.clear()
+            r = ns["simulate"](x, cal, cfg, **kw)
+            eq, st = r["equity"], backtest._stats(r["equity"], r["trades"])
+            got = []
+            for d, code, n, entry, exit_i, exit_px in held:
+                if code == "2270" and pd.Timestamp("2009-08-15") <= d <= pd.Timestamp("2009-11-30"):
+                    sig = cal[cal.get_loc(d) - 1]
+                    e0 = float(eq[sig])
+                    pnl = n * (exit_px * (1 - cost / 2) - entry * (1 + cost / 2))
+                    got.append(dict(signal=str(sig.date()), bad=bool(sig in MEG), entry=str(d.date()), exit=str(cal[exit_i].date()), shares=n, entry_px=entry, exit_px=exit_px,
+                                    pnl=pnl, equity_before=e0))
+            out("M", dict(seed=seed, who=who, arm=arm, bought=sum(g["bad"] for g in got), held=got, cagr=st["cagr"], max_dd=st["max_dd"], trades=st["trades"], final=float(eq.iloc[-1]),
+                          max_day=[str(eq.pct_change().abs().idxmax().date()), float(eq.pct_change().abs().max())]))
+
+
+def px2270() -> None:
+    """2270 の 2009-09-15〜10-15 の生の株価・出来高と、分割の記録、その間のシグナルの行。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    fs = ("open", "high", "low", "close", "volume")
+    raw = {f: store._raw(f) for f in fs}
+    if "2270" not in raw["close"]:
+        raise SystemExit("2270 の列が無い")
+    z = pd.DataFrame({f: raw[f]["2270"] for f in fs})
+    cl = store.load(codes=["2270"])["close"]["2270"]
+    w = z.loc["2009-09-15":"2009-10-15"]
+    print(w.assign(cleaned_close=cl.reindex(w.index)).to_string(), flush=True)
+    out("PX_BARS", {str(i.date()): [None if pd.isna(v) else float(v) for v in r] + [None if pd.isna(cl.get(i, np.nan)) else float(cl[i])] for i, r in zip(w.index, w.to_numpy())})
+    sp = store._raw("splits")
+    ev = sp["2270"].dropna() if "2270" in sp else pd.Series(dtype=float)
+    dv = store._raw("dividends")
+    c = z["close"].dropna()
+    r_ = c / c.shift(1)
+    out("PX_META", dict(first=str(c.index[0].date()), last=str(c.index[-1].date()), bars=len(c), splits={str(i.date()): float(v) for i, v in ev.items() if v not in (0, 1)},
+                        dividends_2009={str(i.date()): float(v) for i, v in dv["2270"].dropna().loc["2009":"2010"].items() if v} if "2270" in dv else None,
+                        big_moves={str(i.date()): float(v) for i, v in r_[(r_ > 1.5) | (r_ < 0.67)].items()},
+                        gaps={str(a.date()): str(b.date()) for a, b in zip(c.index[:-1], c.index[1:]) if (b - a).days > 10}))
+    pl = pool_of(cfg, "asis")
+    k = pl[(pl["code"] == "2270") & pl["date"].between("2009-08-15", "2009-11-15")]
+    out("PX_ROWS", k[[x for x in ("date", "strategies", "close", "entry", "ret", "exit_days", "px_actual", "complete") if x in k]].astype(str).to_dict("records"))
+
+
 def b2() -> None:
     """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
     cfg = load_config()
@@ -992,6 +1058,10 @@ if __name__ == "__main__":
         fclose()
     elif a[0] == "hold":
         hold(int(a[1]), len(a) > 2 and a[2] == "hyp")
+    elif a[0] == "m2270":
+        m2270(int(a[1]))
+    elif a[0] == "px2270":
+        px2270()
     elif a[0] == "kuji0":
         kuji0()
     elif a[0] == "b2":

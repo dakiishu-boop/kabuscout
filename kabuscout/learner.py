@@ -77,6 +77,9 @@ def forward_paths(o, h, l, c, ti, ci, H: int, fac=None) -> dict:
     return out
 
 
+SLIP_MAX = 0.10  # 1ティックが約定値のこの割合を超えたら、分割の倍率が壊れているとみなす（§156。ふつうの行は最大でも約1.4%）
+
+
 def outcomes(p: dict, atr: np.ndarray, k_tp: float, k_sl: float, H: int, stop: str = "intraday"):
     """トリプルバリア法: 利確(+k_tp×ATR)・損切(-k_sl×ATR)・H日経過のどれが先か。
     同じ日に両方に触れたら保守的に損切扱い。2日目以降に窓を開けて超えたら寄付きで約定。
@@ -90,7 +93,11 @@ def outcomes(p: dict, atr: np.ndarray, k_tp: float, k_sl: float, H: int, stop: s
     fac = p.get("fac")
     fac = np.ones(n) if fac is None else np.nan_to_num(np.asarray(fac, dtype="float64"), nan=1.0)
     # 呼値は「その日の実際の株価」で決まる（分割調整後の株価は、後で分割した銘柄では実際より低い）
-    slip = tick_size(np.nan_to_num(entry, nan=1000.0) * fac) / fac
+    px = np.nan_to_num(entry, nan=1000.0)
+    slip = tick_size(px * fac) / fac
+    # 上場廃止に伴う極端な併合（例: 31万株→1株）は、比だけが入って株価は調整されないことがあり、1ティックが約定値の何百倍にもなる。
+    # その行だけ倍率を使わず、1 として計算する（§156）
+    slip = np.where(slip > SLIP_MAX * px, tick_size(px), slip)
     done = np.zeros(n, bool)
     lab = np.zeros(n, dtype="int8")
     exit_px = np.full(n, np.nan)

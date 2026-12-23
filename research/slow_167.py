@@ -688,6 +688,7 @@ def grid(m: Mkt, scores: dict[int, np.ndarray], elig: np.ndarray, r: Rule, start
 @dataclass
 class Spec:
     kinds: tuple = (("rank", 60),)    # 学ぶ答え（label の種類, 営業日）。2つ以上なら、日ごとの順位の平均
+    cols: list | None = None          # 使う特徴量（None は表にある全部）
     every: int = 10                   # 学習日の間引き
     params: dict | None = None        # モデルの設定（None は autotrade.model の既定）
     members: int = 1                  # 1つの種の中で平均するモデルの数
@@ -703,7 +704,8 @@ def score(d: dict, m: Mkt, spec: Spec, seed: int, y0: int, y1: int, labels: dict
     for kind, H in spec.kinds:
         y = labels[kind, H] if labels and (kind, H) in labels else label(d, kind, H, m.sector)
         for q in range(spec.members):
-            parts.append(to_wide(d, walk_forward(d, m, y, H, y0, y1, seed + 100 * q, spec.every, None, spec.params), m))
+            sd = seed + 7 * q             # 学習日のずらしは「種 ÷ every の余り」なので、7ずつずらすと3つのモデルの学習日が重ならない
+            parts.append(to_wide(d, walk_forward(d, m, y, H, y0, y1, sd, spec.every, spec.cols, spec.params), m))
     p = parts[0] if len(parts) == 1 else rank_mean(parts)
     return smooth(p, spec.smooth) if spec.smooth else p
 
@@ -788,14 +790,14 @@ def judge_seed(cfg: dict, spec: Spec, seed: int, start: str, end: str | None, ex
     return out
 
 
-def kabuscout_ai(path: Path, start: str) -> dict:
-    """今の kabuscout の AI（本番の stop_seeds.json の種7つ、往復0.2%）の start 以降の年率。税引き後は backtest.after_tax。"""
+def kabuscout_ai(path: Path, start: str, end: str) -> dict:
+    """今の kabuscout の AI（本番の stop_seeds.json の種7つ、往復0.2%）の start〜end の年率。税引き後は backtest.after_tax。"""
     import json
 
     from kabuscout.backtest import after_tax
     d = json.loads(path.read_text())
     eq = {k: pd.Series({pd.Timestamp(a): float(b) for a, b in v}) for k, v in d["curves"].items()}
-    eq = {k: v[v.index >= pd.Timestamp(start)] for k, v in eq.items()}
+    eq = {k: v[(v.index >= pd.Timestamp(start)) & (v.index <= pd.Timestamp(end))] for k, v in eq.items()}
     return dict(end=d["end"], created=d["created"], pool_version=d["pool_version"], pre=[cagr(v) for v in eq.values()], post=[after_tax(v) for v in eq.values()],
                 dd=[float((v / v.cummax() - 1).min()) for v in eq.values()])
 
@@ -885,7 +887,7 @@ def main(argv=None) -> int:
         end = o.end or json.loads(ss.read_text())["end"]
         r = judge_seed(cfg, FINAL, o.seed, o.start, end, extras=o.seed == 0, lottery=o.lottery)
         if o.seed == 0:
-            r["ai"] = kabuscout_ai(ss, o.start)
+            r["ai"] = kabuscout_ai(ss, o.start, end)
         (out / f"seed{o.seed}.json").write_text(json.dumps(r, ensure_ascii=False))
         log.info("種 %d: %d通り", o.seed, len(r["rows"]))
     else:

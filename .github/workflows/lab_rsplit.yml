@@ -21,16 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51279417046", cmd: "ratio"}
-          - {key: "51279417046", cmd: "fclose"}
-          - {key: "51279417046", cmd: "kuji0"}
-          - {key: "51279417046", cmd: "hold 42 hyp"}
-          - {key: "51279417046", cmd: "hold 43 hyp"}
-          - {key: "51279417046", cmd: "hold 44 hyp"}
-          - {key: "51279417046", cmd: "hold 45 hyp"}
-          - {key: "51279417046", cmd: "hold 46 hyp"}
-          - {key: "51279417046", cmd: "hold 47 hyp"}
-          - {key: "51279417046", cmd: "hold 48 hyp"}
+          - {key: "51279417046", cmd: "jumps"}
+          - {key: "51279417046", cmd: "px2270"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 75

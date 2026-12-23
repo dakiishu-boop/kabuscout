@@ -899,6 +899,88 @@ def px2270() -> None:
     out("PX_ROWS", k[[x for x in ("date", "strategies", "close", "entry", "ret", "exit_days", "px_actual", "complete") if x in k]].astype(str).to_dict("records"))
 
 
+JUMP = 3.0  # 1日（値のある前の足との比）でこの倍以上、またはこの逆数以下
+
+
+def _steps(c: pd.DataFrame) -> pd.DataFrame:
+    """銘柄ごとに、値のある前の足との比が JUMP 倍以上・1/JUMP 以下の足。前の足の日付も付ける。"""
+    rows = []
+    for k in c.columns:
+        x = c[k].dropna()
+        x = x[x > 0]
+        if len(x) < 2:
+            continue
+        r = x.to_numpy()[1:] / x.to_numpy()[:-1]
+        for j in np.flatnonzero((r >= JUMP) | (r <= 1 / JUMP)):
+            rows.append(dict(code=k, date=x.index[j + 1], prev_date=x.index[j], prev=float(x.iloc[j]), close=float(x.iloc[j + 1]), ratio=float(r[j])))
+    return pd.DataFrame(rows, columns=["code", "date", "prev_date", "prev", "close", "ratio"])
+
+
+def _stocks(store: PriceStore) -> list[str]:
+    import pyarrow.parquet as pq
+    return [c for c in pq.read_schema(store._path("close")).names if not c.startswith(("^", "__")) and c.lower() not in ("date", "index")]
+
+
+def _cross(rows: pd.DataFrame, ev: pd.DataFrame, idx: pd.DatetimeIndex, last: np.ndarray) -> np.ndarray:
+    """各行の約定の足（シグナルの次の足）の後から last 本目までの間に段差がかかるか。約定の足そのものの段差は、約定値が段差の後なので数えない。"""
+    ti = idx.get_indexer(rows["date"])
+    hit = np.zeros(len(rows), bool)
+    code = rows["code"].to_numpy()
+    for k, g in ev.groupby("code"):
+        m = np.flatnonzero(code == k)
+        for j in idx.get_indexer(g["date"]):
+            hit[m] |= (ti[m] >= 0) & (j > ti[m] + 1) & (j <= ti[m] + last[m])
+    return hit
+
+
+def jumps() -> None:
+    """1日で3倍以上・3分の1以下に動いた足を、保存した終値の全部の銘柄で数え、前後の値・出来高・分割の記録を並べる。
+    どれが誤りかは、ここでは決めない（材料だけ）。続けて、その段差をまたぐ行が、学び直しの行・売買ルールの研究の表に何行あるかを数える。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    codes = _stocks(store)
+    raw = store.load(codes=codes, clean=False, drop_closed=True)
+    cl = store.load(codes=codes)
+    ev, evc = _steps(raw["close"]), _steps(cl["close"])
+    sp = store._raw("splits")
+    fac = store.split_factor(raw["close"].index, codes)
+    n_valid = raw["close"].notna().sum()
+    out("J_COUNT", dict(codes=int((n_valid > 0).sum()), bars=int(n_valid.sum()), raw=len(ev), raw_codes=int(ev["code"].nunique()), clean=len(evc), clean_codes=int(evc["code"].nunique()),
+                        by_year={str(k): int(v) for k, v in ev["date"].dt.year.value_counts().sort_index().items()},
+                        by_year_clean={str(k): int(v) for k, v in evc["date"].dt.year.value_counts().sort_index().items()}))
+    keyc = set(zip(evc["code"], evc["date"]))
+    for r in ev.sort_values(["code", "date"]).itertuples():
+        x = raw["close"][r.code].dropna()
+        j = x.index.get_loc(r.date)
+        bf, af = x.iloc[max(0, j - 20):j], x.iloc[j:j + 20]
+        s_ = sp[r.code].dropna() if r.code in sp else pd.Series(dtype=float)
+        s_ = s_[(s_ != 0) & (s_ != 1)]
+        near = s_[(s_.index >= r.prev_date - pd.Timedelta(days=15)) & (s_.index <= r.date + pd.Timedelta(days=15))]
+        f = float(fac.at[r.prev_date, r.code])
+        out("J", dict(code=r.code, prev_date=str(r.prev_date.date()), date=str(r.date.date()), gap=int((r.date - r.prev_date).days), prev=r.prev, close=r.close, ratio=round(r.ratio, 5),
+                      actual_prev=r.prev * f, open=float(raw["open"].at[r.date, r.code]), high=float(raw["high"].at[r.date, r.code]), low=float(raw["low"].at[r.date, r.code]),
+                      vol_prev=float(raw["volume"].at[r.prev_date, r.code]), vol=float(raw["volume"].at[r.date, r.code]),
+                      level=round(float(af.median() / bf.median()), 5), n_before=j, n_after=len(x) - j, splits={str(i.date()): float(v) for i, v in near.items()}, in_clean=(r.code, r.date) in keyc))
+    for r in evc.itertuples():
+        out("J_CLEAN", dict(code=r.code, prev_date=str(r.prev_date.date()), date=str(r.date.date()), prev=r.prev, close=r.close, ratio=round(r.ratio, 5)))
+    # 段差をまたぐ行の数（掃除した後の終値の段差。ラベルはこちらで計算されるため）
+    pl = pool_of(cfg, "asis")
+    idx = cl["close"].index
+    pc = pl[pl["complete"]].reset_index(drop=True)
+    h = _cross(pc, evc, idx, pc["exit_days"].fillna(cfg["labeling"]["horizon_days"]).to_numpy("float64"))
+    h30 = _cross(pl, evc, idx, np.full(len(pl), float(max(cfg["research"]["plan_grid"]["horizon_days"]))))
+    ds = pipeline.dataset(cfg, pl)
+    d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
+    d = d[d["complete_plan"]].reset_index(drop=True)
+    t = _cross(d, evc, idx, d["exit_plan"].to_numpy("float64"))
+    out("J_ROWS", dict(pool=len(pl), pool_cross_own=int(h.sum()), pool_cross_max=int(h30.sum()), train=len(d), train_cross=int(t.sum()), train_mean=float(d["ret_plan"].mean()), train_mean_wo=float(d.loc[~t, "ret_plan"].mean()),
+                       years={str(k): int(v) for k, v in d.loc[t, "date"].dt.year.value_counts().sort_index().items()}))
+    for r in d[t].sort_values("ret_plan", ascending=False).itertuples():
+        out("J_TRAIN", dict(code=r.code, date=str(r.date.date()), strategies=r.strategies, ret=round(float(r.ret_plan), 4), exit=int(r.exit_plan)))
+    big = d[(d["ret_plan"] > 1) & ~t]
+    out("J_BIG_OTHER", dict(n=len(big), rows=big[["date", "code", "ret_plan"]].astype(str).to_dict("records")[:40]))
+
+
 def b2() -> None:
     """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
     cfg = load_config()
@@ -1067,6 +1149,8 @@ if __name__ == "__main__":
         m2270(int(a[1]))
     elif a[0] == "px2270":
         px2270()
+    elif a[0] == "jumps":
+        jumps()
     elif a[0] == "kuji0":
         kuji0()
     elif a[0] == "b2":

@@ -1,0 +1,44 @@
+# 研究用（作業ブランチだけ・読むだけ）。§157: 夕方の daily のキャッシュと、同じ日の「処理済み」の daily のキャッシュの中身を比べる。
+# キャッシュの保存・削除、バックアップ、通知、Webページの公開はしない。
+name: lab-cachediff
+
+on:
+  push:
+    branches: ["claude/project-thread-khwydf"]
+    paths: [".github/workflows/lab_cachediff.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  diff:
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        include:
+          - {day: "12-22", a: "51003616826-shadow", b: "51055258784"}
+          - {day: "12-21", a: "50754176842", b: "50798738256"}
+          - {day: "12-18", a: "50250990279-shadow", b: "50293505393"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install pandas==2.3.3 numpy==2.0.2 pyarrow==21.0.0
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.a }}", fail-on-cache-miss: true}
+      - run: python -m kabuscout.cache_save mark --mark "$RUNNER_TEMP/mark.json" && mv data "$RUNNER_TEMP/a"
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.b }}", fail-on-cache-miss: true}
+      - name: 新しい判定（保存するか）
+        run: python -m kabuscout.cache_save check --mark "$RUNNER_TEMP/mark.json"
+      - name: 中身の違い
+        run: python research/cache_diff_157.py "$RUNNER_TEMP/a" data

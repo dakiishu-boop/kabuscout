@@ -3,6 +3,7 @@
   python research/slow_book.py decide --out out                             # 点数を付けて、その晩の一覧を1つ書き出す（クラウドで約6分）
   python research/slow_book.py report --book research/slow_book --out out   # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す（約1分）
   python research/slow_book.py due --book research/slow_book                # 今夜することがあるか（ワークフロー用）
+  python research/slow_book.py div --book research/slow_book --end 2026-12-23    # その晩の一覧の銘柄の、配当利回りを書き出す（最初の一覧には列が無いので）
 
 決まり（docs/JOURNAL.md §167「前向きの記録」）:
 - 一覧は、決めた晩のものを後から書き換えない（1つの晩に1ファイル）。口座は、一覧と株価から毎回計算し直す。
@@ -91,6 +92,15 @@ def shortlist(scores: dict[str, np.ndarray], elig: np.ndarray, codes: np.ndarray
     return t.sort_values(AVG if AVG in t else list(o)[0]).reset_index(drop=True)
 
 
+def yields(m: S.Mkt, i: int, codes) -> np.ndarray:
+    """i 日目の晩に見えている、直近250営業日の配当 ÷ 終値（%）。特徴量 div_yield と同じ作り方。成績がこの列に年4pt ほど頼っている（§167 の確かめ9）ので、
+    一覧に残して、後から直されていないかを見る（dividend_check）。割合なので、後の株式分割では変わらない。"""
+    at = pd.Index(m.codes).get_indexer(codes)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        y = 100 * m.div[max(i - 249, 0):i + 1].sum(axis=0) / m.c[i]
+    return np.where(at >= 0, y[at], np.nan).round(4)
+
+
 def decide(cfg: dict, end: str | None = None, seeds=SEEDS, since: pd.Timestamp | None = None) -> tuple[pd.DataFrame, dict]:
     """最後の日（株価が揃っている日）の引け後の一覧と、その情報を返す。since（最初の一覧の日）からの、対象の等金額の月ごとの騰落も入れる（見直しの線のため）。"""
     H, W = S.FINAL.kinds[0][1], S.FINAL.smooth
@@ -108,6 +118,7 @@ def decide(cfg: dict, end: str | None = None, seeds=SEEDS, since: pd.Timestamp |
     nm, px = names(cfg), dict(zip(m.codes, m.c[i] * m.fac[i]))
     t.insert(1, "name", [nm.get(c, "") for c in t["code"]])
     t.insert(2, "close", [round(float(px[c]), 1) for c in t["code"]])
+    t.insert(3, "div", yields(m, i, t["code"]))
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()),
                 skipped={c: w for c, w in bad.items() if c in set(m.codes[elig[i]])}, spec=asdict(S.FINAL),
                 fixes=[x for x in S._plain(d["fixes"]) if x[2] >= str(m.cal[max(i - 60, 0)].date())])
@@ -131,7 +142,10 @@ def read_lists(folder: Path) -> dict[pd.Timestamp, tuple[pd.DataFrame, dict]]:
     for p in sorted(Path(folder).glob("20??-??-??.csv")):
         head, body = p.read_text(encoding="utf-8").split("\n", 1)
         import io
-        out[pd.Timestamp(p.stem)] = (pd.read_csv(io.StringIO(body), dtype={"code": str}), json.loads(head.lstrip("# ")))
+        t, side = pd.read_csv(io.StringIO(body), dtype={"code": str}), p.with_name(f"div_{p.name}")
+        if "div" not in t and side.exists():                       # 最初の一覧には配当利回りの列が無い。同じデータから後で取り出した値を、別のファイルに置いてある
+            t = t.merge(pd.read_csv(side, dtype={"code": str}, comment="#"), on="code", how="left")
+        out[pd.Timestamp(p.stem)] = (t, json.loads(head.lstrip("# ")))
     return out
 
 
@@ -288,6 +302,20 @@ def review(eq: pd.Series, ew: list | None) -> str:
     return txt
 
 
+def dividend_check(m: S.Mkt, lists: dict, rel: float = 0.01) -> list[str]:
+    """一覧の晩に見えていた配当利回りと、今のデータで作り直した値が 1% 以上違う銘柄（§167 の確かめ9 の読み方2）。"""
+    L = []
+    for day, (t, _) in lists.items():
+        i = int(m.cal.searchsorted(day))
+        if "div" not in t or i >= len(m.cal):
+            continue
+        a, b = t["div"].to_numpy(float), yields(m, i, t["code"])
+        bad = np.nonzero(np.abs(np.nan_to_num(a) - np.nan_to_num(b)) > rel * np.maximum(np.abs(np.nan_to_num(a)), np.abs(np.nan_to_num(b))) + 1e-3)[0]
+        some = "、".join(f"{t['code'].iloc[k]} {a[k]:.2f}%→{b[k]:.2f}%" for k in bad[:15])
+        L.append(f"配当の値の点検: {day.date()} の晩の一覧 {len(t)}件のうち、配当利回りが後から 1% 以上変わったもの {len(bad)}件" + (f"（{some}{' ほか' if len(bad) > 15 else ''}）" if len(bad) else ""))
+    return L
+
+
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     lists = read_lists(folder)
     if not lists:
@@ -324,7 +352,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     if len(e) > 1:
         L.extend(since_start(cfg, e.index))
     newest = max(lists)
-    L.extend(["", review(a["eq"], lists[newest][1].get("ew"))])
+    L.extend(["", review(a["eq"], lists[newest][1].get("ew")), "", *dividend_check(m, lists)])
     if (day - newest).days <= 6:                                   # 一覧ができてから1週間だけ載せる（古い一覧で売買しないように）
         L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], RULE)])
     L.extend(["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.2%のコストを引いています。"])
@@ -338,7 +366,7 @@ def main(argv=None) -> int:
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["decide", "report", "due"])
+    p.add_argument("cmd", choices=["decide", "report", "due", "div"])
     p.add_argument("--book", default=str(ROOT / "research" / "slow_book"))
     p.add_argument("--out", default="out")
     p.add_argument("--end", default=None)
@@ -351,6 +379,14 @@ def main(argv=None) -> int:
         day = pd.Timestamp(a.end) if a.end else night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
         ls = read_lists(Path(a.book))
         print(f"work={work_tonight(ls, day, RULE.every)}\nday={day.date()}")
+        return 0
+    if a.cmd == "div":
+        day = pd.Timestamp(a.end)
+        m = market(cfg, str((day - pd.Timedelta(days=PAST_DAYS)).date()), a.end)
+        if m.cal[-1] != day:
+            raise SystemExit(f"{a.end} の株価がありません（{m.cal[-1].date()} まで）")
+        t = read_lists(Path(a.book))[day][0][["code"]]
+        print(f"=====SLOWDIV {a.end}=====\n" + t.assign(div=yields(m, len(m.cal) - 1, t["code"])).to_csv(index=False) + "=====END=====")
         return 0
     if a.cmd == "decide":
         t, info = decide(cfg, a.end, since=min(read_lists(Path(a.book)), default=None))

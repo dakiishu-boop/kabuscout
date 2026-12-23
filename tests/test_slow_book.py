@@ -215,3 +215,36 @@ def test_report_warns_when_a_listed_stock_has_no_prices(tmp_path, monkeypatch):
     p.write_text(p.read_text(encoding="utf-8").replace(f"\n{t['code'][0]},", "\n9999,"), encoding="utf-8")
     txt = B.report({}, tmp_path)
     assert "株価のデータに無い銘柄が 1件" in txt and "9999" in txt.split("| 口座 |")[0]
+
+
+def test_dividend_yield_is_kept_with_the_list_and_checked_later(tmp_path, monkeypatch, capsys):
+    """一覧に残す配当利回りは特徴量と同じ値で、後から配当が直された銘柄だけを知らせる。株式分割では知らせない。最初の一覧（列が無い）は別のファイルから読む。"""
+    _, _, m, score, elig = _market(T=300, seed=4)
+    m.cal = pd.bdate_range(end="2026-12-23", periods=281).append(pd.bdate_range("2026-12-24", periods=19))
+    rng = np.random.default_rng(0)
+    m.div = np.where(rng.random(m.c.shape) < 0.01, np.round(m.c * 0.012, 2), 0.0)
+    i = 280
+    feature = pd.DataFrame(m.div).rolling(250, min_periods=1).sum().to_numpy()[i] / m.c[i]
+    y = B.yields(m, i, m.codes)
+    np.testing.assert_allclose(y, 100 * feature, atol=1e-4)
+    assert (y > 0).sum() > 10 and np.isnan(B.yields(m, i, ["無い銘柄"])).all()
+    t = B.shortlist({"s0": score[i], B.AVG: -score[i]}, elig[i], m.codes)
+    t.insert(1, "div", B.yields(m, i, t["code"]))
+    lists = {m.cal[i]: (t, {})}
+    assert B.dividend_check(m, lists) == [f"配当の値の点検: {m.cal[i].date()} の晩の一覧 {len(t)}件のうち、配当利回りが後から 1% 以上変わったもの 0件"]
+    col = {c: j for j, c in enumerate(m.codes)}
+    paid = [c for c, v in zip(t["code"], t["div"]) if v > 0]
+    a, b = col[paid[0]], col[paid[1]]
+    m.div[:i + 1, a] *= 1.05                                       # 後から額が直された
+    m.div[:, b], m.c[:, b] = m.div[:, b] / 3, m.c[:, b] / 3          # 後で3分割された（割合は同じ）
+    out = B.dividend_check(m, lists)
+    assert len(out) == 1 and "1% 以上変わったもの 1件" in out[0] and paid[0] in out[0] and paid[1] not in out[0]
+    p = B.write_list(t.drop(columns="div"), dict(day="2026-12-23"), tmp_path)
+    assert "div" not in B.read_lists(tmp_path)[pd.Timestamp("2026-12-23")][0]
+    monkeypatch.setattr(B, "market", lambda *k: _cut(m, i + 1))
+    B.main(["div", "--book", str(tmp_path), "--end", "2026-12-23"])
+    body = capsys.readouterr().out.split("=====SLOWDIV 2026-12-23=====\n")[1].split("=====END")[0]
+    p.with_name("div_2026-12-23.csv").write_text("# 出どころ\n" + body, encoding="utf-8")
+    back = B.read_lists(tmp_path)
+    assert list(back) == [pd.Timestamp("2026-12-23")] and back[pd.Timestamp("2026-12-23")][0]["code"].tolist() == t["code"].tolist()
+    assert "変わったもの 0件" in B.dividend_check(m, back)[0]

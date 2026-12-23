@@ -8,6 +8,7 @@
   python research/reverse_split_156.py checkprod FILE           # 直す前（この枝）と直した後（FILE の learner.py）の本番のコードを、全部の行 × 全部のルールで比べる
   python research/reverse_split_156.py a2                       # その日の daily で、併合の比が入ったか・壊れた損益が出ていないか
   python research/reverse_split_156.py b1 | b2                  # 掃除されずに読まれる最後の終値: かかる行と口座 | 過去の検証への影響
+  python research/reverse_split_156.py hold SEED [hyp] | kuji0  # 12/22 以降の廃止の銘柄の保有と12月の大きな動き | くじ0 の差の原因
   python research/reverse_split_156.py athash                   # autotrade の学習データの指紋（直す前と後の枝で同じか）
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
@@ -655,15 +656,9 @@ def b1() -> None:
     out("B1_RAW", {k: {str(i.date()): float(a.at[i, k]) for i in a.index[d[k]]} for k in a.columns})
 
 
-def b2() -> None:
-    """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
+def _logged():
+    """backtest.simulate の写しに、約定した保有の記録だけを足したもの。(記録の一覧, 名前空間) を返す。"""
     import inspect
-    cfg = load_config()
-    t = _spans(cfg, ["4722"])
-    n = int(_crosses(t, "2026-12-22").sum()) if len(t) else 0
-    out("B2_COND", dict(rows_4722=n))
-    if not n:
-        return
     held: list = []
     src = inspect.getsource(backtest.simulate)
     mark = "open_pos.append(dict(o, shares=n))"
@@ -671,6 +666,123 @@ def b2() -> None:
         raise SystemExit("simulate の形が変わっている")
     ns = dict(vars(backtest), _HELD=held)
     exec(compile(src.replace(mark, mark + "; _HELD.append((d, o['code'], n, o['entry'], o['exit_i'], o['exit_px']))"), "simulate_logged", "exec"), ns)
+    return held, ns
+
+
+def hold(seed: int, hyp: bool) -> None:
+    """本番と同じ形の過去の検証（種 seed の AI。種42 はくじ引き5本も）で、12/22 以降に廃止の銘柄を持ったか、12月に1日で ±20% を超えて動いたか。
+    hyp: 4722 の 12/11 の行が 12/25 に決済済みになったと仮定する（損益は今の終値で横ばい、12/25 の株価は無しで前の終値が続く）。"""
+    cfg = load_config()
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    k = (ds["code"] == "4722") & (ds["date"] >= "2026-12-01")
+    out("HOLD_ROWS", ds.loc[k, ["date", "strategies", "complete", "ret", "exit_days"]].astype(str).to_dict("records"))
+    row = (ds["code"] == "4722") & (ds["date"] == "2026-12-11")
+    if hyp:
+        if not row.any():
+            out("HOLD_SKIP", "12/11 の行は表から消えている")
+            return
+        ds = ds.assign(complete=ds["complete"] | row, ret=ds["ret"].where(~row, 0.0004), exit_days=ds["exit_days"].where(~row, 10), label=ds["label"].where(~row, 0))
+        orig = learner.with_plan_outcomes
+
+        def patched(d, *a, **kw):
+            z = orig(d, *a, **kw)
+            m_ = (z["code"] == "4722") & (z["date"] == "2026-12-11")
+            return z.assign(complete_plan=z["complete_plan"] | m_, ret_plan=z["ret_plan"].where(~m_, 0.0004), exit_plan=z["exit_plan"].where(~m_, 10.0),
+                            label_plan=z["label_plan"].where(~m_, 0.0))
+        learner.with_plan_outcomes = patched
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=dict(learner.model_params(cfg), random_state=seed))
+    pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
+    proxy = cfg["universe"]["market_proxy"]
+    m = PriceStore(cfg["data"]["price_dir"]).load(fields=["close"], codes=[proxy])["close"][proxy].dropna().index
+    if hyp:
+        m = m.union(pd.DatetimeIndex(["2026-12-24", "2026-12-25"]))
+    cal = m[m >= pr["date"].min()]
+    held, ns = _logged()
+    watch = list(DELIST) + BAD
+    for who, kw in [("AI", dict(pick="ai"))] + ([(f"くじ{i}", dict(pick="random", seed=i)) for i in range(5)] if seed == 42 else []):
+        held.clear()
+        r = ns["simulate"](pr, cal, cfg, **kw)
+        eq = r["equity"]
+        mv = eq.pct_change()
+        big = mv[(mv.index >= "2026-12-01") & (mv.abs() > 0.2)]
+        late = [dict(code=x[1], entry=str(x[0].date()), exit=str(cal[x[4]].date()) if x[4] < len(cal) else "未決済", shares=x[2])
+                for x in held if x[1] in watch and (x[4] >= len(cal) or cal[x[4]] >= pd.Timestamp("2026-12-10"))]
+        st = backtest._stats(eq, r["trades"])
+        out("HOLD", dict(seed=seed, hyp=hyp, who=who, end=str(cal[-1].date()), cagr=st["cagr"], max_dd=st["max_dd"], final=float(eq.iloc[-1]),
+                         held_late=late, moves_over_20pct_dec={str(i.date()): float(v) for i, v in big.items()}, max_dec_move=float(mv[mv.index >= "2026-12-01"].abs().max())))
+    root = cfg["data"]["db_path"].parent
+    for f in ("stop_seeds.json", "backtest.json"):
+        try:
+            js = json.loads((root / f).read_text())
+            out("HOLD_STORED", dict(file=f, created=js.get("created"), end=js["end"], got=next((z for z in js["seeds"] if z["seed"] == seed), None) if "seeds" in js
+                                    else {k_: {x: js["stats"][k_][x] for x in ("cagr", "max_dd")} for k_ in ("ai", "random")}))
+        except Exception as e:
+            out("HOLD_STORED", dict(file=f, error=str(e)))
+
+
+def kuji0() -> None:
+    """くじ0 が「今のコード」と「掃除した終値」で分かれる最初の日と、その日に持っていた銘柄のうち終値が違うもの。
+    くじ引きは AI の点を使わないので、学習は飛ばして同じ行・同じ並びを作る（最終資産が b2 と同じことを確かめる）。"""
+    cfg = load_config()
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    d = learner.with_plan_outcomes(ds[ds["complete"]], cfg)
+    d = learner.order_rows(d[d["complete_plan"]], None)
+    y0 = cfg["backtest"]["start_year"]
+    pr = pd.concat([d[d["date"].dt.year == y] for y in range(y0, d["date"].dt.year.max() + 1)
+                    if d.loc[d["date"] < f"{y}-01-01", "date"].nunique() >= 500], ignore_index=True)
+    pr = pr.assign(ret=pr["ret_plan"], label=pr["label_plan"], exit_days=pr["exit_plan"], complete=pr["complete_plan"], _relabeled=1)
+    pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
+    store = PriceStore(cfg["data"]["price_dir"])
+    proxy = cfg["universe"]["market_proxy"]
+    m = store.load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
+    cal = m.index[m.index >= pr["date"].min()]
+    codes = sorted(pr["code"].unique())
+    raw = store.load(fields=["close"], codes=codes)["close"]
+    full = store.load(codes=codes)
+    clean = full["close"].reindex(columns=raw.columns)
+    held, ns = _logged()
+    res = {}
+    for name, c in (("raw", raw), ("clean", clean)):
+        cl = c.ffill(limit=5)
+        ns["_closes"] = lambda *_a, _c=cl, **_k: _c
+        held.clear()
+        r = ns["simulate"](pr, cal, cfg, "random", seed=0)
+        res[name] = (r["equity"], list(held))
+    a, b = res["raw"][0], res["clean"][0]
+    diff = a.index[(a - b).abs() > 0.5]
+    out("K0", dict(final_raw=float(a.iloc[-1]), final_clean=float(b.iloc[-1]), first_diff=str(diff[0].date()) if len(diff) else None, days_diff=len(diff)))
+    if not len(diff):
+        return
+    d0 = diff[0]
+    i0 = cal.get_loc(d0)
+    out("K0_EQ", {str(i.date()): [float(a[i]), float(b[i])] for i in cal[max(0, i0 - 3):i0 + 6]})
+    sp = store._raw("splits")
+    allf = store.load(codes=codes, clean=False)
+    for x in res["raw"][1]:
+        if x[0] <= d0 and x[4] > i0:
+            k = x[1]
+            w = cal[max(0, i0 - 10):i0 + 8]
+            cut = [i for i in raw.index if np.isfinite(raw.at[i, k]) and not np.isfinite(clean.at[i, k])]
+            out("K0_POS", dict(code=k, entry=str(x[0].date()), entry_px=x[3], shares=x[2], exit=str(cal[x[4]].date()), exit_px=x[5],
+                               cleaned_days=[str(i.date()) for i in cut][:40], n_cleaned=len(cut),
+                               splits={str(i.date()): float(v) for i, v in sp[k].dropna().items() if v not in (0, 1)} if k in sp else None,
+                               bars={str(i.date()): [float(allf[f].at[i, k]) for f in ("open", "high", "low", "close", "volume")] + [float(clean.at[i, k])] for i in w}))
+    # 掃除で消える値の全体: 銘柄ごとの数と、直前の7本の中央値との比
+    med = raw.rolling(7, min_periods=3).median().shift(1)
+    z = (raw / med).where(raw.notna() & clean.isna()).stack()
+    out("K0_CLEANED", dict(cells=len(z), codes=int(z.index.get_level_values(1).nunique()), up=int((z > 2.5).sum()), down=int((z < 0.4).sum()),
+                           top={k: int(v) for k, v in z.index.get_level_values(1).value_counts().head(15).items()}))
+
+
+def b2() -> None:
+    """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
+    cfg = load_config()
+    t = _spans(cfg, ["4722"])
+    n = int(_crosses(t, "2026-12-22").sum()) if len(t) else 0
+    out("B2_COND", dict(rows_4722=n))
+    if not n:
+        return
+    held, ns = _logged()
     sim = ns["simulate"]
     ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
     pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"])
@@ -820,6 +932,10 @@ if __name__ == "__main__":
         checka()
     elif a[0] == "b1":
         b1()
+    elif a[0] == "hold":
+        hold(int(a[1]), len(a) > 2 and a[2] == "hyp")
+    elif a[0] == "kuji0":
+        kuji0()
     elif a[0] == "b2":
         b2()
     elif a[0] == "a2":

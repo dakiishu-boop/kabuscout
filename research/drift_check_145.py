@@ -15,7 +15,7 @@ import pandas as pd
 
 from kabuscout import data as kdata
 
-ROOT = Path("/Users/enomotodaiki/claude株学習/data")
+ROOT = Path.home() / "claude株学習/data"
 OUT = ROOT / "research_cache" / "drift_145"
 FEATS = ["lower_shadow", "upper_shadow", "close_pos", "body", "atr_pct"]
 LAST_DAY = pd.Timestamp("2026-12-01")       # 12/15 の forward.json で比べた最後の日（22日）

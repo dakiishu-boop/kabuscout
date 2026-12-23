@@ -7,6 +7,7 @@
   python research/reverse_split_156.py ledgerv ARM              # 試行台帳の 12/19 の行を計算し直し、V と合格の線がどれだけ動くか
   python research/reverse_split_156.py checkprod FILE           # 直す前（この枝）と直した後（FILE の learner.py）の本番のコードを、全部の行 × 全部のルールで比べる
   python research/reverse_split_156.py a2                       # その日の daily で、併合の比が入ったか・壊れた損益が出ていないか
+  python research/reverse_split_156.py b1 | b2                  # 掃除されずに読まれる最後の終値: かかる行と口座 | 過去の検証への影響
   python research/reverse_split_156.py athash                   # autotrade の学習データの指紋（直す前と後の枝で同じか）
   python research/reverse_split_156.py wf ARM FEATS PARAMS SEED # 過去ペーパートレード1本（種7本・特徴量・モデル設定の比較の部品）
 
@@ -564,6 +565,152 @@ def a2() -> None:
     out("A2_MODELS", [dict(version=v[0], data_end=v[1], n=v[2], active=v[3], **{k: json.loads(v[4]).get(k) for k in ("auc", "base_ret", "daily_top_ret", "alpha")}) for v in m])
 
 
+# ---------------------------------------------------------------- 掃除されずに読まれる最後の終値の影響（A-2 の追加）
+DELIST = {"4722": "2026-12-23", "3276": "2026-12-29", "4420": "2027-01-04", "4413": "2027-01-06", "4320": "2027-01-13"}
+HOLIDAYS = ["2026-12-31", "2027-01-01", "2027-01-11"]
+
+
+def _spans(cfg: dict, codes: list[str], since: str = "2026-06-01") -> pd.DataFrame:
+    """codes のシグナル（since 以後）の、共通のルールと実際に使うルールでの約定日・決済日。確定していない行は、この先の値段を
+    「廃止の日の前まで最後の終値のまま、その後は無い」と仮定して、何日に確定するかも出す（仮定なので推測）。"""
+    from kabuscout.strategies import plan_for
+    lab = cfg["labeling"]
+    pl = pool_of(cfg, "asis")
+    ds = pipeline.dataset(cfg, pl)
+    use = set(zip(ds["date"], ds["code"]))
+    proxy = cfg["universe"]["market_proxy"]
+    px = PriceStore(cfg["data"]["price_dir"]).load(codes=sorted(set(codes) | {proxy}))
+    base = px["close"].index
+    ext = pd.bdate_range(base[-1] + pd.Timedelta(days=1), "2027-04-30").difference(pd.DatetimeIndex(HOLIDAYS))
+    full = base.append(ext)
+
+    def arrays(future: bool):
+        out_ = {}
+        for f in ("open", "high", "low", "close"):
+            x = px[f].reindex(full if future else base)[codes].copy()
+            if future:
+                for k in codes:
+                    last = px["close"][k].dropna()
+                    d = ext[ext < pd.Timestamp(DELIST[k])] if k in DELIST else ext[:0]
+                    x.loc[d, k] = float(last.iloc[-1])
+            out_[f] = x
+        c = out_["close"].ffill(limit=5)
+        return [out_[f].fillna(c).to_numpy("float32") for f in ("open", "high", "low")] + [c.to_numpy("float32")]
+    now, fut = arrays(False), arrays(True)
+    rows = []
+    src = ds[ds["code"].isin(codes) & (ds["date"] >= since)]
+    names = dict(zip(zip(src["date"], src["code"]), src["strategies"]))
+    for _, r in pl[pl["code"].isin(codes) & (pl["date"] >= since)].iterrows():
+        k, ti = r["code"], full.get_loc(r["date"])
+        st = names.get((r["date"], k), "")
+        rule = {"共通": {x: lab[x] for x in ("tp_atr", "sl_atr", "horizon_days")}, "実際": plan_for(st.split(","), lab)}
+        e = dict(date=str(r["date"].date()), code=k, in_ds=(r["date"], k) in use, strategies=st, pool_complete=bool(r["complete"]),
+                 entry=str(full[ti + 1].date()))
+        for name, pn in rule.items():
+            hz = int(pn["horizon_days"])
+            for tag, arr in (("", now), ("_先", fut)):
+                q_ = learner.forward_paths(*arr, np.array([ti]), np.array([codes.index(k)]), hz)
+                z = learner.outcomes(q_, np.array([float(r["atr"])]), pn["tp_atr"], pn["sl_atr"], hz, stop=lab.get("stop_mode", "intraday"))
+                ok = bool(z["complete"][0])
+                xd = int(z["exit_days"][0]) if ok else None
+                e[name + tag] = dict(h=hz, complete=ok, exit=str(full[ti + xd].date()) if ok else None, ret=round(float(z["ret"][0]), 4) if ok else None)
+        rows.append(e)
+    return pd.DataFrame(rows)
+
+
+def _crosses(t: pd.DataFrame, day: str) -> pd.Series:
+    """保有期間が day 以降にかかる行（今の値段で確定していない行は、保有中として数える）。"""
+    return t["実際"].map(lambda x: x["exit"] is None or x["exit"] >= day) | t["共通"].map(lambda x: x["exit"] is None or x["exit"] >= day)
+
+
+def b1() -> None:
+    cfg = load_config()
+    t = _spans(cfg, list(DELIST))
+    for k in DELIST:
+        g = t[t["code"] == k]
+        day = "2026-12-22" if k == "4722" else DELIST[k]
+        # 廃止の日をまたぐ: 4722 は 12/22 以降、ほかは「先の値段の仮定」で決済の日が廃止の日の直前の営業日以降か、確定しない行
+        m = _crosses(g, day) if k == "4722" else g["実際_先"].map(lambda x: x["exit"] is None or x["exit"] >= day) | g["共通_先"].map(lambda x: x["exit"] is None or x["exit"] >= day)
+        out("B1_COUNT", dict(code=k, rows_since_june=len(g), in_ds=int(g["in_ds"].sum()), last_signal=g["date"].max() if len(g) else None,
+                             incomplete=int((~g["pool_complete"]).sum()), crossing=int(m.sum()), crossing_in_ds=int((m & g["in_ds"]).sum())))
+        for r in g[m | ~g["pool_complete"]].to_dict("records"):
+            out("B1_ROW", r)
+    con = sqlite3.connect(str(cfg["data"]["db_path"]))
+    allc = list(DELIST) + BAD
+    for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%positions'").fetchall():
+        x = pd.read_sql(f"SELECT * FROM {n}", con)
+        hit = x[x["code"].astype(str).isin(allc)]
+        out("B1_PAPER", dict(table=n, rows=len(x), status=x["status"].value_counts().to_dict() if "status" in x else None,
+                             live=sorted(x.loc[x["status"].isin(["open", "pending", "selling"]), "code"].astype(str)) if "status" in x else None,
+                             hit=hit[[c for c in ("code", "status", "signal_date", "entry_date", "exit_date") if c in hit]].to_dict("records")))
+    ad = cfg["data"]["db_path"].parent / "autotrade"
+    for p in sorted(ad.glob("state*.json")):
+        s_ = p.read_text()
+        js = json.loads(s_)
+        out("B1_AUTO", dict(file=p.name, keys=list(js), hit=[k for k in allc if f'"{k}"' in s_]))
+    # load(fields=...) の終値と、掃除した終値の違い（7銘柄）
+    st = PriceStore(cfg["data"]["price_dir"])
+    a, b = st.load(fields=["close"], codes=allc)["close"], st.load(codes=allc)["close"]
+    d = a.notna() & ~((a - b).abs() < 1e-6)
+    out("B1_RAW", {k: {str(i.date()): float(a.at[i, k]) for i in a.index[d[k]]} for k in a.columns})
+
+
+def b2() -> None:
+    """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
+    import inspect
+    cfg = load_config()
+    t = _spans(cfg, ["4722"])
+    n = int(_crosses(t, "2026-12-22").sum()) if len(t) else 0
+    out("B2_COND", dict(rows_4722=n))
+    if not n:
+        return
+    held: list = []
+    src = inspect.getsource(backtest.simulate)
+    mark = "open_pos.append(dict(o, shares=n))"
+    if src.count(mark) != 1:
+        raise SystemExit("simulate の形が変わっている")
+    ns = dict(vars(backtest), _HELD=held)
+    exec(compile(src.replace(mark, mark + "; _HELD.append((d, o['code'], n, o['entry'], o['exit_i'], o['exit_px']))"), "simulate_logged", "exec"), ns)
+    sim = ns["simulate"]
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"])
+    pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
+    proxy = cfg["universe"]["market_proxy"]
+    store = PriceStore(cfg["data"]["price_dir"])
+    m = store.load(fields=["close"], codes=[proxy])["close"][proxy].dropna()
+    cal = m.index[m.index >= pr["date"].min()]
+    codes = sorted(pr["code"].unique())
+    raw = store.load(fields=["close"], codes=codes)["close"]
+    clean = store.load(codes=codes)["close"].reindex(columns=raw.columns)
+    three = raw.copy()
+    for k in ["4722"] + BAD:
+        if k in three:
+            three[k] = clean[k]
+    out("B2_DIFF", dict(preds=len(pr), pred_4722=int((pr["code"] == "4722").sum()), cells_cleaned=int((raw.notna() & clean.isna()).sum().sum()), last=str(cal[-1].date())))
+    eqs = {}
+    for name, c in (("今のコード", raw), ("clean_panel を通す", clean), ("4722・2997・3676 だけ掃除", three)):
+        cl = c.ffill(limit=5)
+        ns["_closes"] = lambda *_a, _c=cl, **_k: _c
+        for who, kw in [("AI", dict(pick="ai"))] + [(f"くじ{i}", dict(pick="random", seed=i)) for i in range(5)]:
+            held.clear()
+            r = sim(pr, cal, cfg, **kw)
+            eq = eqs[(name, who)] = r["equity"]
+            s_ = backtest._stats(eq, r["trades"])
+            hold = [dict(code=x[1], entry=str(x[0].date()), exit=str(cal[x[4]].date()) if x[4] < len(cal) else "未決済", shares=x[2], entry_px=x[3], exit_px=x[5])
+                    for x in held if x[1] in ["4722"] + BAD]
+            z = eq[eq.index >= pd.Timestamp("2026-12-01")]
+            out("B2", dict(arm=name, who=who, cagr=s_["cagr"], max_dd=s_["max_dd"], final=float(eq.iloc[-1]), trades=s_["trades"], held=hold,
+                           max_day_move=float(eq.pct_change().abs().max()), max_day=str(eq.pct_change().abs().idxmax().date()), dec_max=float(z.max())))
+    ns["_closes"] = backtest._closes
+    r = backtest.simulate(pr, cal, cfg, "ai")["equity"]
+    out("B2_CHECK", dict(same_as_production=bool(np.array_equal(r.to_numpy(), eqs[("今のコード", "AI")].to_numpy()))))
+    try:
+        bt = json.loads((cfg["data"]["db_path"].parent / "backtest.json").read_text())
+        out("B2_STORED", dict(end=bt["end"], ai=bt["stats"]["ai"], random=bt["stats"]["random"]))
+    except Exception as e:
+        out("B2_STORED", str(e))
+
+
 # ---------------------------------------------------------------- 試行台帳の V
 def ledgerv(arm: str) -> None:
     """12/19 の売買ルールの研究が台帳に書いた行を ARM で計算し直し、台帳の値と比べる。そのうえで、壊れた行を
@@ -671,6 +818,10 @@ if __name__ == "__main__":
         autotrade_part(c0, c0["data"]["db_path"].parent)
     elif a[0] == "checka":
         checka()
+    elif a[0] == "b1":
+        b1()
+    elif a[0] == "b2":
+        b2()
     elif a[0] == "a2":
         a2()
     elif a[0] == "checkprod":

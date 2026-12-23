@@ -21,14 +21,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51279417046", cmd: "a2"}
+          - {key: "51279417046", cmd: "b1"}
+          - {key: "51279417046", cmd: "b2"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
-        run: python3 .github/scripts/research_gate.py --minutes 45
+        run: python3 .github/scripts/research_gate.py --minutes 75
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       - name: 当時のコードで動かすとき（rebuild1211）だけ、作業のファイルを当時の版の上に重ねる
         if: matrix.ref

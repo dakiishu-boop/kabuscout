@@ -369,6 +369,17 @@ class _NoRec:
     def flush(self): pass
 
 
+def _keep_evals(seen: list) -> None:
+    """research._search_one に、評価の一覧を seen に残す1行だけを足す（判定は変えない）。"""
+    import inspect
+    src = inspect.getsource(research._search_one)
+    mark = 'inc_e = next(e for e in evals if e["plan"] == inc)'
+    if src.count(mark) != 1:
+        raise SystemExit("_search_one の形が変わっている")
+    research._SEEN = seen
+    exec(compile(src.replace(mark, mark + "; _SEEN.append((key, evals, inc_e))"), "search_one_seen", "exec"), vars(research))
+
+
 def plans(arm: str, cutoff: str) -> None:
     """12/19 の plan_search と同じ計算。その週の試行の記録（cutoff 以後）を写しの DB から消して、累計の試行回数を当時と同じにする。"""
     set_arm(arm)
@@ -382,8 +393,26 @@ def plans(arm: str, cutoff: str) -> None:
     ledger.Recorder = _NoRec
     research._ledger_plan = lambda *a, **k: None
     from kabuscout.strategies import load_params
-    r = research.plan_search(con, cfg, pl, load_params(pipeline.params_path(cfg)), vault, np.random.default_rng(0), 0)
-    keep = ("incumbent", "inc_score", "inc_pos", "candidate", "cand_score", "t_stat", "t_needed", "adopted", "reason")
+    # 金庫を開けた回数は research.run と同じ数え方（vault_n > 0 かつ run_at が金庫の始まり以後）。cutoff 以後の記録は上で消してある
+    uses = con.execute("SELECT COUNT(*) FROM research_log WHERE vault_n > 0 AND run_at >= ?", (str(vault)[:10],)).fetchone()[0]
+    log_ = con.execute("SELECT substr(run_at,1,10), strategy, vault_n, vault_uses FROM research_log WHERE vault_n > 0 AND run_at >= ? ORDER BY run_at", (str(vault)[:10],)).fetchall()
+    margin = cfg["research"]["plan_vault_margin"] * uses
+    out("PLANS_VAULT", dict(arm=arm, uses=uses, margin=margin, log=log_))
+    seen: list = []
+    _keep_evals(seen)
+    r = research.plan_search(con, cfg, pl, load_params(pipeline.params_path(cfg)), vault, np.random.default_rng(0), uses)
+    for key, evals, inc_e in seen:
+        ok = [e for e in evals if e["score"]]
+        rows = []
+        for e in sorted(ok, key=lambda e: -e["score"]["median"])[:12]:
+            both = ~np.isnan(e["yearly"]) & ~np.isnan(inc_e["yearly"])
+            df = e["yearly"][both] - inc_e["yearly"][both]
+            t = float(df.mean() / (df.std(ddof=1) / np.sqrt(len(df)))) if len(df) >= 3 and df.std(ddof=1) > 0 else 0.0
+            rows.append(dict(plan=[e["plan"][x] for x in ("tp_atr", "sl_atr", "horizon_days")], median=e["score"]["median"], pos=e["score"]["pos"], t=t, years=int(both.sum()),
+                             vault=e["vault"], vault_n=e["vault_n"], crisis=e["crisis"]))
+        out("PLANS_TOP", dict(arm=arm, strategy=key, inc=dict(plan=list(inc_e["plan"].values()), median=inc_e["score"] and inc_e["score"]["median"], pos=inc_e["score"] and inc_e["score"]["pos"],
+                                                             vault=inc_e["vault"], crisis=inc_e["crisis"]), vault_needed=(inc_e["vault"] or 0.0) + margin, top=rows))
+    keep = ("incumbent", "inc_score", "inc_pos", "candidate", "cand_score", "t_stat", "t_needed", "vault_inc", "vault_cand", "vault_n", "adopted", "reason")
     out("PLANS", dict(arm=arm, deleted=n, vault=str(vault)[:10], rows=[dict(strategy="_plan", **{k: r[k] for k in keep})]
                       + [dict(strategy=x["strategy"], **{k: x[k] for k in keep}) for x in r["per_strategy"]]))
 

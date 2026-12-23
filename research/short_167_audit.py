@@ -94,7 +94,7 @@ def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, eve
     end = end or str(m.cal[-1].date())
     elig = S.elig_wide(d, m)
     ew = S.ew_monthly(m, elig, start, end)
-    swap = {n: unseen(d, raw, n) for n in blind}
+    swap, used = {n: unseen(d, raw, n) for n in blind}, dict(cols=sum(c not in drop for c in d["names"]), drop=sorted(drop), blind=sorted(blind))
     for n, v in swap.items():
         log.info("使い始めの晩を隠した行 %s: %d / 値のある行 %d", n, int((np.isnan(v) & ~np.isnan(d["X"][:, d["names"].index(n)])).sum()), int((~np.isnan(d["X"][:, d["names"].index(n)])).sum()))
     sc = B.model_score(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year, drop, swap)
@@ -127,7 +127,7 @@ def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, eve
     share = lambda q: dict(n=int(len(q)), ret=float(q["ret"].mean()) if len(q) else 0.0, part=float(q["part"].sum() / len(B.OFFS)))  # noqa: E731
     out = dict(k=k, start=start, end=end, rows=rows, all=share(t), odd=share(t[t["odd"]]), fixed=share(t[t["fixed"]]),
                stuck_buy=int(sum(stuck[a, j] for j, a in zip(t["j"], t["i0"]))), stuck_sell=int(sum(stuck[b, j] for j, b in zip(t["j"], t["i1"]))),
-               top=t.sort_values("part", ascending=False).head(60)[["code", "d0", "d1", "buy_raw", "ret", "part", "odd", "fixed"]].round(4).values.tolist(), months=[], by_month=months, ew=S._ser(ew))
+               top=t.sort_values("part", ascending=False).head(60)[["code", "d0", "d1", "buy_raw", "ret", "part", "odd", "fixed"]].round(4).values.tolist(), months=[], by_month=months, ew=S._ser(ew), used=used)
     sp = next(v for n, v in S.indices(cfg, m.cal[(m.cal >= start) & (m.cal <= end)]).items() if n.startswith("S&P500")) if k == 0 else None
     for mon in range(1, 13):                      # §142 と同じ: 始める年の各月の最初の営業日から始める
         a = max(str(m.cal[m.cal >= f"{start[:4]}-{mon:02d}-01"][0].date()), start)
@@ -159,7 +159,11 @@ def forward(sets: list[dict]) -> str:
 def table(sets: list[dict]) -> str:
     sets = sorted(sets, key=lambda s: s["k"])
     R = pd.DataFrame([r for s in sets for r in s["rows"]])
-    L = [f"期間 {sets[0]['start']}〜{sets[0]['end']}、{B.MAIN}、種の組 {len(sets)} × ずらし {len(B.OFFS)}", "",
+    used = sets[0].get("used")                    # 何を使って計算したかを、表に残す（設定が黙って効いていないと困る）
+    if any(s.get("used") != used for s in sets):
+        raise ValueError("組によって、使った特徴量が違います")
+    what = f"特徴量 {used['cols']}本（抜いたもの: {'、'.join(used['drop']) or 'なし'}。使い始めの晩だけ隠したもの: {'、'.join(used['blind']) or 'なし'}）" if used else "使った特徴量の記録なし"
+    L = [f"期間 {sets[0]['start']}〜{sets[0]['end']}、{B.MAIN}、種の組 {len(sets)} × ずらし {len(B.OFFS)}、{what}", "",
          "| 条件 | 年率（税の前） | 年率（特定口座・税引後） | そのままとの差 | 最大下落 平均・最悪 |", "|---|---|---|---|---|"]
     base = R[R["form"] == AS_IS]["after_tax"].mean()
     for name in ORDER:

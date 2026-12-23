@@ -113,6 +113,9 @@ def test_one_set_and_table_run_end_to_end(monkeypatch):
     assert [x["start"] for x in s[0]["months"]] == ["2026-12-24"] and len(s[0]["by_month"][A.HOLD]) == len(B.OFFS)
     txt = A.table(s)
     assert "（2027-01〜2027-12 の12か月、10口座の平均" in txt and "| 2026-12-24 |" in txt
+    assert "抜いたもの: なし。使い始めの晩だけ隠したもの: なし" in txt.splitlines()[0]          # 何を使って計算したかが、表に残る
+    with pytest.raises(ValueError, match="使った特徴量が違います"):
+        A.table([s[0], {**s[1], "used": dict(s[1]["used"], drop=["earn_surprise"])}])
     past = A.one_set({}, 0, "2027-01-01", "2027-12-30")
     assert len(past["months"]) == 12
 
@@ -170,7 +173,8 @@ def test_blind_passes_the_hidden_column_only_to_the_scoring(monkeypatch):
         got.update(swap or {}, x=d["X"][:, 0].copy())
         return score.astype("float32")
     monkeypatch.setattr(B, "model_score", score_)
-    A.one_set({}, 1, "2026-12-24", "2027-12-30", blind=("earn_surprise",))
+    out = A.one_set({}, 1, "2026-12-24", "2027-12-30", blind=("earn_surprise",))
+    assert out["used"] == dict(cols=1, drop=[], blind=["earn_surprise"])
     first = age.to_numpy()[ii, jj] == 0
     assert np.isnan(got["earn_surprise"][first]).all() and not np.isnan(got["earn_surprise"][~first]).any()
     np.testing.assert_array_equal(got["earn_surprise"][~first], col[~first])          # 同じ日は全銘柄が同じ age なので、ほかの日の順位は変わらない

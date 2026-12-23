@@ -136,3 +136,9 @@ def test_by_hand_list_gives_the_same_trades_as_the_book():
     cand = [x.split("|")[2].strip() for x in L if x.startswith("| ") and x.split("|")[1].strip().isdigit()]
     after = set(eve["held"]) & set(keep)
     assert [c for c in cand if c not in after][:len(eve["sell"])] == [c for c, _ in eve["buy2"]]
+
+
+def test_orders_of_100_shares_or_more_are_split():
+    """S株は1回に1〜99株まで。"""
+    assert B.shares(86) == "86" and B.shares(99.0000001) == "99"
+    assert B.shares(442) == "442（通常 400＋S株 42）" and B.shares(1200) == "1,200（通常 1,200）"

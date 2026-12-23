@@ -219,6 +219,14 @@ def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
     return "report" if before in lists or after.isocalendar()[:2] != day.isocalendar()[:2] else "none"
 
 
+def shares(n: float) -> str:
+    """注文の出し方。S株は1回に1〜99株までなので、100株以上は「通常の注文（100株単位）＋S株」に分けて書く。"""
+    n = int(round(n))
+    if n < 100:
+        return f"{n:,}"
+    return f"{n:,}（通常 {n // 100 * 100:,}" + (f"＋S株 {n % 100}）" if n % 100 else "）")
+
+
 def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> list[str]:
     """自分の口座で回す人のための一覧（ペーパーの口座と持ち高がずれていても使える）: 新しく買う候補と、持ち続けてよい銘柄。
     今は新しく買えない銘柄（売買代金が減ったなど）を持っているときだけ、240位の境目の数銘柄がペーパーの口座とずれることがある。"""
@@ -228,7 +236,7 @@ def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> lis
     keep = t[(t[col] >= 0) & (t[col] <= edge)].sort_values(col)["code"]
     L = [f"**自分の口座で回すとき**: 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る（1晩目）。空いた数だけ、候補の上から、まだ持っていないものを買う（2晩目）。", "",
          f"新しく買う候補（上から{top}。株数は1銘柄 {one:,.0f}円のとき）", "", "| 順 | コード | 銘柄 | 終値 | 株数 |", "|---|---|---|---|---|"]
-    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {int(one // r.close)} |" for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
+    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {shares(one // r.close)} |" for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
     return L + ["", f"持ち続けてよい銘柄（{rule.keep}位以内、上から順）: " + " ".join(keep), ""]
 
 
@@ -259,7 +267,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
             return
         L.extend([f"**{title}**（{len(rows)}件" + (f"、合計 約{sum(n * px[c] for c, n in rows) / 1e4:.1f}万円）" if buy else "）"), "",
                   "| コード | 銘柄 | 株数 | 終値 | 金額 |", "|---|---|---|---|---|"])
-        L.extend(f"| {c} | {nm.get(c, '')} | {n:,.0f} | {px[c]:,.0f}円 | {n * px[c]:,.0f}円 |" for c, n in rows)
+        L.extend(f"| {c} | {nm.get(c, '')} | {shares(n)} | {px[c]:,.0f}円 | {n * px[c]:,.0f}円 |" for c, n in rows)
         L.append("")
     table("今夜の売り（翌朝の寄付）", a["sell"], False)
     table("今夜の買い（翌朝の寄付）", a["buy"], True)

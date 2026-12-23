@@ -83,10 +83,19 @@ python -m kabuscout restore --from /tmp/kabuscout-backup
      /tmp/lockenv/bin/python scripts/make_lock.py requirements-dev.txt requirements-dev.lock
      ```
      - `requirements-upkeep.lock` の packaging は、`requirements-dev.lock` の packaging と同じ版・ハッシュにそろえる。
+     - `requirements-triage.lock`（upkeep の triage で lock が入らないときに、知らせるのに要る分だけ）は、本番の lock にそろえて作り直す:
+       `/tmp/lockenv/bin/python scripts/make_lock.py requirements-triage.txt requirements-triage.lock --keep requirements.lock --keep requirements-upkeep.lock`
+     - lock 同士で版・ハッシュが食い違うと、tests（tests/test_lockfile.py）が落ちる。
      - `uv pip compile --python-version 3.11` は使わない（3.11.0 とみなして解くので、本番と違う版を選ぶことがある）。
   2. 前の lock との違い（上がった版）を PR に書く。tests の実行が通るのを確かめる。
   3. AI の学習・バックテストの結果が変わりうるもの（numpy・pandas・scikit-learn・scipy・joblib・pyarrow）が上がるときは、マージ前に研究用の時間帯で結果を見比べる。
   4. マージは承認を取ってから、本番の時間帯の外で行う。マージ後の最初の daily のログの「Successfully installed」が lock と同じかを見る。
+- 自己保守（upkeep、毎週水曜）の版を上げる PR は、requirements.txt と一緒に requirements.lock も作り直します（JOURNAL §159）。
+  - 上げるもののほかは今の lock の版にそろえます。そろえると解けないときだけ、上げるものの依存（その先も）を上げ、PR の本文に「⚠️ 依存もそろえずに解いた」と書きます。PR の本文の「lock で変わった版」を見てからマージしてください。
+  - requirements.txt で版を決めていないもの（pyyaml・requests など）と間接の依存は、自己保守は上げません。上の月1回の更新で上げます。
+- 本番の失敗のログに「THESE PACKAGES DO NOT MATCH THE HASHES」が出たら、自己保守は新しい版を試さずに「🚨 ハッシュの不一致」として知らせるだけにします。
+  - PyPI の同じ版のファイルが差し替えられたか、途中で書き換えられたおそれがあります。ログの「Expected / Got」とライブラリ名を見て、PyPI のその版の様子を確かめるまで、lock を作り直したり再実行したりしないでください。
+  - lock も triage 用の lock も入らないときは、ライブラリを使わない `scripts/notify_plain.py` が Discord・ntfy に決まった文だけを送り、upkeep の実行は失敗で終わります。
 
 ## 鍵
 

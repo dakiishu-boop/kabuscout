@@ -3911,6 +3911,29 @@
   main（4d7ec0d）とこの変更の両方で動かし、注文・`state*.json`・`rep["text"]`・`report*.md` が1字ずつ同じ。
 - 未確認: 本物の Discord での見え方（送っていない）。マージ後の最初の通知で確かめる。
 
+### 159. 自己保守（upkeep）を lock に合わせる: 版を上げる PR で lock も作り直す・ハッシュの不一致は止めて知らせる・知らせる分も版を固定する（§147 の宿題3つ。ユーザーの指示 2026-12-23 B-3。本番は PR を作るまで）
+- 背景（§147 の「気をつけること」）:
+  - 自己保守の「版を上げる／直す」PR は requirements.txt だけを書き換えていた。§147 から本番は requirements.lock から入れるので、その PR をマージしても本番には入らなかった。
+  - lock から入らない失敗（ハッシュの不一致など）も「ライブラリのインストールの失敗」に分類され、新しい版を試しにいっていた。ハッシュの不一致は、PyPI のファイルの差し替えや途中の書き換えのしるしのことがある。
+  - upkeep.yml の triage は、lock が入らないとき `pip install numpy pandas requests pyyaml jpholiday packaging` を版を決めずに入れ、次の手順で GH_TOKEN・DISCORD_WEBHOOK_URL・NTFY_TOPIC を持ってそれを動かしていた。
+- 変えたこと:
+  1. 版を上げる PR で lock も作り直す（kabuscout/upkeep.py の verify_requirements・propose_update、新しい kabuscout/lockfile.py）。
+     - 検証は、新しい requirements.txt から lock を作り直し、その lock から `--require-hashes` で入れて、pytest とカナリアを通す（本番と同じ組み合わせを確かめる）。前は requirements.txt から版を決めずに入れて確かめていた。
+     - lock は、上げるもののほかは今の lock の版にそろえて解く。そろえると解けないとき（例: yfinance 1.9.0 は curl_cffi 0.14 以上が要る）は、上げるものの依存（その先も）だけをそろえずに解き直す。PR の本文に「lock で変わった版」の一覧と、そろえずに解いたかを書く。
+     - 2026-12-23 に Linux・Python 3.11.18 で試した: requirements.txt をそのまま作り直すと、今の lock と版の違い0件。yfinance を 1.9.0 にすると、変わるのは curl-cffi 0.13.0→0.17.1・peewee 4.5.3→4.5.4・protobuf 7.37.0→7.37.1・soupsieve 4.1.5→4.1.6・yfinance、外れるのは frozendict・multitasking。pypdf（yfinance の依存ではない）は 7.4.1 のまま。全部そろえずに解くと pypdf も 7.4.2 になっていた。
+     - lock は クラウドと同じ Linux x86_64・Python 3.11 でしか作らない（違えば検証の「lock の作り直し」で止まり、PR を作らない）。lock の無い提案は作らない。
+     - scripts/make_lock.py は lockfile.py を使う形にし、`--keep`（その lock の版にそろえる）・`--free` を足した。
+  2. ハッシュの不一致は止めて知らせる（TRIAGE_RULES の先頭に2つ足した）。
+     - 「THESE PACKAGES DO NOT MATCH THE HASHES」→ 区分 hash「🚨 自動では直さない（新しい版も試さない）」。人が PyPI のその版を確かめるまで lock を作り直さない・再実行しない。
+     - 「In --require-hashes mode, all requirements must have their versions pinned」など → 区分 lock（lock の作り忘れ）。これも新しい版は試さず、人が lock を作り直す。
+     - 文は 2026-12-23 に pip 24.0 で実際に出して確かめた。ほかのインストールの失敗（No matching distribution など）は今まで通り「install」で、更新を試す。
+  3. lock から入らないときの入れ直しの道（upkeep.yml の triage の Install）。
+     - 版を決めない入れ直しをやめ、requirements-triage.lock（numpy・pandas・requests・pyyaml・jpholiday・packaging と依存の13個。版とハッシュは requirements.lock・requirements-upkeep.lock と同じ）から入れる。この13個だけで upkeep.py の triage が読み込めることを、空の環境で確かめた。
+     - それも入らなければ（その13個のどれかのハッシュが合わないなど）、scripts/notify_plain.py（標準ライブラリだけ。ログやエラーの文は送らない）が Discord・ntfy に決まった文と実行のリンクだけを送り、upkeep の実行を失敗で終える。dry_run のときは送らない。
+- テスト: tests/test_lockfile.py（そろえ方・依存だけ解き直す・ハッシュの無いファイルを断る・lock を作れないと入れる前に止まる・リポジトリの4つの lock の版とハッシュが食い違わない・notify_plain が標準ライブラリだけで動く）と、test_upkeep.py の分類（hash・lock・install）と PR に lock が載ること。
+- 変えていないもの: daily.yml・research.yml・tests.yml、lock の中身（requirements.lock・requirements-dev.lock・requirements-upkeep.lock）、requirements.txt、版を上げる対象（requirements.txt で == のもののうち取得系だけ。pyyaml・requests など版を決めていないものと間接の依存は、月1回の手での更新で上げる）。
+- 推測・未確認: 本番の Actions の上で、自己保守が lock 付きの PR を作るところは、まだ動かしていない（次の水曜の週次で候補があれば動く）。notify_plain の Discord・ntfy への実際の送信は試していない（鍵を使うため）。
+
 ## 運用メモ
 
 - 毎日: 15:53 起動（GitHub の混雑で遅れることあり） → 15:55頃までデータ確定待ち → スクリーニング → Discord → 追加データ収集（決算・需給・適時開示）

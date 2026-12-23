@@ -460,14 +460,39 @@ def canary_regressions(base: dict | None, new: dict | None) -> list[str]:
     return out
 
 
+def build_lock(req_path: Path, root: Path = ROOT, free: tuple[str, ...] = (), make=None) -> dict:
+    """新しい requirements.txt から requirements.lock の中身を作る（§159）。上げる名前（free）のほかは今の lock の版にそろえる。
+    クラウドと同じ Linux・Python 3.11 でなければ作らない（本番では入らない wheel を指してしまうため）。"""
+    from . import lockfile
+    lockfile.check_cloud()
+    cur = root / "requirements.lock"
+    return (make or lockfile.make)(req_path, "requirements.lock", keep=cur.read_text() if cur.exists() else "", free=free, env=scrubbed_env())
+
+
 def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = None, timeout: int = 2400,
-                        base_canary: dict | None = None) -> dict:
-    """新しい requirements で使い捨ての仮想環境を作り、自動テスト（ネット無し）とカナリア（実地）を通す。
+                        base_canary: dict | None = None, free: tuple[str, ...] = ()) -> dict:
+    """新しい requirements で lock を作り直し（§159）、その lock から使い捨ての仮想環境に入れて、自動テスト（ネット無し）とカナリア（実地）を通す。
+    本番は lock から入れる（§147）ので、確かめるのも lock の版の組み合わせにする。
     カナリアは「今の版より悪くならない」ことを見る（JPX の一時的な停止など、ライブラリと関係ない失敗で更新を止めないため）。"""
     tmp = Path(tempfile.mkdtemp(prefix="upkeep-"))
     py = tmp / "venv" / "bin" / "python"
     (tmp / "requirements.txt").write_text(req_text)
     steps = []
+    lock = None
+
+    def make_lock():
+        nonlocal lock
+        try:
+            lock = build_lock(tmp / "requirements.txt", root, free)
+        except Exception as e:
+            steps.append(dict(name="lock の作り直し", ok=False, tail=str(e)[-1500:]))
+            log.info("検証 lock の作り直し: NG")
+            return False
+        (tmp / "requirements.lock").write_text(lock["text"])
+        steps.append(dict(name="lock の作り直し" + ("（今の lock の版にそろえると解けないので、依存もそろえずに解いた）" if lock["loose"] else ""),
+                          ok=True, tail="\n".join(lock["changes"])))
+        log.info("検証 lock の作り直し: OK（%s）", "、".join(lock["changes"]) or "違いなし")
+        return True
 
     def run(name, cmd, cwd=None):
         try:
@@ -479,9 +504,10 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
         log.info("検証 %s: %s", name, "OK" if ok else "NG")
         return ok
 
-    ok = (run("仮想環境", [python or sys.executable, "-m", "venv", str(tmp / "venv")])
-          and run("インストール", [str(py), "-m", "pip", "install", "-q", "-r", str(tmp / "requirements.txt"),
-                                  "-r", str(root / "requirements-dev.txt"), "packaging"])
+    ok = (make_lock()
+          and run("仮想環境", [python or sys.executable, "-m", "venv", str(tmp / "venv")])
+          and run("インストール（lock から・ハッシュを確かめる）", [str(py), "-m", "pip", "install", "-q", "--require-hashes",
+                                                       "-r", str(tmp / "requirements.lock"), "-r", str(root / "requirements-dev.lock")])
           and run("自動テスト（pytest）", [str(py), "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=root))
     canary_js = None
     if ok:
@@ -491,7 +517,7 @@ def verify_requirements(req_text: str, root: Path = ROOT, python: str | None = N
         reg = canary_regressions(base_canary, canary_js)
         steps.append(dict(name="カナリア（実地の取得・今の版より悪くならない）", ok=not reg, tail="\n".join(reg)))
         ok = not reg
-    return dict(ok=bool(ok), steps=steps, canary=canary_js)
+    return dict(ok=bool(ok), steps=steps, canary=canary_js, lock=lock)
 
 
 def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict], verification: dict, compare: str, base: str = "main") -> dict:
@@ -499,11 +525,18 @@ def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict],
     branch = "upkeep/deps-" + "-".join(f"{c['name']}-{c['to']}" for c in candidates)
     title = "自己保守: " + "、".join(f"{c['name']} {c['frm']} → {c['to']}" for c in candidates) + \
         ("（取得の修復・手元の Mac には入らない版）" if any(c.get("cloud_only") for c in candidates) else "")
+    lock = verification.get("lock")
+    if not lock:   # 本番は lock から入れる（§147）ので、lock の無い提案は本番に効かない
+        raise RuntimeError("検証の結果に lock が無いので、提案を作らない（§159）")
     steps = "\n".join(f"- {'✅' if s['ok'] else '🔴'} {s['name']}" for s in verification["steps"])
+    lock_md = ("\n**requirements.lock も作り直した**（§147・§159。クラウドの本番はこちらから入る）。lock で変わった版:\n"
+               + ("".join(f"- {c}\n" for c in lock["changes"]) or "- なし\n")
+               + ("- ⚠️ 今の lock の版にそろえると解けなかったので、依存もそろえずに解いた。上の一覧に、頼んでいない依存の版上げが入っている\n"
+                  if lock.get("loose") else "") + "\n")
     body = ("自己保守（`python -m kabuscout.upkeep`、ジャーナル §105）が作った更新の提案です。\n\n"
             "| ライブラリ | 今 | 新しい版 |\n|---|---|---|\n" + "".join(f"| {c['name']} | {c['frm']} | {c['to']} |\n" for c in candidates) +
             f"\n新しい版で確かめたこと（使い捨ての仮想環境・Python {sys.version_info.major}.{sys.version_info.minor}）:\n{steps}\n"
-            f"- 株価の一致（今の版と新しい版で同じ日の終値）: {compare}\n\n"
+            f"- 株価の一致（今の版と新しい版で同じ日の終値）: {compare}\n" + lock_md
             + ("\n⚠️ **この版は手元の Mac（Python " + LOCAL_PYTHON + "）には入らない**（依存するライブラリが新しい Python を要る）。"
                "取得（またはライブラリのインストール）が壊れたので、クラウドを直すための案として出している。マージすると、Mac で requirements.txt を入れ直したときに失敗する。"
                "Mac の今の仮想環境は、入れ直さない限り古い版のまま（launchd のジョブは requirements.txt を入れ直さない）なので、Mac 側の取得は直らない。"
@@ -528,8 +561,10 @@ def propose_update(gh: GitHub, root: Path, req_new: str, candidates: list[dict],
     try:
         git("checkout", "-B", branch)
         (root / "requirements.txt").write_text(req_new)
+        (root / "requirements.lock").write_text(lock["text"])
+        git("add", "requirements.txt", "requirements.lock")
         git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-am", title + "\n\n自己保守（kabuscout.upkeep）の検証つきの提案。ジャーナル §105")
+            "commit", "-m", title + "\n\n自己保守（kabuscout.upkeep）の検証つきの提案。requirements.lock も作り直した。ジャーナル §105・§159")
         dest = f"https://x-access-token:{gh.token}@github.com/{gh.repo}.git" if gh.token else "origin"
         try:
             git("push", dest, f"HEAD:refs/heads/{branch}")
@@ -769,6 +804,15 @@ def keepalive_item(days: float | None) -> dict:
 # ============================================================== 本番の実行の失敗の分類
 TRIAGE_RULES = [
     # (区分, 説明, 修復の手順, 失敗した手順の名前の正規表現, ログの正規表現, 自動の修復（ライブラリの更新を試す）)
+    # lock（§147）から入れるときのハッシュの不一致・固定の漏れは、新しい版を試しても直らない（試すと別のファイルを入れにいく）ので、
+    # 「インストールの失敗」より先に見て、止めて知らせるだけにする（§159）
+    ("hash", "ライブラリのファイルが lock のハッシュと合わない",
+     "🚨 自動では直さない（新しい版も試さない）。PyPI の同じ版のファイルが差し替えられたか、途中で書き換えられたおそれがある。"
+     "ログの「Expected / Got」とライブラリ名を見て、PyPI のその版の様子を人が確かめるまで、lock を作り直さない・再実行しない",
+     r"", r"DO NOT MATCH THE HASHES", False),
+    ("lock", "lock に固定されていない依存がある",
+     "lock の作り忘れ・作り方の誤り。新しい版は試さない。docs/RESTORE.md「ライブラリの版（lock）」の手順で lock を作り直す PR を人が出す",
+     r"", r"In --require-hashes mode, all requirements must have their versions pinned|Hashes are required in --require-hashes mode", False),
     ("backup", "バックアップ（private リポジトリへの控え）の失敗", "データはキャッシュに保存済み。BACKUP_DEPLOY_KEY とバックアップ用リポジトリを確かめる（docs/RESTORE.md）",
      r"Back up|backup", r"", False),
     ("cache", "データのキャッシュが無い", "キャッシュが消えた。restore_from_backup=true で手動実行してバックアップから戻す（docs/RESTORE.md）",
@@ -915,7 +959,7 @@ def run_deps(cfg: dict, gh: GitHub, repair: bool, verify: bool, base_canary: dic
     prop = None
     if d["candidates"] and verify:
         new = apply_candidates(req, d["candidates"])
-        v = verify_requirements(new, base_canary=base_canary)
+        v = verify_requirements(new, base_canary=base_canary, free=tuple(c["name"] for c in d["candidates"]))
         cmp_ok, cmp = (False, "比べていない")
         if v["ok"] and v.get("canary") and base_canary and base_canary.get("yahoo_ok"):
             a = next(p for p in base_canary["probes"] if p["name"] == "Yahoo 株価").get("closes", {})
@@ -1054,7 +1098,7 @@ def triage_cmd(cfg: dict, run_id: int, dry_run: bool = False, verify: bool = Tru
         if prop and (prop.get("url") or prop.get("created")):
             _notify(cfg, "🔧 KabuScout: 修復の提案", f"{prop.get('title')}\n{prop.get('url') or prop.get('compare')}", dry_run)
     elif t["repair"]:
-        print("ライブラリが全部は入らなかったので、自動の修復は試さない（requirements.txt を入れられる状態になってから）")
+        print("lock（requirements.lock）が入らなかったので、自動の修復は試さない（lock から入れられる状態になってから）")
     return dict(triage=t, proposal=prop, writes=gh.writes)
 
 

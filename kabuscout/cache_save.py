@@ -15,11 +15,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+from .backup import _sha
 
 # 変わっていても保存しなくてよいもの。増やすときは、次の実行が必ず取り直すか作り直すことをコードで確かめる
 REFETCHED = (
@@ -42,8 +43,7 @@ def fingerprints(root: Path) -> dict[str, str]:
     for p in sorted(Path(root).rglob("*")):
         rel = p.relative_to(root).as_posix()
         if p.is_file() and not refetched(rel):
-            with open(p, "rb") as f:
-                out[rel] = hashlib.file_digest(f, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(f.read()).hexdigest()
+            out[rel] = _sha(p)
     return out
 
 

@@ -108,6 +108,14 @@ jobs:
         if: github.event.inputs.restore_from_backup == 'true' && steps.cache.outputs.cache-matched-key == ''
         run: python -m kabuscout restore --from _backup && rm -rf _backup
 
+      # 実行の前の data/ の指紋（下の「保存するか」の判定に使う。kabuscout/cache_save.py、ジャーナル §157）。
+      # キャッシュが無くてバックアップから戻した日は書かない＝必ず保存する。失敗しても本番は止めず、保存する側に倒れる
+      - name: Fingerprint data before the run
+        if: steps.cache.outputs.cache-matched-key != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python -m kabuscout.cache_save mark --mark "$RUNNER_TEMP/data-mark.json"
+
       - name: Run screening
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -137,8 +145,17 @@ jobs:
         continue-on-error: true
         run: python -m kabuscout shadow-due
 
+      # 次の実行が取り直すファイル（株価の四本値など）しか変わっていなければ保存しない（同じ日の2回目の実行。§157）。
+      # 判定に失敗したとき・ほかのファイルが1つでも変わったときは save=false にならず、今までどおり保存する
+      - name: Decide whether data needs saving
+        id: keep
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python -m kabuscout.cache_save check --mark "$RUNNER_TEMP/data-mark.json"
+
       # 成功したときだけ保存する（失敗した実行の書きかけのファイルを翌日に引き継がない）
       - uses: actions/cache/save@v5
+        if: steps.keep.outputs.save != 'false'
         with:
           path: data
           key: kabuscout-data-${{ github.run_id }}
@@ -184,7 +201,7 @@ jobs:
   # （翌日の実行は一番新しいキャッシュ＝これを読む）。失敗しても本番には影響しない（影の点が付かない日ができるだけ）
   shadow:
     needs: screen
-    if: ${{ !cancelled() && needs.screen.outputs.shadow_due == 'true' }}   # バックアップが失敗しても動く（キャッシュはその前に保存済み）
+    if: ${{ !cancelled() && needs.screen.outputs.shadow_due == 'true' }}   # バックアップが失敗しても動く（キャッシュはその前に保存済み。§157 で保存しなかった日は、その日の前の実行のものを読む）
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

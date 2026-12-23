@@ -24,14 +24,15 @@ def _cut(m, n):
     return S.Mkt(cal=m.cal[:n], codes=m.codes, sector=m.sector, **{k: getattr(m, k)[:n] for k in ("o", "c", "seen", "fac", "div", "can", "turn20")})
 
 
-@pytest.mark.parametrize("splits", [False, True])
-def test_book_from_lists_equals_full_scores(splits):
+@pytest.mark.parametrize("splits,reserve", [(False, False), (True, False), (False, True)])
+def test_book_from_lists_equals_full_scores(splits, reserve):
+    RULE = S.replace(globals()["RULE"], reserve=reserve)
     _, _, m, score, elig = _market(T=200, splits=splits)
     days = list(range(30, 200, 20))
     froze, ok = score.copy(), elig.copy()
-    for i in days:                                                 # 2晩目も1晩目の一覧のまま
-        if i + 1 < len(froze):
-            froze[i + 1], ok[i + 1] = score[i], elig[i]
+    for i in days:                                                 # 2晩目からも1晩目の一覧のまま
+        for q in range(i + 1, min(i + 1 + B.BUY_NIGHTS, len(froze))):
+            froze[q], ok[q] = score[i], elig[i]
     a = S.simulate(m, froze, ok, RULE, str(m.cal[30].date()), "2030-01-01")
     b = B.replay(m, _lists(m, score, elig, days), "s0", RULE)
     assert len(a["trades"]) > 20
@@ -53,6 +54,23 @@ def test_orders_tonight_are_what_happens_next():
     assert [c for c, _ in nxt["buy"]] == [c for c, _ in eve["buy2"]] and not nxt["sell"]
     after = B.replay(_cut(m, 53), {k: v for k, v in ls.items() if k <= m.cal[50]}, "s0", RULE)
     assert set(after["held"]) == set(nxt["held"]) | {c for c, _ in nxt["buy"]} and not (after["sell"] or after["buy"])
+
+
+def test_orders_that_do_not_fit_the_buying_power_wait_for_the_next_nights():
+    """最初の晩: 余力は値幅の上限で押さえられるので、全部は注文できない。残りは次の晩からの一覧に回り、最後は同じ数を持つ。"""
+    _, _, m, score, elig = _market(T=80, seed=5)
+    m.can[:], r = True, S.replace(RULE, reserve=True)
+    ls = _lists(m, score, elig, [30, 50, 70])
+    now = {k: v for k, v in ls.items() if k <= m.cal[30]}
+    px = dict(zip(m.codes, m.c[30] * m.fac[30]))
+    one = B.replay(_cut(m, 31), now, "s0", r)
+    assert 0 < len(one["buy"]) < RULE.n and one["buy2"]
+    assert sum(B.held(n, px[c]) for c, n in one["buy"]) <= 1_000_000                         # 今夜の分は、押さえられても余力に入る
+    assert sum(n * px[c] for c, n in one["buy"] + one["buy2"]) <= 1_000_000
+    two = B.replay(_cut(m, 32), now, "s0", r)
+    assert [c for c, _ in two["buy"]] == [c for c, _ in one["buy2"]]
+    assert len(B.replay(_cut(m, 36), now, "s0", r)["held"]) == RULE.n
+    assert B.RULE == S.replace(S.FINAL.rule, reserve=True) and not S.FINAL.rule.reserve
 
 
 def test_list_is_written_once_and_read_back(tmp_path):
@@ -114,8 +132,8 @@ def test_night_and_work_of_the_day():
     ls = {pd.Timestamp("2026-12-23"): None}
     w = lambda d, x=ls: B.work_tonight(x, pd.Timestamp(d), 20)  # noqa: E731
     assert w("2026-12-23", {}) == "decide" and w("2026-12-23") == "none"
-    assert w("2026-12-24") == "report"                              # 買いの晩
-    assert w("2026-12-28") == "none" and w("2026-12-25") == "report" and w("2026-12-30") == "report"      # 週の最後の営業日（12/31 は休み）
+    assert w("2026-12-24") == w("2026-12-25") == w("2026-12-28") == w("2026-12-29") == "report"            # 買いが続くことのある4晩
+    assert w("2027-01-05") == "none" and w("2026-12-30") == "report" and w("2027-01-08") == "report"      # 週の最後の営業日（12/31 は休み）
     assert w("2027-01-23") == "none"                                # 土曜
     assert w("2027-01-25") == "decide" and w("2027-01-25", {**ls, pd.Timestamp("2027-01-25"): None}) == "none"
     assert w("2027-01-26", {**ls, pd.Timestamp("2027-01-25"): None}) == "report"

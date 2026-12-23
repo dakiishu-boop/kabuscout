@@ -8,6 +8,7 @@
 - 一覧は、決めた晩のものを後から書き換えない（1つの晩に1ファイル）。口座は、一覧と株価から毎回計算し直す。
 - 入れ替えは最初の晩から20営業日ごと。1晩目に売り、2晩目に「1晩目の一覧のまま」買う（どちらも翌朝の寄付）。
 - 口座は、判定と同じ種ごとの7つと、人が使う「平均」（7つのモデルの日ごとの順位の平均）の8つ。
+- S株の成行の買いは「株数 × 値幅の上限の値段」で余力が押さえられるので、入り切らない注文は次の晩に回す（RULE.reserve。判定の計算との違いはこれだけで、過去の計算では年 −0.3pt）。
 - 本番の口座・通知・キャッシュには触れない（読むだけ）。注文は出さない。
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ from research import slow_167 as S  # noqa: E402
 log = logging.getLogger("slow_book")
 SEEDS = tuple(range(7))      # 判定と同じ種
 AVG = "平均"
+RULE = replace(S.FINAL.rule, reserve=True)
+BUY_NIGHTS = 4               # 買いの注文が続くことのある晩の数（入れ替えの晩の次の晩から。余力の押さえで、残りを後に回すため）
 KEEP_ROWS = 300              # 一覧に残す深さ。持ち続ける幅（240）と、新しく買うときに見る深さ（100）より広く
 
 
@@ -150,7 +153,7 @@ def add_days(m: S.Mkt, n: int = 2) -> S.Mkt:
 
 
 def matrices(m: S.Mkt, lists: dict, col: str, every: int) -> tuple[np.ndarray, np.ndarray]:
-    """一覧を「日 × 銘柄」の点数と、買ってよい印に直す。次の日の晩（買いを決める晩）には、前の晩の一覧をそのまま使う。"""
+    """一覧を「日 × 銘柄」の点数と、買ってよい印に直す。次の日からの晩（買いを決める晩と、残りを注文する晩）には、入れ替えの晩の一覧をそのまま使う。"""
     sc, ok = np.full(m.c.shape, np.nan, "float32"), np.zeros(m.c.shape, bool)
     at = pd.Index(m.codes)
     i0 = int(m.cal.searchsorted(min(lists)))
@@ -160,7 +163,7 @@ def matrices(m: S.Mkt, lists: dict, col: str, every: int) -> tuple[np.ndarray, n
             raise ValueError(f"{day.date()} の一覧は、最初の晩から{every}営業日ごとの日ではありません（株価の暦と合いません）")
         o = t[col].to_numpy()
         k = (j >= 0) & (o >= 0)
-        for q in (i, i + 1):
+        for q in range(i, i + 1 + BUY_NIGHTS):
             if q < len(m.cal):
                 sc[q, j[k]], ok[q, j[k]] = -o[k], t["elig"].to_numpy()[k] == 1
     return sc, ok
@@ -168,7 +171,7 @@ def matrices(m: S.Mkt, lists: dict, col: str, every: int) -> tuple[np.ndarray, n
 
 def replay(m: S.Mkt, lists: dict, col: str, rule: S.Rule = None) -> dict:
     """最初の一覧の晩から最後の株価の日までの口座と、今夜・明日の夜の注文。"""
-    rule = rule or S.FINAL.rule
+    rule = rule or RULE
     start = str(min(lists).date())
     x = add_days(m)
     n = len(m.cal)
@@ -202,7 +205,7 @@ def next_decision(first: pd.Timestamp, day: pd.Timestamp, every: int) -> tuple[b
 
 
 def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
-    """その晩にすること: decide=一覧を作る（入れ替えの晩） / report=表だけ作り直す（買いの晩と、週の最後の営業日） / none=何もしない。"""
+    """その晩にすること: decide=一覧を作る（入れ替えの晩） / report=表だけ作り直す（買いの晩が続くことのある4晩と、週の最後の営業日） / none=何もしない。"""
     from kabuscout.pipeline import is_trading_day
     if not lists:
         return "decide"
@@ -210,13 +213,14 @@ def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
         return "none"
     if next_decision(min(lists), day, every)[0]:
         return "none" if day in lists else "decide"
-    before = day - pd.Timedelta(days=1)
-    while not is_trading_day(before):
+    k, before = 0, day                                             # k: 一番新しい一覧の晩から何営業日目か
+    while before > max(lists) and k <= BUY_NIGHTS:
+        k += is_trading_day(before)
         before -= pd.Timedelta(days=1)
     after = day + pd.Timedelta(days=1)
     while not is_trading_day(after):
         after += pd.Timedelta(days=1)
-    return "report" if before in lists or after.isocalendar()[:2] != day.isocalendar()[:2] else "none"
+    return "report" if 1 <= k <= BUY_NIGHTS or after.isocalendar()[:2] != day.isocalendar()[:2] else "none"
 
 
 def shares(n: float) -> str:
@@ -227,6 +231,11 @@ def shares(n: float) -> str:
     return f"{n:,}（通常 {n // 100 * 100:,}" + (f"＋S株 {n % 100}）" if n % 100 else "）")
 
 
+def held(n: float, close: float) -> float:
+    """S株の成行の買いで押さえられる余力: 株数 × 翌日の値幅の上限の値段（約定すると差額は戻る）。"""
+    return n * (close + float(S.limit_width(close)))
+
+
 def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> list[str]:
     """自分の口座で回す人のための一覧（ペーパーの口座と持ち高がずれていても使える）: 新しく買う候補と、持ち続けてよい銘柄。
     今は新しく買えない銘柄（売買代金が減ったなど）を持っているときだけ、240位の境目の数銘柄がペーパーの口座とずれることがある。"""
@@ -234,9 +243,11 @@ def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> lis
     one = rule.capital / rule.n
     edge = ok[col].iloc[min(rule.keep, len(ok)) - 1]                  # 買ってよい銘柄の 240 番目。今は新しく買えない銘柄も、これより上なら持ち続けてよい
     keep = t[(t[col] >= 0) & (t[col] <= edge)].sort_values(col)["code"]
-    L = [f"**自分の口座で回すとき**: 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る（1晩目）。空いた数だけ、候補の上から、まだ持っていないものを買う（2晩目）。", "",
-         f"新しく買う候補（上から{top}。株数は1銘柄 {one:,.0f}円のとき）", "", "| 順 | コード | 銘柄 | 終値 | 株数 |", "|---|---|---|---|---|"]
-    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {shares(one // r.close)} |" for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
+    L = ["**自分の口座で回すとき**: 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る（1晩目）。空いた数だけ、候補の上から、まだ持っていないものを買う（2晩目）。",
+         "S株の成行の買いは、約定するまで「注文に要る余力」の分だけ余力が押さえられる。入り切らない注文は、約定した後の次の晩に出す。", "",
+         f"新しく買う候補（上から{top}。株数は1銘柄 {one:,.0f}円のとき）", "", "| 順 | コード | 銘柄 | 終値 | 株数 | 注文に要る余力 |", "|---|---|---|---|---|---|"]
+    L += [f"| {i + 1} | {r.code} | {r.name_} | {r.close:,.0f}円 | {shares(one // r.close)} | {held(one // r.close, r.close):,.0f}円 |"
+          for i, r in enumerate(ok.rename(columns={"name": "name_"}).head(top).itertuples())]
     return L + ["", f"持ち続けてよい銘柄（{rule.keep}位以内、上から順）: " + " ".join(keep), ""]
 
 
@@ -261,7 +272,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     lists = read_lists(folder)
     if not lists:
         raise SystemExit("一覧が1つもありません")
-    first, every = min(lists), S.FINAL.rule.every
+    first, every = min(lists), RULE.every
     m = market(cfg, str((first - pd.Timedelta(days=60)).date()), end)
     cols = [f"s{s}" for s in SEEDS] + [AVG]
     R = {c: replay(m, lists, c) for c in cols}
@@ -273,13 +284,13 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     def table(title, rows, buy):
         if not rows:
             return
-        L.extend([f"**{title}**（{len(rows)}件" + (f"、合計 約{sum(n * px[c] for c, n in rows) / 1e4:.1f}万円）" if buy else "）"), "",
+        L.extend([f"**{title}**（{len(rows)}件" + (f"、合計 約{sum(n * px[c] for c, n in rows) / 1e4:.1f}万円、注文に要る余力 約{sum(held(n, px[c]) for c, n in rows) / 1e4:.1f}万円）" if buy else "）"), "",
                   "| コード | 銘柄 | 株数 | 終値 | 金額 |", "|---|---|---|---|---|"])
         L.extend(f"| {c} | {nm.get(c, '')} | {shares(n)} | {px[c]:,.0f}円 | {n * px[c]:,.0f}円 |" for c, n in rows)
         L.append("")
     table("今夜の売り（翌朝の寄付）", a["sell"], False)
     table("今夜の買い（翌朝の寄付）", a["buy"], True)
-    table("明日の夜の買い（見込み。株数は明日の終値で決め直す）", a["buy2"], True)
+    table("明日の夜の買い（見込み。株数は明日の終値で決め直す。今夜の余力に入り切らない分も、ここに回る）", a["buy2"], True)
     if not (a["sell"] or a["buy"] or a["buy2"]):
         L.extend(["今夜の注文はありません。", ""])
     L.extend(["| 口座 | 資産 | 始めてから | 最大下落 | 持っている数 | 終わった取引 |", "|---|---|---|---|---|---|"])
@@ -291,7 +302,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
         L.extend(since_start(cfg, e.index))
     newest = max(lists)
     if (day - newest).days <= 6:                                   # 一覧ができてから1週間だけ載せる（古い一覧で売買しないように）
-        L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], S.FINAL.rule)])
+        L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], RULE)])
     L.extend(["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.2%のコストを引いています。"])
     return "\n".join(L)
 
@@ -315,7 +326,7 @@ def main(argv=None) -> int:
     if a.cmd == "due":                                              # 今夜の仕事（重い計算の前に見る）。GitHub Actions の出力の形で書く
         day = pd.Timestamp(a.end) if a.end else night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
         ls = read_lists(Path(a.book))
-        print(f"work={work_tonight(ls, day, S.FINAL.rule.every)}\nday={day.date()}")
+        print(f"work={work_tonight(ls, day, RULE.every)}\nday={day.date()}")
         return 0
     if a.cmd == "decide":
         t, info = decide(cfg, a.end)

@@ -77,8 +77,14 @@ def set_arm(arm: str) -> None:
 
 def pool_of(cfg: dict, arm: str) -> pd.DataFrame:
     pl = pd.read_parquet(cfg["data"]["pool_path"])
-    if arm == "cut":  # 1日で3倍以上・3分の1以下の段差が、シグナルの後の最長の保有日数（60本）までにかかる行を除く
-        _, ec, cl = _errors(PriceStore(cfg["data"]["price_dir"]))
+    if arm in ("cut", "cut3", "cut2"):
+        # シグナルの後の最長の保有日数（60本）までに段差がかかる行を除く。cut: 1日で3倍以上・3分の1以下の全部 / cut3: そのうち 2270・8766・2323 だけ /
+        # cut2: 1.9倍以上・0.53倍以下で水準が戻らないものまで広げる（本物の値動きも混じる。結果がどれだけ動くかを見るため）
+        ev, ec, cl = _errors(PriceStore(cfg["data"]["price_dir"]))
+        if arm == "cut3":
+            ec = ec[ec["code"].isin(["2270", "8766", "2323"])]
+        if arm == "cut2":
+            ec = _wide(cl)
         h = _cross(pl, ec, cl.index, np.full(len(pl), float(max(cfg["research"]["plan_grid"]["horizon_days"]))))
         out("CUT", dict(rows=len(pl), dropped=int(h.sum())))
         return pl[~h].reset_index(drop=True)
@@ -686,6 +692,58 @@ def _logged():
     return held, ns
 
 
+def _targets(cfg: dict, store: PriceStore) -> tuple[list[str], dict]:
+    """併合で廃止になる銘柄: 決めてあるもの・上場廃止の一覧で理由に「株式併合」とあるもの・直近400日に 1/100 より小さい比が入ったもの・
+    直近400日に終値が1日で100倍以上になったもの。(銘柄, {銘柄: 壊れた終値の日と値})"""
+    from kabuscout import alerts
+    c, sp = store._raw("close"), store._raw("splits")
+    since = c.index.max() - pd.Timedelta(days=400)
+    al = alerts.load(cfg, c.index.max()) or {}
+    t = set(DELIST) | set(BAD) | {k for k, w in al.items() if "株式併合" in w}
+    z = sp[sp.index >= since]
+    z = z.loc[:, ((z > 0) & (z < 1 / 100)).any()]
+    broken: dict = {}
+    for k in _stocks(store):
+        x = c[k].dropna()
+        x = x[x > 0]
+        v = x.to_numpy()
+        for j in np.flatnonzero(v[1:] / v[:-1] >= 100):
+            if x.index[j + 1] >= since:
+                broken.setdefault(k, {})[str(x.index[j + 1].date())] = float(v[j + 1])
+    return sorted(t | set(z.columns) | set(broken)), broken
+
+
+def watch() -> None:
+    """17 が入るまで、週末の研究の後に毎回見るもの（検証の口座は hold 42〜48、損益の件数と最大は a2）。
+    併合で廃止になる銘柄の壊れた終値が、試行台帳の終値の範囲・ペーパー口座・autotrade に当たっていないか。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    codes, broken = _targets(cfg, store)
+    last = store._raw("close").index.max()
+    sp = store._raw("splits")
+    out("W_CODES", dict(last_price=str(last.date()), codes=codes, new=[k for k in codes if k not in DELIST and k not in BAD], broken=broken,
+                        small_ratio={k: {str(i.date()): float(v) for i, v in sp[k].dropna().items() if 0 < v < 1 / 100} for k in codes if k in sp and ((sp[k] > 0) & (sp[k] < 1 / 100)).any()}))
+    pl = pool_of(cfg, "asis")
+    H = int(cfg["labeling"]["horizon_days"])
+    d = pl[pl["complete"]]
+    dates = np.array(sorted(d["date"].unique()))
+    end = dates[-cfg["research"]["vault_days"] - H]
+    S = d[(d["date"] < end) & d["code"].isin(broken)]
+    idx = store.load(fields=["close"], codes=[cfg["universe"]["market_proxy"]])["close"].index
+    ev = pd.DataFrame([dict(code=k, date=pd.Timestamp(x)) for k, g in broken.items() for x in g], columns=["code", "date"])
+    hit = _cross(S, ev, idx, S["exit_days"].fillna(H).to_numpy("float64")) if len(S) else np.zeros(0, bool)
+    rows = ledger.read(cfg)
+    sh = np.array([r["sharpe_daily"] for r in rows if r.get("sharpe_daily") is not None and r["timestamp"] >= str((last - pd.Timedelta(days=6)).date())])
+    out("W_LEDGER", dict(search_end=str(end)[:10], rows_of_codes=len(S), hit=int(hit.sum()), new_rows=len(sh), sharpe=[float(sh.min()), float(sh.max())] if len(sh) else None))
+    con = sqlite3.connect(str(cfg["data"]["db_path"]))
+    for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%positions'").fetchall():
+        x = pd.read_sql(f"SELECT * FROM {n}", con)
+        h = x[x["code"].astype(str).isin(codes)]
+        out("W_PAPER", dict(table=n, rows=len(x), hit=h[[c for c in ("code", "status", "signal_date", "entry_date", "exit_date") if c in h]].to_dict("records")))
+    ad = cfg["data"]["db_path"].parent / "autotrade"
+    out("W_AUTO", {p.name: [k for k in codes if f'"{k}"' in p.read_text()] for p in sorted(ad.glob("state*.json"))})
+
+
 def ratio() -> None:
     """4722 の比（12/22 の終値から逆算した 1/10,000,000）が 12/23 の行に入ったと仮定し、写しの上で直近を計算し直して（pool.refresh）、
     4722 の行が残るか、−1 より小さい損益と損益の最大を見る。"""
@@ -762,7 +820,7 @@ def hold(seed: int, hyp: bool) -> None:
         m = m.union(pd.DatetimeIndex(["2026-12-24", "2026-12-25"]))
     cal = m[m >= pr["date"].min()]
     held, ns = _logged()
-    watch = list(DELIST) + BAD
+    watch, _ = _targets(cfg, PriceStore(cfg["data"]["price_dir"]))
     for who, kw in [("AI", dict(pick="ai"))] + ([(f"くじ{i}", dict(pick="random", seed=i)) for i in range(5)] if seed == 42 else []):
         held.clear()
         r = ns["simulate"](pr, cal, cfg, **kw)
@@ -984,6 +1042,21 @@ def jumps() -> None:
         out("J_TRAIN", dict(code=r.code, date=str(r.date.date()), strategies=r.strategies, ret=round(float(r.ret_plan), 4), exit=int(r.exit_plan)))
     big = d[(d["ret_plan"] > 1) & ~t]
     out("J_BIG_OTHER", dict(n=len(big), rows=big[["date", "code", "ret_plan"]].astype(str).to_dict("records")[:40]))
+
+
+def _wide(cl: pd.DataFrame) -> pd.DataFrame:
+    """掃除した終値の、1.9倍以上・0.53倍以下で、前後20本の中央値も 1.8倍以上・0.56倍以下に変わる段差。"""
+    rows = []
+    for k in cl.columns:
+        x = cl[k].dropna()
+        x = x[x > 0]
+        v = x.to_numpy()
+        q_ = v[1:] / v[:-1]
+        for j in np.flatnonzero((q_ >= 1.9) | (q_ <= 0.53)):
+            lv = np.median(v[j + 1:j + 21]) / np.median(v[max(0, j - 19):j + 1])
+            if lv >= 1.8 or lv <= 0.56:
+                rows.append(dict(code=k, date=x.index[j + 1], prev_date=x.index[j], ratio=float(q_[j])))
+    return pd.DataFrame(rows, columns=["code", "date", "prev_date", "ratio"])
 
 
 # 1日で3倍以上・3分の1以下の段差のうち、会社の事情で本当に起きたとみて除かないもの（日本航空と、スカイマークの破綻の後。推測）
@@ -1312,6 +1385,8 @@ if __name__ == "__main__":
         px2270()
     elif a[0] == "jumps":
         jumps()
+    elif a[0] == "watch":
+        watch()
     elif a[0] == "px":
         px(*a[1:4])
     elif a[0] == "near":

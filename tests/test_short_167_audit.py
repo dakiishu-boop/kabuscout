@@ -43,9 +43,8 @@ def test_trades_holding_through_an_impossible_move_are_marked():
     assert abs(t["part"][0] - 0.05) < 1e-12 and t["d0"][0] == str(m.cal[1].date())
 
 
-def _sets(both, late):
-    rows = [dict(form=f, k=k, offset=0, cagr=.28, after_tax=t, dd=-.4) for k in (0, 1) for f, t in
-            {A.AS_IS: .22, A.NO_ODD: .22, A.NO_STUCK: .22, A.BOTH: both, A.LATE: late, A.BIG: .2, A.C30: .2, A.C300: .2}.items()]
+def _sets(both, late, real=.195):
+    rows = [dict(form=f, k=k, offset=0, cagr=.28, after_tax={A.AS_IS: .22, A.BOTH: both, A.LATE: late, A.REAL: real}.get(f, .2), dd=-.4) for k in (0, 1) for f in A.ORDER]
     sh = dict(n=100, ret=.005, part=1.0)
     mon = lambda k: [dict(month=q, start=f"2019-{q:02d}-01", after_tax=.2 + .01 * (q > 6), **(dict(nisa=.205, taxed=.19) if k == 0 else {})) for q in range(1, 13)]  # noqa: E731
     return [dict(k=k, start="2019-01-04", end="2026-12-18", rows=[r for r in rows if r["k"] == k], all=sh, odd=dict(n=1, ret=.5, part=.1), fixed=dict(n=0, ret=0., part=0.), stuck_buy=1, stuck_sell=2,
@@ -54,9 +53,10 @@ def _sets(both, late):
 
 def test_reading_follows_the_lines_written_before_the_run():
     a = A.table(_sets(.215, .20))
-    assert "続き B の数字はそのまま" in a and "特定口座の S&P500 は下回らない" in a and "NISA の S&P500 に勝ったのは 12/24" in a and "| 1234 | 2020-01-06 | 2020-01-14 | 500円 | +40% | +8.0% | 2 | — | — |" in a
-    b = A.table(_sets(.205, .18))
-    assert "続き B の主な数字を置き換えて読み直す" in b and "決めた朝に必ず注文できる人だけの候補" in b
+    assert "1.0pt 以上は下がらない" in a and "NISA の S&P500 には届かない" in a and "特定口座の S&P500 は下回らない" in a and "NISA の S&P500 に勝ったのは 12/24" in a and "| 1234 | 2020-01-06 | 2020-01-14 | 500円 | +40% | +8.0% | 2 | — | — |" in a
+    b = A.table(_sets(.205, .18, real=.18))
+    assert "1.0pt 以上下がった" in b and "決めた朝に必ず注文できる人だけの候補" in b and "特定口座の S&P500 に届かない" in b
+    assert "NISA の S&P500 も上回る" in A.table(_sets(.22, .2, real=.206))
 
 
 def test_audit_uses_the_same_rule_as_the_main_row():

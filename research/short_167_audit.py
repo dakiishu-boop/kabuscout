@@ -26,7 +26,9 @@ log = logging.getLogger("short_167_audit")
 RULE = B.FORMS[B.MAIN]
 OVER, AHEAD, STUCK = 1.05, 30, 0.999          # 起こりえない動き（制限値幅の何倍か）・その何営業日前から買わないか・張り付きとみなす割合
 AS_IS, NO_ODD, NO_STUCK, BOTH = "そのまま", "起こりえない動きのある取引を除く", "寄付が制限値幅いっぱいの日は売買できない", "上の2つの両方"
-LATE, BIG, C30, C300 = "1営業日遅れ", "売買代金の上位500だけ", "元手30万円", "元手300万円"
+HOLD, REAL = "買いの余力を値幅の上限で押さえられる", "余力の押さえ＋上の2つの両方（実際に注文できる形）"
+LATE, BIG, C30, C300, TEN = "1営業日遅れ", "売買代金の上位500だけ", "元手30万円", "元手300万円", "10銘柄（余力の押さえあり）"
+ORDER = (AS_IS, NO_ODD, NO_STUCK, BOTH, HOLD, REAL, LATE, BIG, C30, C300, TEN)
 
 
 def moves(m: S.Mkt) -> tuple[np.ndarray, np.ndarray]:
@@ -72,8 +74,10 @@ def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, eve
     calm, free = elig & ~soon(odd), replace(m, can=m.can & ~stuck)
     late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
     top = S.top_by_turnover(m, elig, 500)
-    forms = {AS_IS: (m, sc, elig, RULE), NO_ODD: (m, sc, calm, RULE), NO_STUCK: (free, sc, elig, RULE), BOTH: (free, sc, calm, RULE), LATE: (m, late, elig, RULE),
-             BIG: (m, np.where(top | ~elig, sc, np.nan), top, RULE), C30: (m, sc, elig, replace(RULE, capital=300_000)), C300: (m, sc, elig, replace(RULE, capital=3_000_000))}
+    held = replace(RULE, reserve=True)
+    forms = {AS_IS: (m, sc, elig, RULE), NO_ODD: (m, sc, calm, RULE), NO_STUCK: (free, sc, elig, RULE), BOTH: (free, sc, calm, RULE), HOLD: (m, sc, elig, held), REAL: (free, sc, calm, held),
+             LATE: (m, late, elig, held), BIG: (m, np.where(top | ~elig, sc, np.nan), top, held), C30: (m, sc, elig, replace(held, capital=300_000)), C300: (m, sc, elig, replace(held, capital=3_000_000)),
+             TEN: (m, sc, elig, replace(held, n=10, keep=60, depth=50))}
     col = {c: j for j, c in enumerate(m.codes)}
     fixed: dict[int, list[int]] = {}
     for c, _, t1, *_ in d["fixes"]:
@@ -95,7 +99,7 @@ def one_set(cfg: dict, k: int, start: str = B.START, end: str | None = None, eve
     sp = next(v for n, v in S.indices(cfg, m.cal[(m.cal >= start) & (m.cal <= end)]).items() if n.startswith("S&P500")) if k == 0 else None
     for mon in range(1, 13):                      # §142 と同じ: 始める年の各月の最初の営業日から始める
         a = max(str(m.cal[m.cal >= f"{start[:4]}-{mon:02d}-01"][0].date()), start)
-        row = dict(month=mon, start=a, after_tax=S.summary(S.simulate(m, sc, elig, RULE, a, end), ew)["after_tax"])
+        row = dict(month=mon, start=a, after_tax=S.summary(S.simulate(m, sc, elig, held, a, end), ew)["after_tax"])
         if sp is not None:
             row.update(nisa=S.cagr(sp.loc[a:]), taxed=B.taxed_once(sp.loc[a:]))
         out["months"].append(row)
@@ -108,7 +112,7 @@ def table(sets: list[dict]) -> str:
     L = [f"期間 {sets[0]['start']}〜{sets[0]['end']}、{B.MAIN}、種の組 {len(sets)} × ずらし {len(B.OFFS)}", "",
          "| 条件 | 年率（税の前） | 年率（特定口座・税引後） | そのままとの差 | 最大下落 平均・最悪 |", "|---|---|---|---|---|"]
     base = R[R["form"] == AS_IS]["after_tax"].mean()
-    for name in (AS_IS, NO_ODD, NO_STUCK, BOTH, LATE, BIG, C30, C300):
+    for name in ORDER:
         q = R[R["form"] == name]
         by = q.groupby("k")["after_tax"].mean()
         L.append(f"| {name} | {q['cagr'].mean():+.1%} | {q['after_tax'].mean():+.1%}（組ごと {by.min():+.1%}〜{by.max():+.1%}） | {100 * (q['after_tax'].mean() - base):+.1f}pt | {q['dd'].mean():.0%}・{q['dd'].min():.0%} |")
@@ -125,13 +129,15 @@ def table(sets: list[dict]) -> str:
     M = pd.DataFrame([dict(k=s["k"], **x) for s in sets for x in s["months"]])
     ref = M[M["k"] == M["k"].min()].set_index("month")
     M["win_nisa"], M["win_taxed"] = M["after_tax"] > M["month"].map(ref["nisa"]), M["after_tax"] > M["month"].map(ref["taxed"])
-    L += ["", f"始める月ごと（{sets[0]['start'][:4]}年、ずらしなし）", "", "| 始める日 | 短期の AI 税引後（7組の平均・範囲） | S&P500 特定口座 | S&P500 NISA | NISA に勝った組 |", "|---|---|---|---|---|"]
+    L += ["", f"始める月ごと（{sets[0]['start'][:4]}年、ずらしなし、余力の押さえあり）", "", "| 始める日 | 短期の AI 税引後（7組の平均・範囲） | S&P500 特定口座 | S&P500 NISA | NISA に勝った組 |", "|---|---|---|---|---|"]
     for mon, q in M.groupby("month"):
         L.append(f"| {ref.at[mon, 'start']} | {q['after_tax'].mean():+.1%}（{q['after_tax'].min():+.1%}〜{q['after_tax'].max():+.1%}） | {ref.at[mon, 'taxed']:+.1%} | {ref.at[mon, 'nisa']:+.1%} | {int(q['win_nisa'].sum())}/{len(q)} |")
     fall = 100 * (R[R["form"] == BOTH]["after_tax"].mean() - base)
-    late, taxed = R[R["form"] == LATE]["after_tax"].mean(), float(ref.at[1, "taxed"])
+    late, real, taxed, nisa = R[R["form"] == LATE]["after_tax"].mean(), R[R["form"] == REAL]["after_tax"].mean(), float(ref.at[1, "taxed"]), float(ref.at[1, "nisa"])
     L += ["", f"NISA の S&P500 に勝ったのは {int(M['win_nisa'].sum())}/{len(M)}、特定口座の S&P500 に勝ったのは {int(M['win_taxed'].sum())}/{len(M)}。",
-          f"→ 読み方1・2: 両方を直すと {fall:+.1f}pt。" + ("1.0pt 以上下がったので、続き B の主な数字を置き換えて読み直す" if fall <= -1.0 else "1.0pt 以上は下がらないので、続き B の数字はそのまま"),
+          f"→ 読み方1・2: 両方を直すと {fall:+.1f}pt。" + ("1.0pt 以上下がった" if fall <= -1.0 else "1.0pt 以上は下がらない"),
+          f"→ 読み方（実際に注文できる形）: 税引後 {real:+.1%} 対 S&P500 の NISA {nisa:+.1%}・特定口座 {taxed:+.1%}。"
+          + ("NISA の S&P500 も上回る" if real >= nisa else "特定口座の S&P500 は上回るが、NISA の S&P500 には届かない" if real >= taxed else "S株で回しても、特定口座の S&P500 に届かない"),
           f"→ 読み方（1営業日遅れ）: {late:+.1%} 対 特定口座の S&P500 {taxed:+.1%}。" + ("決めた朝に必ず注文できる人だけの候補" if late < taxed else "1日遅れても、特定口座の S&P500 は下回らない")]
     return "\n".join(L)
 

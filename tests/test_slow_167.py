@@ -393,3 +393,16 @@ def test_score_averages_every_member_and_feature_set(monkeypatch):
     assert np.allclose(out, want, atol=1e-6)
     assert not S.uses_fund(sp) and S.uses_fund(S.Spec()) and S.uses_fund(S.replace(sp, cols=[["a"], ["roe"]]))
     assert len({(s + 7 * q) % 10 for s in (0,) for q in range(3)}) == 3 and len({s + 7 * q for s in range(7) for q in range(3)}) == 21    # 学習日もモデルも重ならない
+
+
+def test_buying_power_is_held_at_the_day_limit_and_the_rest_waits_one_night():
+    # 1,000円の株（値幅300円）を3つ、元手30万円で。1株の注文に 1,300円の余力が要るので、1晩目は2つ、残りは次の晩に株数を減らして買う
+    T, N = 8, 3
+    one = np.ones((T, N))
+    m = S.Mkt(cal=pd.bdate_range("2020-01-06", periods=T), codes=np.array(["1", "2", "3"]), o=one * 1000, c=one * 1000, seen=one > 0, fac=one, div=one * 0, can=one > 0,
+              turn20=one * 1e9, sector=np.array(["a"] * N))
+    sc = np.tile(np.array([3.0, 2.0, 1.0]), (T, 1))
+    r = S.Rule(n=3, every=20, keep=3, depth=3, cost=0.0, capital=300_000)
+    a, b = (S.simulate(m, sc, one > 0, S.replace(r, reserve=x), "2020-01-06", "2020-01-15") for x in (False, True))
+    assert sorted(p[0] for p in a["open"].values()) == [100, 100, 100] and {p[2] for p in a["open"].values()} == {1}
+    assert [b["open"][j][0] for j in (0, 1, 2)] == [100, 100, 76] and [b["open"][j][2] for j in (0, 1, 2)] == [1, 1, 2]

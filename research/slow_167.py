@@ -503,6 +503,7 @@ class Rule:
     dividends: bool = True
     sector_cap: int = 0         # 同じ業種は何銘柄まで（0 は制限なし）
     min_hold: int = 0           # 買ってからこの回数の入れ替えまでは順位では売らない
+    reserve: bool = False       # True: 買いの注文は「株数 × 値幅の上限の値段」で余力を押さえられる（SBI の S株の成行）。入り切らない分は次の晩に注文する
 
     def to_dict(self):
         return asdict(self)
@@ -546,11 +547,11 @@ def simulate(m: Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str, e
         cash += u * fp
         trades.append((j, d0, i, e, fp, u, why))
 
-    def decide_buys(i):
-        """i 日の引け後の点数で、空いた枠に買う銘柄と株数を決める。"""
+    def decide_buys(i) -> bool:
+        """i 日の引け後の点数で、空いた枠に買う銘柄と株数を決める。返す: 余力が押さえられて、次の晩に回した注文があるか。"""
         slots = r.n - len(pos) if r.buy == "next_open" else r.n - (len(pos) - len(sells))
         if slots <= 0:
-            return
+            return False
         s = score[i]
         ok = elig[i] & np.isfinite(s)
         cand = np.nonzero(ok)[0]
@@ -582,12 +583,20 @@ def simulate(m: Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str, e
                 continue
             raw = m.c[i, j] * m.fac[i, j]    # 実際の株価
             n = np.floor(min(cap, avail) / (raw * (1 + half)) / r.lot + 1e-9) * r.lot
+            need = raw * (1 + half)          # 1株の注文に使う余力
+            if r.reserve:
+                need = raw + float(limit_width(raw))
+                if n * need > avail:
+                    if buys:
+                        return True
+                    n = np.floor(avail / need / r.lot + 1e-9) * r.lot       # 1つも入り切らなければ、株数を減らして出す
             if n <= 0:
                 continue
             buys.append((int(j), n * m.fac[i, j]))   # 調整後の株数 = 実際の株数 × fac
-            avail -= n * raw * (1 + half)
+            avail -= n * need
             cnt[m.sector[j]] = cnt.get(m.sector[j], 0) + 1
             slots -= 1
+        return False
 
     for i in range(i0, i1):
         # 1) 配当（前の日の引けから持っていた分だけ、権利落ち日に受け取る）
@@ -634,9 +643,11 @@ def simulate(m: Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str, e
                 want_buy = i + 1 if sells else i  # 売りが無ければ、その夜に買いを出せる
             else:
                 want_buy = i
+            again = 3                        # 余力が押さえられて残った買いを、次の晩に回す回数の上限
         if want_buy == i:
-            decide_buys(i)
-            want_buy = -1
+            more = decide_buys(i)
+            want_buy = i + 1 if more and again > 0 else -1
+            again -= 1
         del had_sells
     out = pd.Series(eq, index=m.cal[i0:i1])
     tr = pd.DataFrame(trades, columns=["j", "i0", "i1", "e", "x", "u", "why"])

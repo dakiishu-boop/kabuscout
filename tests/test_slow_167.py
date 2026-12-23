@@ -293,7 +293,7 @@ def _seed_json(ret, ew=0.005, spx=0.2, topix=0.1):
         for off in (0, 5):
             mo = [[k, ret + 0.002 * (-1) ** i] for i, k in enumerate(months)]
             c = float(np.prod([1 + v for _, v in mo]) ** (12 / len(mo)) - 1)
-            rows.append(dict(tag=tag, cost=cost, seed=0, offset=off, cagr=c, after_tax=c * 0.8, dd=-0.3, worst=-0.1, excess=0.0, t=0.0, turnover=2.0, turnover_max=3.0,
+            rows.append(dict(tag=tag, cost=cost, seed=0, offset=off, cagr=c, after_tax=c * 0.8, capped=c * 0.9, dd=-0.3, worst=-0.1, excess=0.0, t=0.0, turnover=2.0, turnover_max=3.0,
                              inv=0.9, trades=10, win=0.5, hold=100.0, month=mo, years=[["2019", 0.1]], bought=[["2019", 1.0]], turn=[["2019", 2.0]], nisa_years=1,
                              orders=dict(sells_mean=3.0, sells_max=9), held=20))
     return dict(seed=0, start="2019-01-04", end="2026-12-18", last_price="2026-12-18", spec={}, rows=rows, ew=[[k, ew] for k in months],
@@ -316,3 +316,23 @@ def test_final_spec_must_be_set(tmp_path, monkeypatch):
     if S.FINAL == S.Spec():
         with pytest.raises(SystemExit):
             S.main(["seed", "--seed", "0", "--out", str(tmp_path), "--end", "2018-12-28", "--data", str(tmp_path)])
+
+
+def test_nisa_capped_taxes_only_the_part_over_the_cap():
+    cal = pd.bdate_range("2019-01-01", "2020-12-31")
+    n = len(cal)
+    a, b, z = 10, 200, int(cal.searchsorted(pd.Timestamp("2020-06-01")))
+    c = np.full((n, 2), 1200.0)
+    m = S.Mkt(cal=cal, codes=np.array(["1", "2"]), o=c, c=c, seen=c > 0, fac=np.ones((n, 2)), div=np.zeros((n, 2)), can=c > 0, turn20=c, sector=np.array(["a", "a"]))
+    eq = pd.Series(1_000_000.0, index=cal)
+    eq.iloc[b:] = 1_200_000.0                                     # 2019年に60万円×2回買い、1つは +20万円で売り、もう1つは損益0
+    tr = pd.DataFrame([(0, a, b, 1000.0, 1200.0, 1000.0, "順位"), (1, a + 1, z, 1000.0, 1000.0, 600.0, "順位")], columns=["j", "i0", "i1", "e", "x", "u", "why"])
+    res = dict(eq=eq, trades=tr, open={})
+    yrs = (cal[-1] - cal[0]).days / 365.25
+    assert np.isclose(S.nisa_capped(res, m, cap=5e6), S.cagr(eq))                                    # 枠の中なら税は0
+    want = ((1_200_000 - 200_000 * 0.20315) / 1_000_000) ** (1 / yrs) - 1
+    assert np.isclose(S.nisa_capped(res, m, cap=0), want)                                            # 全部が枠の外
+    half = ((1_200_000 - 200_000 * 0.5 * 0.20315) / 1_000_000) ** (1 / yrs) - 1
+    assert np.isclose(S.nisa_capped(res, m, cap=500_000), half)                                      # 早い買い（100万円）の半分だけが枠の外
+    res["open"] = {1: [600.0, 1000.0, a + 1, 0, 0]}                                                   # 最後まで持っていた分は、最後の値段で売ったとみなす
+    assert S.nisa_capped(dict(res, trades=tr.iloc[:1]), m, cap=0) < want

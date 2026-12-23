@@ -669,6 +669,39 @@ def summary(res: dict, ew: pd.Series, capital: float = 1_000_000) -> dict:
                 hold=float((tr["i1"] - tr["i0"]).mean()) if len(tr) else np.nan)
 
 
+def nisa_capped(res: dict, m: Mkt, cap: float = NISA_YEAR, rate: float = 0.20315) -> float:
+    """参考の年率: 1年の買い付けのうち、早い順に cap 円までは NISA（非課税）、超えた分は特定口座とみなす。
+    特定口座の分は、売った年ごとに損益を合わせて税を引く（損失は3年まで繰り越す。最後まで持っていた分は最後の日に売ったとみなす。配当の税は数えない）。"""
+    eq, tr = res["eq"], res["trades"][["j", "i0", "i1", "e", "x", "u"]].copy()
+    last = int(m.cal.searchsorted(eq.index[-1]))
+    held = [(j, q[2], last, q[1], m.c[last, j], q[0]) for j, q in res["open"].items()]
+    if held:
+        tr = pd.concat([tr, pd.DataFrame(held, columns=tr.columns)], ignore_index=True)
+    if not len(tr):
+        return cagr(eq)
+    tr = tr.sort_values("i0", kind="stable")
+    tr["by"], tr["sy"], tr["cost"] = m.cal.year[tr.i0], m.cal.year[tr.i1], tr.u * tr.e
+    before = tr.groupby("by")["cost"].cumsum() - tr["cost"]
+    tr["out"] = ((before + tr["cost"] - cap).clip(lower=0) / tr["cost"]).clip(upper=1.0)       # この買いのうち枠の外の割合
+    gain = (tr.u * (tr.x - tr.e) * tr.out).groupby(tr.sy).sum()
+    ye, prev, after, carry = eq.groupby(eq.index.year).last(), float(eq.iloc[0]), float(eq.iloc[0]), []
+    for y, v in ye.items():
+        k = after / prev                                          # 税を払って小さくなった分だけ、損益も小さい
+        after *= float(v) / prev
+        prev = float(v)
+        g = float(gain.get(y, 0.0)) * k
+        carry = [(yy, a) for yy, a in carry if y - yy <= 3 and a > 0]
+        if g < 0:
+            carry.append((y, -g))
+            continue
+        for q, (yy, a) in enumerate(carry):
+            use = min(g, a)
+            g -= use
+            carry[q] = (yy, a - use)
+        after -= g * rate
+    return float((after / eq.iloc[0]) ** (365.25 / max((eq.index[-1] - eq.index[0]).days, 1)) - 1)
+
+
 def grid(m: Mkt, scores: dict[int, np.ndarray], elig: np.ndarray, r: Rule, start: str, end: str, offsets=(0, 5, 10, 15),
          ew: pd.Series | None = None) -> dict:
     """種 × 始める日のずらしの口座を全部回し、1通りごとの成績と、月ごとの騰落の平均を返す。"""
@@ -746,7 +779,7 @@ def account_rows(m: Mkt, sc: np.ndarray, elig: np.ndarray, spec: Spec, start: st
         yr = eq.groupby(eq.index.year).last()
         yr = yr / np.r_[eq.iloc[0], yr.to_numpy()[:-1]] - 1
         first = eq.groupby(eq.index.year).first()
-        rows.append(dict(tag=tag, cost=cost, seed=seed, offset=off, **summary(res, ew, r.capital), month=_ser(monthly(eq)), years=_ser(yr),
+        rows.append(dict(tag=tag, cost=cost, seed=seed, offset=off, **summary(res, ew, r.capital), capped=nisa_capped(res, m), month=_ser(monthly(eq)), years=_ser(yr),
                          bought=_ser(bought), turn=_ser((bought / first).dropna()), nisa_years=int((bought.reindex(first.index).fillna(0) <= NISA_YEAR).sum()),
                          orders=dict(sells_mean=float(np.mean(res["sells_per_reb"])), sells_max=int(max(res["sells_per_reb"]))),
                          held=len(res["open"])))
@@ -855,6 +888,7 @@ def verdict(seeds: list[dict], ai: dict) -> str:
         g = main[c]
         L.append(f"| **{name}** | **{P(g.cagr.mean())}**（{P(g.cagr.min())}〜{P(g.cagr.max())}） | 平均 {g.dd.mean():.0%}・最悪 {g.dd.min():.0%} |")
     g = main[0.002]
+    L.append(f"| 参考: 同・元手100万円で、年240万円を超えた買い付けの分だけ税を払う | {P(g.capped.mean())} | |")
     L.append(f"| 同・特定口座（往復0.2%、税引後） | {P(g.after_tax.mean())} | |")
     h = R[R.tag == "top500"]
     L.append(f"| 参考 H1: 売買代金の上位500だけ（往復0.2%） | {P(h.cagr.mean())}（{P(h.cagr.min())}〜{P(h.cagr.max())}） | 平均 {h.dd.mean():.0%}・最悪 {h.dd.min():.0%} |")

@@ -553,6 +553,7 @@ def a2() -> None:
     atr = rows["atr"].to_numpy("float64")
     n, codes = {"直しなし": 0, "本番": 0}, {"直しなし": set(), "本番": set()}
     best = {"直しなし": (-9.0, None), "本番": (-9.0, None)}
+    worst = {"直しなし": (9.0, None), "本番": (9.0, None)}
     changed = np.zeros(len(rows), bool)
     for (kt, ks, hz) in plans_:
         rr = {}
@@ -565,9 +566,13 @@ def a2() -> None:
             j = int(v.argmax())
             if v[j] > best[name][0]:
                 best[name] = (float(v[j]), dict(code=rows.at[j, "code"], date=str(rows.at[j, "date"].date()), plan=[kt, ks, hz]))
+            u = np.where(v == -9.0, 9.0, v)
+            j = int(u.argmin())
+            if u[j] < worst[name][0]:
+                worst[name] = (float(u[j]), dict(code=rows.at[j, "code"], date=str(rows.at[j, "date"].date()), plan=[kt, ks, hz]))
             rr[name] = z["ret"]
         changed |= ~((rr["直しなし"] == rr["本番"]) | (np.isnan(rr["直しなし"]) & np.isnan(rr["本番"])))
-    out("A2_PLANS", dict(rows=len(rows), plans=len(plans_), below_m1=n, max=best, codes={k: sorted(v) for k, v in codes.items()},
+    out("A2_PLANS", dict(rows=len(rows), plans=len(plans_), below_m1=n, max=best, min=worst, codes={k: sorted(v) for k, v in codes.items()},
                          changed=rows.loc[changed, "code"].value_counts().to_dict()))
     m = connect(cfg["data"]["db_path"]).execute("SELECT version, data_end, n_train, active, metrics FROM models ORDER BY version DESC LIMIT 3").fetchall()
     out("A2_MODELS", [dict(version=v[0], data_end=v[1], n=v[2], active=v[3], **{k: json.loads(v[4]).get(k) for k in ("auc", "base_ret", "daily_top_ret", "alpha")}) for v in m])

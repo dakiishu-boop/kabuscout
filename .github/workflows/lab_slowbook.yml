@@ -1,0 +1,36 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167 の前向きの記録の、最初の一覧（2026-12-23 の引け後の順位）を1回だけ作る。
+# データは本番の 12/23 21:17 の実行が保存したキャッシュを復元するだけで保存しない。台帳・Web ページ・通知には触れない。注文は出さない。
+# 一覧（銘柄コード・社名・終値・並びの番号）はログに出し、人が research/slow_book/ に commit する。
+name: lab-slowbook
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_slowbook.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-51330114754
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/slow_book.py decide --out book
+      - run: python research/slow_book.py report --book book --out out

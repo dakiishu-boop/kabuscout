@@ -1,0 +1,109 @@
+"""§167 の前向きの記録（research/slow_book.py）の確かめ: 一覧から計算し直した口座が、全部の点数で計算した口座と同じになること。"""
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from research import slow_167 as S
+from research import slow_book as B
+from tests.test_slow_167 import _market
+
+RULE = S.Rule(n=8, every=20, keep=20, depth=15, lot=1, capital=1_000_000)
+
+
+def _lists(m, score, elig, days, rows=30):
+    out = {}
+    for i in days:
+        t = B.shortlist({"s0": score[i], B.AVG: -score[i]}, elig[i], m.codes, rows)
+        out[m.cal[i]] = (t, {})
+    return out
+
+
+def _cut(m, n):
+    return S.Mkt(cal=m.cal[:n], codes=m.codes, sector=m.sector, **{k: getattr(m, k)[:n] for k in ("o", "c", "seen", "fac", "div", "can", "turn20")})
+
+
+@pytest.mark.parametrize("splits", [False, True])
+def test_book_from_lists_equals_full_scores(splits):
+    _, _, m, score, elig = _market(T=200, splits=splits)
+    days = list(range(30, 200, 20))
+    froze, ok = score.copy(), elig.copy()
+    for i in days:                                                 # 2晩目も1晩目の一覧のまま
+        if i + 1 < len(froze):
+            froze[i + 1], ok[i + 1] = score[i], elig[i]
+    a = S.simulate(m, froze, ok, RULE, str(m.cal[30].date()), "2030-01-01")
+    b = B.replay(m, _lists(m, score, elig, days), "s0", RULE)
+    assert len(a["trades"]) > 20
+    np.testing.assert_allclose(b["eq"].to_numpy(), a["eq"].to_numpy(), rtol=1e-12)
+    assert len(b["trades"]) == len(a["trades"]) and set(b["held"]) == {m.codes[j] for j in a["open"]}
+
+
+def test_orders_tonight_are_what_happens_next():
+    """今夜の注文として出した売り・買いが、株価が1日ずつ増えたときの口座の動きと合う。"""
+    _, _, m, score, elig = _market(T=120, seed=5)
+    m.can[:] = True
+    ls = _lists(m, score, elig, [30, 50, 70])
+    first = B.replay(_cut(m, 31), {k: v for k, v in ls.items() if k <= m.cal[30]}, "s0", RULE)
+    assert len(first["buy"]) == RULE.n and not first["sell"] and not first["held"] and first["eq"].iloc[-1] == 1_000_000
+    eve = B.replay(_cut(m, 51), {k: v for k, v in ls.items() if k <= m.cal[50]}, "s0", RULE)
+    assert eve["sell"] and not eve["buy"] and len(eve["buy2"]) == len(eve["sell"])       # 1晩目は売りだけ、2晩目に同じ数を買う
+    nxt = B.replay(_cut(m, 52), {k: v for k, v in ls.items() if k <= m.cal[50]}, "s0", RULE)
+    assert set(nxt["held"]) == set(eve["held"]) - {c for c, _ in eve["sell"]}
+    assert [c for c, _ in nxt["buy"]] == [c for c, _ in eve["buy2"]] and not nxt["sell"]
+    after = B.replay(_cut(m, 53), {k: v for k, v in ls.items() if k <= m.cal[50]}, "s0", RULE)
+    assert set(after["held"]) == set(nxt["held"]) | {c for c, _ in nxt["buy"]} and not (after["sell"] or after["buy"])
+
+
+def test_list_is_written_once_and_read_back(tmp_path):
+    _, _, m, score, elig = _market(T=60)
+    t = B.shortlist({"s0": score[40], B.AVG: score[40]}, elig[40], m.codes, 10)
+    t.insert(1, "name", "名前, カンマ入り")
+    info = dict(day=str(m.cal[40].date()), x=1)
+    B.write_list(t, info, tmp_path)
+    with pytest.raises(FileExistsError):
+        B.write_list(t, info, tmp_path)
+    (got, meta), = B.read_lists(tmp_path).values()
+    pd.testing.assert_frame_equal(got, t)
+    assert meta == info
+
+
+def test_list_off_the_schedule_stops_instead_of_being_skipped():
+    _, _, m, score, elig = _market(T=80)
+    with pytest.raises(ValueError):
+        B.replay(m, _lists(m, score, elig, [30, 51]), "s0", RULE)
+
+
+def test_shortlist_keeps_every_name_that_can_matter():
+    rng = np.random.default_rng(1)
+    p, q, elig = rng.random(200), rng.random(200), rng.random(200) < 0.6
+    p[:20] = np.nan
+    t = B.shortlist({"s0": p, B.AVG: q}, elig, np.array([f"{i}" for i in range(200)]), 25)
+    for k, x in (("s0", p), (B.AVG, q)):
+        top = pd.Series(np.where(elig, x, np.nan)).nlargest(25).index
+        assert set(map(str, top)) <= set(t["code"])
+        z = t[t[k] >= 0].sort_values(k)["code"].astype(int)
+        assert (np.diff(x[z]) < 0).all()                             # 並びの番号は点数の高い順
+    assert (t.loc[t["code"].astype(int) < 20, "s0"] == -1).all()
+
+
+def test_decision_nights_follow_the_trading_calendar():
+    first = pd.Timestamp("2026-12-23")
+    assert B.next_decision(first, first, 20) == (True, pd.Timestamp("2027-01-25"))        # 12/31〜1/3 と 1/11（成人の日）は休み
+    assert B.next_decision(first, pd.Timestamp("2026-12-24"), 20) == (False, pd.Timestamp("2027-01-25"))
+    assert B.next_decision(first, pd.Timestamp("2027-01-25"), 20)[0] and not B.next_decision(first, pd.Timestamp("2027-01-26"), 20)[0]
+    assert not B.next_decision(first, pd.Timestamp("2027-01-24"), 20)[0]
+
+
+def test_skip_supervised_and_takeover_names(tmp_path):
+    cfg = {"data": {"db_path": tmp_path / "kabuscout.db", "price_dir": tmp_path}}
+    assert B.do_not_buy(cfg, pd.Timestamp("2026-12-23")) == {}
+    (tmp_path / "alerts.json").write_text(json.dumps({"date": "2026-12-23", "codes": {"1234": "監理・整理銘柄"}}))
+    pd.DataFrame({"pubdate": [pd.Timestamp("2026-11-02")], "code": ["5678"], "title": ["ＭＢＯの実施"], "events": ["tob_target"]}).to_parquet(tmp_path / "tdnet.parquet")
+    assert set(B.do_not_buy(cfg, pd.Timestamp("2026-12-23"))) == {"1234", "5678"}
+
+
+def test_last_full_day_ignores_a_day_with_few_prices():
+    seen = np.ones((30, 100), bool)
+    seen[-1, 10:] = False
+    assert B.last_full_day(seen) == 28

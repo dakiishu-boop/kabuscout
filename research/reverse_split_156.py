@@ -77,6 +77,11 @@ def set_arm(arm: str) -> None:
 
 def pool_of(cfg: dict, arm: str) -> pd.DataFrame:
     pl = pd.read_parquet(cfg["data"]["pool_path"])
+    if arm == "cut":  # 1日で3倍以上・3分の1以下の段差が、シグナルの後の最長の保有日数（60本）までにかかる行を除く
+        _, ec, cl = _errors(PriceStore(cfg["data"]["price_dir"]))
+        h = _cross(pl, ec, cl.index, np.full(len(pl), float(max(cfg["research"]["plan_grid"]["horizon_days"]))))
+        out("CUT", dict(rows=len(pl), dropped=int(h.sum())))
+        return pl[~h].reset_index(drop=True)
     return pl[~pl["code"].isin(BAD)].reset_index(drop=True) if arm == "excl" else pl
 
 
@@ -981,6 +986,162 @@ def jumps() -> None:
     out("J_BIG_OTHER", dict(n=len(big), rows=big[["date", "code", "ret_plan"]].astype(str).to_dict("records")[:40]))
 
 
+# 1日で3倍以上・3分の1以下の段差のうち、会社の事情で本当に起きたとみて除かないもの（日本航空と、スカイマークの破綻の後。推測）
+GENUINE = {("9201", "2010-01-13"), ("9204", "2015-02-02")}
+
+
+def _errors(store: PriceStore) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """(生の終値の段差, 掃除した終値の段差のうち生の段差に当たるもの, 掃除した終値)。GENUINE は入れない。"""
+    codes = _stocks(store)
+    raw = store.load(fields=["close"], codes=codes)["close"]
+    cl = store.load(codes=codes)["close"]
+    ev = _steps(raw)
+    ev = ev[[(c, str(d.date())) not in GENUINE for c, d in zip(ev["code"], ev["date"])]].reset_index(drop=True)
+    ec = _steps(cl)
+    have = set(zip(ev["code"], ev["prev_date"])) | set(zip(ev["code"], ev["date"]))
+    ec = ec[[(c, d) in have for c, d in zip(ec["code"], ec["prev_date"])]].reset_index(drop=True)
+    return ev, ec, cl
+
+
+def _before(rows: pd.DataFrame, ev: pd.DataFrame, idx: pd.DatetimeIndex, n: int) -> np.ndarray:
+    """シグナルの日までの n 本の中に段差がある行（特徴量にかかる）。"""
+    ti = idx.get_indexer(rows["date"])
+    code = rows["code"].to_numpy()
+    hit = np.zeros(len(rows), bool)
+    for k, g in ev.groupby("code"):
+        m = np.flatnonzero(code == k)
+        for j in idx.get_indexer(g["date"]):
+            hit[m] |= (ti[m] >= 0) & (ti[m] >= j) & (ti[m] < j + n)
+    return hit
+
+
+def px(code: str, a: str, b: str) -> None:
+    """1銘柄の生の値動きと分割の記録、線のすぐ手前（2.3〜3倍・3分の1〜0.43倍）の段差の数。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    fs = ("open", "high", "low", "close", "volume")
+    z = pd.DataFrame({f: store._raw(f)[code] for f in fs})
+    print(z.loc[a:b].to_string(), flush=True)
+    sp = store._raw("splits")
+    ev = sp[code].dropna() if code in sp else pd.Series(dtype=float)
+    c = z["close"].dropna()
+    r_ = c / c.shift(1)
+    out("PX_META", dict(code=code, first=str(c.index[0].date()), last=str(c.index[-1].date()), last_close=float(c.iloc[-1]), splits={str(i.date()): float(v) for i, v in ev.items() if v not in (0, 1)},
+                        big_moves={str(i.date()): float(v) for i, v in r_[(r_ > 1.45) | (r_ < 0.69)].items()}, yearly_last={str(k): float(v) for k, v in c.groupby(c.index.year).last().items()}))
+
+
+def near() -> None:
+    """線の手前の段差（1日で 2〜3倍、3分の1〜2分の1）。出来高 0 の日が続いた後のものと、分割の記録の有無を付ける。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    codes = _stocks(store)
+    p = store.load(codes=codes, clean=False, drop_closed=True)
+    c, v = p["close"], p["volume"]
+    sp = store._raw("splits")
+    for k in c.columns:
+        x = c[k].dropna()
+        x = x[x > 0]
+        r = x.to_numpy()[1:] / x.to_numpy()[:-1]
+        for j in np.flatnonzero(((r >= 1.9) & (r < JUMP)) | ((r > 1 / JUMP) & (r <= 0.53))):
+            d, d0 = x.index[j + 1], x.index[j]
+            z = v[k].reindex(x.index[max(0, j - 2):j + 1])
+            s_ = sp[k].dropna() if k in sp else pd.Series(dtype=float)
+            s_ = s_[(s_ != 0) & (s_ != 1) & (s_.index >= d0 - pd.Timedelta(days=10)) & (s_.index <= d + pd.Timedelta(days=10))]
+            af, bf = x.iloc[j + 1:j + 21].median(), x.iloc[max(0, j - 19):j + 1].median()
+            out("NEAR", dict(code=k, date=str(d.date()), prev=float(x.iloc[j]), close=float(x.iloc[j + 1]), ratio=round(float(r[j]), 3), level=round(float(af / bf), 3), halted=bool((z.fillna(0) == 0).all()),
+                             splits={str(i.date()): float(w) for i, w in s_.items()}))
+
+
+def jb(seed: int, arm: str) -> None:
+    """段差をまたぐ行を除いた学習と検証。arm: asis（今のまま）/ cut（約定から決済までに段差がかかる行を、学習と候補の両方から除く）/
+    cutf（それに加えて、シグナルの前の 200 本に段差がある行も除く）。asis では、持った銘柄のうち生の終値の段差を持ちこしたものも並べる。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    ev, ec, cl = _errors(store)
+    ds = pipeline.dataset(cfg, pool_of(cfg, "asis"))
+    z = learner.with_plan_outcomes(ds, cfg)
+    H = float(learner.plan_horizon(cfg))
+    cross = _cross(ds, ec, cl.index, np.maximum(z["exit_plan"].fillna(H).to_numpy("float64"), ds["exit_days"].fillna(0).to_numpy("float64")))
+    prev = _before(ds, ec, cl.index, 200)
+    out("JB_N", dict(seed=seed, arm=arm, events=len(ec), rows=len(ds), cross=int(cross.sum()), before=int((prev & ~cross).sum())))
+    drop = {"asis": np.zeros(len(ds), bool), "cut": cross, "cutf": cross | prev}[arm]
+    ds = ds[~drop].reset_index(drop=True)
+    pr = backtest.walk_forward(cfg, ds, cfg["backtest"]["start_year"], params=dict(learner.model_params(cfg), random_state=seed))
+    pr = backtest.with_sectors(backtest.with_stops(pr[pr["complete"]], cfg), cfg)
+    proxy = cfg["universe"]["market_proxy"]
+    m = store.load(fields=["close"], codes=[proxy])["close"][proxy].dropna().index
+    cal = m[m >= pr["date"].min()]
+    held, ns = _logged()
+    by = {k: g for k, g in ev.groupby("code")}
+    # 生の終値の段差がある銘柄だけ、掃除した終値で時価を測る（7527 のような本物の急騰の銘柄は触らない）
+    raw = store.load(fields=["close"], codes=sorted(pr["code"].unique()))["close"]
+    fixed = raw.copy()
+    for k in by:
+        if k in fixed:
+            fixed[k] = cl[k].reindex(fixed.index)
+    fixed = fixed.ffill(limit=5)
+    normal = ns["_closes"]
+    cost = cfg["research"]["cost"]
+    for who, kw in [("AI", dict(pick="ai"))] + ([(f"くじ{i}", dict(pick="random", seed=i)) for i in range(5)] if seed == 42 else []):
+        for closes in ("今の終値", "段差の銘柄だけ掃除"):
+            ns["_closes"] = normal if closes == "今の終値" else (lambda *_a, **_k: fixed)
+            held.clear()
+            r = ns["simulate"](pr, cal, cfg, **kw)
+            eq, st = r["equity"], backtest._stats(r["equity"], r["trades"])
+            hit = []
+            for d, code, n, entry, exit_i, exit_px in held:
+                last = cal[min(exit_i, len(cal) - 1)]
+                g = by.get(code)
+                g = g[(g["date"] >= d) & (g["date"] <= last)] if g is not None else []
+                if len(g):
+                    pnl = n * (exit_px * (1 - cost / 2) - entry * (1 + cost / 2))
+                    hit.append(dict(code=code, entry=str(d.date()), exit=str(last.date()), shares=n, entry_px=entry, exit_px=exit_px, pnl=round(pnl), equity=round(float(eq[d])), steps=[str(x.date()) for x in g["date"]]))
+            mv = eq.pct_change()
+            out("JB", dict(seed=seed, arm=arm, who=who, closes=closes, cagr=st["cagr"], max_dd=st["max_dd"], trades=st["trades"], final=float(eq.iloc[-1]), hits=hit,
+                           max_up=[str(mv.idxmax().date()), float(mv.max())], max_down=[str(mv.idxmin().date()), float(mv.min())]))
+
+
+def jledger() -> None:
+    """12/19 の研究が台帳に書いた「戦略の条件」の試行を、今の表と終値のまま／段差をまたぐ行を除いて計算し直し、台帳の Sharpe と V を比べる。台帳には書かない。"""
+    from kabuscout.strategies import STRATEGIES
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    ev, ec, cl = _errors(store)
+    rows = ledger.read(cfg)
+    week = [r for r in rows if r["timestamp"] >= "2026-12-19" and r.get("source") == "research:params"]
+    st = {s.key: s for s in STRATEGIES}
+    tried = [(st[r["strategy_name"]], r["params"]) for r in week if r["strategy_name"] in st]
+    pl = pool_of(cfg, "asis")
+    H = int(cfg["labeling"]["horizon_days"])
+    d = pl[pl["complete"]]
+    dates = np.array(sorted(d["date"].unique()))
+    S = d[d["date"] < dates[-cfg["research"]["vault_days"] - H]].reset_index(drop=True)
+    x = S["exit_days"].fillna(H).to_numpy("float64")
+    raw_idx = store.load(fields=["close"], codes=[cfg["universe"]["market_proxy"]])["close"].index
+    cr, cc = _cross(S, ev, raw_idx, x), _cross(S, ec, cl.index, x)
+    out("JL_N", dict(S=len(S), cross_raw=int(cr.sum()), cross_clean=int(cc.sum()), either=int((cr | cc).sum()), tried=len(tried), last=max(r["timestamp"] for r in rows)))
+    got: list[dict] = []
+
+    class Keep(ledger.Recorder):
+        def flush(self):
+            got.extend(self.rows)
+            return 0
+    ledger.Recorder = Keep
+    research.LEDGER_MINUTES = 40
+    res = {}
+    for name, t in (("今のまま", S), ("除く", S[~(cr | cc)].reset_index(drop=True))):
+        got.clear()
+        research._ledger_params(cfg, t, tried, cfg["research"]["cost"])
+        res[name] = [r["sharpe_daily"] for r in got]
+    rec = [r["sharpe_daily"] for r in week if r["strategy_name"] in st]
+    f = lambda v: np.array([np.nan if q_ is None else q_ for q_ in v], dtype="float64")  # noqa: E731
+    a, b, c = f(rec), f(res["今のまま"]), f(res["除く"])
+    out("JL", dict(n=len(a), same_as_ledger=float(np.nanmax(np.abs(a - b))), max_change=float(np.nanmax(np.abs(b - c))), mean=[float(np.nanmean(b)), float(np.nanmean(c))], var=[float(np.nanvar(b, ddof=1)), float(np.nanvar(c, ddof=1))]))
+    for k in sorted({s.key for s, _ in tried}):
+        m = np.array([s.key == k for s, _ in tried])
+        out("JL_S", dict(strategy=k, n=int(m.sum()), rec=float(np.nanmean(a[m])), asis=float(np.nanmean(b[m])), cut=float(np.nanmean(c[m])), max_change=float(np.nanmax(np.abs(b[m] - c[m])))))
+
+
 def b2() -> None:
     """本番と同じ設定の過去の検証（AI と、くじ引き5本）を、同じ予測のまま、終値の読み方だけ変えて回す。"""
     cfg = load_config()
@@ -1151,6 +1312,14 @@ if __name__ == "__main__":
         px2270()
     elif a[0] == "jumps":
         jumps()
+    elif a[0] == "px":
+        px(*a[1:4])
+    elif a[0] == "near":
+        near()
+    elif a[0] == "jb":
+        jb(int(a[1]), a[2])
+    elif a[0] == "jledger":
+        jledger()
     elif a[0] == "kuji0":
         kuji0()
     elif a[0] == "b2":

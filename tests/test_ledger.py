@@ -225,3 +225,57 @@ def test_only_trial_kind_is_counted():
     assert ledger.sharpe_variance(rows)[1] == 2
     with pytest.raises(ValueError):
         ledger.trial_row("a", {}, None, 0, {}, kind="other")
+
+
+# ---------------------------------------------------------------- V だけが読まない行（§165）
+def _excl(tmp_path, monkeypatch, ids, count=None, name="x.json"):
+    d = tmp_path / "excl"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text(json.dumps(dict(count=len(ids) if count is None else count, ids=ids)), encoding="utf-8")
+    monkeypatch.setenv("KABUSCOUT_V_EXCLUDE_DIR", str(d))
+    return d
+
+
+def test_repo_exclusion_list_is_the_840_rows_of_20261219():
+    j = json.loads((ledger.V_EXCLUDE_DIR / "v_exclude_20261219.json").read_text(encoding="utf-8"))
+    assert j["count"] == len(j["ids"]) == len(set(j["ids"])) == 840
+    assert j["selector"]["strategy_name"] == ["_plan", "_plan:pullback_25", "_plan:rs_dip"]
+    ids, files = ledger.v_exclusions()
+    assert files == ["v_exclude_20261219.json"] and len(ids) == 840
+
+
+def test_excluded_rows_are_not_in_v_but_still_in_n(tmp_path, monkeypatch):
+    rows = [ledger.trial_row("a", {"i": i}, None, 0, dict(sharpe_daily=0.01 * i)) for i in range(5)]
+    rows.append(ledger.trial_row("_plan", {}, None, 0, dict(sharpe_daily=5.0)))  # 壊れた値
+    ledger.append(rows)
+    _excl(tmp_path, monkeypatch, [rows[-1]["id"]])
+    got = ledger.read()
+    V, n = ledger.sharpe_variance(got)
+    assert n == 5 and V == pytest.approx(np.var([0.01 * i for i in range(5)], ddof=1))
+    assert ledger.n_trials(rows=got)["ledger"] == 6  # N には数える
+    assert len(got) == 6  # 台帳の行は消えない
+    assert ledger.v_exclusion_info(got) == dict(files=["x.json"], listed=1, excluded=1, missing=0)
+
+
+def test_ids_missing_from_the_ledger_are_not_an_error(tmp_path, monkeypatch):
+    ledger.append([ledger.trial_row("a", {"i": i}, None, 0, dict(sharpe_daily=0.01 * i)) for i in range(3)])
+    _excl(tmp_path, monkeypatch, ["not_in_ledger_1", "not_in_ledger_2"])
+    got = ledger.read()
+    assert ledger.sharpe_variance(got)[1] == 3
+    assert ledger.v_exclusion_info(got)["missing"] == 2
+
+
+@pytest.mark.parametrize("case", ["no_dir", "empty_dir", "broken_json", "count_mismatch", "duplicate_ids"])
+def test_unreadable_exclusion_list_stops(tmp_path, monkeypatch, case):
+    d = tmp_path / "excl"
+    if case != "no_dir":
+        d.mkdir()
+    if case == "broken_json":
+        (d / "x.json").write_text("{", encoding="utf-8")
+    elif case == "count_mismatch":
+        (d / "x.json").write_text(json.dumps(dict(count=3, ids=["a", "b"])), encoding="utf-8")
+    elif case == "duplicate_ids":
+        (d / "x.json").write_text(json.dumps(dict(count=2, ids=["a", "a"])), encoding="utf-8")
+    monkeypatch.setenv("KABUSCOUT_V_EXCLUDE_DIR", str(d))
+    with pytest.raises(ledger.VExclusionError):
+        ledger.sharpe_variance([ledger.trial_row("a", {}, None, 0, dict(sharpe_daily=0.1))])

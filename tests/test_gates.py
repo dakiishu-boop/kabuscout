@@ -193,3 +193,24 @@ def test_bugfix_rerun_does_not_add_to_n(tmp_path):
     row = ledger.read()[-1]
     assert row["kind"] == "bugfix_rerun" and row["original_id"] == "orig1"
     assert ledger.n_trials()["N"] == ledger.historical()["historical_trials"] + 3
+
+
+# ---------------------------------------------------------------- V だけが読まない行（§165）
+def test_run_records_the_exclusion_and_stops_when_the_list_is_unreadable(tmp_path, monkeypatch):
+    rows = [ledger.trial_row("old", {}, None, 0, dict(sharpe_daily=x)) for x in (0.01, -0.02, 0.005)]
+    rows.append(ledger.trial_row("_plan", {}, None, 0, dict(sharpe_daily=9.0)))
+    ledger.append(rows)
+    d = tmp_path / "excl"
+    d.mkdir()
+    (d / "x.json").write_text(json.dumps(dict(count=1, ids=[rows[-1]["id"]])), encoding="utf-8")
+    monkeypatch.setenv("KABUSCOUT_V_EXCLUDE_DIR", str(d))
+    t, cl = _trades(3000, 0.004)
+    r = gates.run(gates.Candidate("edge", {}, t, cl, CAL, lookahead=OK_LOOK), out_dir=tmp_path / "v")
+    assert r["gates"]["G7"]["V"] == pytest.approx(np.var([0.01, -0.02, 0.005], ddof=1))
+    assert r["N_detail"]["ledger"] == 4 and r["N_detail"]["V_rows"] == 3
+    assert r["N_detail"]["V_exclusion"] == dict(files=["x.json"], listed=1, excluded=1, missing=0)
+    n_before = len(ledger.read())
+    monkeypatch.setenv("KABUSCOUT_V_EXCLUDE_DIR", str(tmp_path / "nowhere"))
+    with pytest.raises(ledger.VExclusionError):
+        gates.run(gates.Candidate("edge2", {}, t, cl, CAL, lookahead=OK_LOOK), out_dir=tmp_path / "v")
+    assert len(ledger.read()) == n_before  # 止まったときは台帳に何も書かない

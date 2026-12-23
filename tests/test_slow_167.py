@@ -161,6 +161,26 @@ def test_repair_fixes_impossible_moves_and_keeps_real_crashes():
     assert S.repair_prices(*b) == []
 
 
+def test_repair_dividends_only_fixes_the_unit_of_a_split():
+    T = 40
+    fac = np.ones((T, 6))
+    fac[:20] = 5.0                                                  # 20日目に5分割
+    d = np.zeros((T, 6))
+    d[[2, 8, 14], :] = [[16.0], [17.0], [16.0]]
+    d[20] = [60.0, 60.0, 12.0, 60.0, 20.0, 60.0]
+    d[[26, 32], 0] = 12.0                                           # 0: 後も12円 → 60円は分割の前の単位
+    d[[26, 32], 1] = 60.0                                           # 1: 後も60円 → 本当の増配なので触らない
+    fac[:, 3] = 1.0                                                 # 3: 分割が無い → 触らない
+    d[[2, 8, 14], 5] = 0.0                                          # 5: 前の配当が無い → 決められないので触らない
+    want = d.copy()
+    want[20, 0] = 12.0
+    done = S.repair_dividends(d, fac)
+    assert np.array_equal(d, want) and [x[:3] for x in done] == [(0, 20, 5.0)]
+    d[[26, 32], 0] = 0.0
+    d[20, 0] = 60.0                                                 # 分割の晩（後の配当がまだ無い）でも、同じ答えになる
+    assert [x[:3] for x in S.repair_dividends(d, fac)] == [(0, 20, 5.0)] and d[20, 0] == 12.0
+
+
 def test_nw_t_and_monthly():
     rng = np.random.default_rng(0)
     x = rng.normal(0.01, 0.02, 600)

@@ -239,6 +239,29 @@ def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
     return done
 
 
+def repair_dividends(div, fac, near: int = 3, side: int = 4):
+    """分割の日の配当が、分割の前の単位のまま残っている、はっきりした誤りを直す（配列は書き換える）。例: 日本製鉄 2025-09-29 の 60円（5分割の日。正しくは 12円）。
+    そのままだと配当が比率の分だけ多く入り、1年の利回りも高く見えるので、高配当の銘柄と間違えて選ばれる（2026-12-23 の一覧の阿波銀行）。
+
+    直すのは、分割の前後3営業日の配当で、前の4回のどれよりも 2.2倍を超えて多く、分割の比率で割ると 1.6倍以内に入るもの。
+    後の配当が2回以上あるときは、割った額の方が後の4回にも近いときだけ（分割と同時の増配を、誤りと間違えないため。実際の額はその時に会社が発表しているので、
+    値動きの先読みにはならない）。小さなずれ（2分割の多く）は増配と区別できないので、そのまま残す。返す: 直した一覧（列・日・比率・前の額・後の額）。"""
+    off = lambda x, others: float(np.abs(np.log(x / others)).min())  # noqa: E731
+    done = []
+    for j in np.nonzero((div > 0).sum(axis=0) >= 2)[0]:
+        f, k = fac[:, j], np.nonzero(div[:, j] > 0)[0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = f[:-1] / f[1:]
+        for i in np.nonzero(ratio > 1.2)[0] + 1:
+            r = float(ratio[i - 1])
+            for n in np.nonzero(np.abs(k - i) <= near)[0]:
+                x, old, new = float(div[k[n], j]), div[k[max(0, n - side):n], j], div[k[n + 1:n + 1 + side], j]
+                if len(old) and x > 2.2 * old.max() and off(x / r, old) < np.log(1.6) and (len(new) < 2 or off(x / r, new) < off(x, new)):
+                    div[k[n], j] = x / r
+                    done.append((int(j), int(k[n]), r, x, x / r))
+    return done
+
+
 # ---------------------------------------------------------------- ゆっくりした特徴量（1年より長い動き。autotrade の30本は長くて250営業日）
 def slow_features(h: pd.DataFrame, c: pd.DataFrame, v: pd.DataFrame, div: pd.DataFrame | None) -> dict[str, pd.DataFrame]:
     """ret500・ret750: 2年・3年の騰落／ltrev: 直近1年を除く3年の騰落（長期の逆張り）／vol250: 1年の値動きの大きさ／hi750: 3年の高値からの距離
@@ -314,6 +337,9 @@ def load_prices(cfg: dict, start: str, end: str | None, repair: bool = True):
         idx, cols = fac.index, fac.columns
         dv = div.reindex(index=idx, columns=cols).to_numpy("float64", copy=True) if div is not None else None
         fixes = repair_prices(a["open"], a["high"], a["low"], a["close"], px["volume"].to_numpy("float64"), f, dv)
+        if dv is not None:
+            unit = repair_dividends(dv, f)
+            log.info("分割の前の単位のままの配当を直した: %d件 %s", len(unit), [(cols[j], str(idx[t].date()), round(x, 2), round(y, 2)) for j, t, _, x, y in unit][-12:])
         div = pd.DataFrame(dv, index=idx, columns=cols) if div is not None else None
         px = {**px, **{k: pd.DataFrame(x, index=idx, columns=cols).astype("float32") for k, x in a.items()}}
         fac = pd.DataFrame(f, index=idx, columns=cols)

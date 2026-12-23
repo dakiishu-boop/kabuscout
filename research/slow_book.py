@@ -241,12 +241,20 @@ def by_hand(t: pd.DataFrame, rule: S.Rule, col: str = AVG, top: int = 30) -> lis
 
 
 def since_start(cfg: dict, cal: pd.DatetimeIndex) -> list[str]:
-    """同じ期間の指数（円建て・配当込み）。取れなければ、取れなかったと書く。"""
-    try:
-        return [f"| {k} | — | {v.iloc[-1] / v.iloc[0] - 1:+.2%} | {(v / v.cummax() - 1).min():.1%} | — | — |" for k, v in S.indices(cfg, cal).items()]
-    except Exception as e:
-        log.warning("指数が取れません: %s", type(e).__name__)
-        return ["| 指数 | — | 取れませんでした | — | — | — |"]
+    """同じ期間の、買って持つだけの相手（円建て・配当込み）。取れなければ、取れなかったと書く。"""
+    from research import etf_hold as H
+
+    def high():
+        raw = H.fetch(H.HIGH, str((cal[0] - pd.Timedelta(days=30)).date()), str((cal[-1] + pd.Timedelta(days=1)).date()))
+        return {"高配当 ETF 4本の平均（1489・1577・1651・1478、配当込み）": H.average(raw, cal)}
+    L = []
+    for name, f in (("S&P500・TOPIX", lambda: S.indices(cfg, cal)), ("高配当 ETF 4本の平均", high)):
+        try:
+            L += [f"| {k} | — | {v.iloc[-1] / v.iloc[0] - 1:+.2%} | {(v / v.cummax() - 1).min():.1%} | — | — |" for k, v in f().items()]
+        except Exception as e:
+            log.warning("%s が取れません: %s", name, type(e).__name__)
+            L.append(f"| {name} | — | 取れませんでした | — | — | — |")
+    return L
 
 
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:

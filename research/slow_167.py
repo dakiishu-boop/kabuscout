@@ -350,8 +350,9 @@ def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None 
     ii, jj = np.nonzero(score_mask)
     X = np.empty((len(ii), len(names)), dtype="float32")
     sm = pd.DataFrame(score_mask, index=c.index, columns=c.columns)
+    turn20 = feats["turn20"].to_numpy("float64")
     for k, n in enumerate(names):
-        X[:, k] = feats[n].where(sm).rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
+        X[:, k] = feats.pop(n).where(sm).rank(axis=1, pct=True).to_numpy("float32")[ii, jj]     # 使い終わった表は捨てる（メモリの節約）
     out = dict(X=X, names=names, ii=ii.astype("int32"), jj=jj.astype("int32"), elig=elig.to_numpy()[ii, jj], fixes=fixes)
     for H in horizons:
         fwd = forward_total_return(o, c, div, H).where(elig)
@@ -360,7 +361,7 @@ def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None 
     ff = c.ffill()
     m = Mkt(cal=c.index, codes=np.array(c.columns), o=o.to_numpy("float64"), c=ff.to_numpy("float64"), seen=c.notna().to_numpy(),
             fac=fac.to_numpy("float64"), div=(div.fillna(0).to_numpy("float64") if div is not None else np.zeros(c.shape)),
-            can=((v > 0) & (h > l) & o.notna()).to_numpy(), turn20=feats["turn20"].to_numpy("float64"),
+            can=((v > 0) & (h > l) & o.notna()).to_numpy(), turn20=turn20,
             sector=sec.reindex(c.columns).fillna("?").to_numpy())
     log.info("表: %d日×%d銘柄、学習の行 %d（新規に買える行 %d）、%.0f秒", *c.shape, len(ii), int(out["elig"].sum()), time.time() - t0)
     return out, m
@@ -722,7 +723,7 @@ def grid(m: Mkt, scores: dict[int, np.ndarray], elig: np.ndarray, r: Rule, start
 @dataclass
 class Spec:
     kinds: tuple = (("rank", 60),)    # 学ぶ答え（label の種類, 営業日）。2つ以上なら、日ごとの順位の平均
-    cols: list | None = None          # 使う特徴量（None は表にある全部）
+    cols: list | None = None          # 使う特徴量（None は表にある全部。名前の並びを2つ以上並べると、それぞれのモデルの、日ごとの順位の平均）
     every: int = 10                   # 学習日の間引き
     params: dict | None = None        # モデルの設定（None は autotrade.model の既定）
     members: int = 1                  # 1つの種の中で平均するモデルの数
@@ -732,20 +733,26 @@ class Spec:
     rule: Rule = field(default_factory=Rule)
 
 
+def col_sets(spec: Spec) -> list:
+    """特徴量の組の並び（組が1つでも並びにして返す）。"""
+    return list(spec.cols) if spec.cols and not isinstance(spec.cols[0], str) else [spec.cols]
+
+
 def score(d: dict, m: Mkt, spec: Spec, seed: int, y0: int, y1: int, labels: dict | None = None) -> np.ndarray:
     """1つの種の点数（T×N）。members と kinds が1つずつなら、モデルの出力そのもの。"""
     parts = []
     for kind, H in spec.kinds:
         y = labels[kind, H] if labels and (kind, H) in labels else label(d, kind, H, m.sector)
-        for q in range(spec.members):
-            sd = seed + 7 * q             # 学習日のずらしは「種 ÷ every の余り」なので、7ずつずらすと3つのモデルの学習日が重ならない
-            parts.append(to_wide(d, walk_forward(d, m, y, H, y0, y1, sd, spec.every, spec.cols, spec.params), m))
+        for cols in col_sets(spec):
+            for q in range(spec.members):
+                sd = seed + 7 * q         # 学習日のずらしは「種 ÷ every の余り」なので、7ずつずらすと3つのモデルの学習日が重ならない
+                parts.append(to_wide(d, walk_forward(d, m, y, H, y0, y1, sd, spec.every, cols, spec.params), m))
     p = parts[0] if len(parts) == 1 else rank_mean(parts)
     return smooth(p, spec.smooth) if spec.smooth else p
 
 
 def uses_fund(spec: Spec) -> bool:
-    return spec.cols is None or bool(set(spec.cols) & set(FUND))
+    return any(c is None or set(c) & set(FUND) for c in col_sets(spec))
 
 
 def top_by_turnover(m: Mkt, elig: np.ndarray, n: int) -> np.ndarray:
@@ -858,6 +865,21 @@ def kabuscout_ai(path: Path, start: str, end: str) -> dict:
     eq = {k: v[(v.index >= pd.Timestamp(start)) & (v.index <= pd.Timestamp(end))] for k, v in eq.items()}
     return dict(end=d["end"], created=d["created"], pool_version=d["pool_version"], pre=[cagr(v) for v in eq.values()], post=[after_tax(v) for v in eq.values()],
                 dd=[float((v / v.cummax() - 1).min()) for v in eq.values()])
+
+
+def series_line(seeds: list[dict]) -> str:
+    """月ごとの騰落（28通りの平均・等金額・指数）を1行の JSON にする。後の確かめ用に、判定の表と一緒にログへ出す。"""
+    import json
+    ex = next(s for s in seeds if "index" in s)
+    out = {"等金額": {k: round(v, 5) for k, v in ex["ew"]}}
+    for k, v in ex["index"].items():
+        out[k[:6]] = {a: round(b, 5) for a, b in v["month"]}
+    R = [r for s in seeds for r in s["rows"]]
+    for tag, cost in (("main", 0.002), ("top500", 0.002)):
+        q = [dict(r["month"]) for r in R if r["tag"] == tag and r["cost"] == cost]
+        out[tag] = {k: round(float(np.mean([x[k] for x in q])), 5) for k in q[0]}
+    out["口座"] = [[r["tag"], r["cost"], r["seed"], r["offset"], round(r["cagr"], 4), round(r["dd"], 3), round(r["turnover"], 2)] for r in R]
+    return json.dumps(out, ensure_ascii=False)
 
 
 def verdict(seeds: list[dict], ai: dict) -> str:
@@ -1051,6 +1073,7 @@ def main(argv=None) -> int:
         txt = verdict(seeds, next(s["ai"] for s in seeds if "ai" in s))
         (out / "verdict.md").write_text(txt)
         print("=====167=====\n" + txt + "\n=====167=====")
+        print("167SERIES " + series_line(seeds))
     return 0
 
 

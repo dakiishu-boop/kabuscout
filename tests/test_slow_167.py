@@ -336,3 +336,23 @@ def test_nisa_capped_taxes_only_the_part_over_the_cap():
     assert np.isclose(S.nisa_capped(res, m, cap=500_000), half)                                      # 早い買い（100万円）の半分だけが枠の外
     res["open"] = {1: [600.0, 1000.0, a + 1, 0, 0]}                                                   # 最後まで持っていた分は、最後の値段で売ったとみなす
     assert S.nisa_capped(dict(res, trades=tr.iloc[:1]), m, cap=0) < want
+
+
+def test_score_averages_every_member_and_feature_set(monkeypatch):
+    seen = []
+    def fake(d, m, y, H, y0, y1, seed, every, cols, params):
+        seen.append((seed, tuple(cols)))
+        return np.random.default_rng(100 * seed + len(cols)).random(len(d["ii"])).astype("float32")
+    monkeypatch.setattr(S, "walk_forward", fake)
+    monkeypatch.setattr(S, "label", lambda *a: None)
+    T, N = 6, 40
+    ii, jj = [a.ravel() for a in np.meshgrid(np.arange(T), np.arange(N), indexing="ij")]
+    d = dict(ii=ii, jj=jj)
+    m = S.Mkt(cal=pd.bdate_range("2019-01-01", periods=T), codes=np.arange(N).astype(str), o=None, c=None, seen=None, fac=None, div=None, can=None, turn20=None, sector=None)
+    sp = S.Spec(kinds=(("res", 60),), cols=[["a", "b"], ["a", "b", "c"]], members=3)
+    out = S.score(d, m, sp, 2, 2019, 2019)
+    assert sorted(seen) == sorted((s, c) for s in (2, 9, 16) for c in (("a", "b"), ("a", "b", "c")))
+    want = np.mean([pd.DataFrame(np.random.default_rng(100 * s + n).random(T * N).astype("float32").reshape(T, N)).rank(axis=1, pct=True) for s in (2, 9, 16) for n in (2, 3)], axis=0)
+    assert np.allclose(out, want, atol=1e-6)
+    assert not S.uses_fund(sp) and S.uses_fund(S.Spec()) and S.uses_fund(S.replace(sp, cols=[["a"], ["roe"]]))
+    assert len({(s + 7 * q) % 10 for s in (0,) for q in range(3)}) == 3 and len({s + 7 * q for s in range(7) for q in range(3)}) == 21    # 学習日もモデルも重ならない

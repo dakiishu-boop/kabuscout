@@ -97,3 +97,20 @@ def test_compare_finds_values_that_change_when_later_data_arrive():
     t = A.compare(cut, short, full, m, days=2).set_index("feature")
     assert abs(t.at["earn_age", "diff"] - 1 / 6) < 1e-9 and t.at["earn_age", "miss"] == 0 and t.at["earn_age", "codes"] == 1
     assert t.at["a", "diff"] == 0 and abs(t.at["a", "miss"] - 1 / 6) < 1e-9 and t.at["a", "codes"] == 1
+
+
+def test_one_set_and_table_run_end_to_end(monkeypatch):
+    """作り物の株価で、1組の計算から表まで通す（年の途中から始めたときに、同じ始まりの日を何度も数えないことも見る）。"""
+    from tests.test_slow_167 import _market
+    _, _, m, score, elig = _market(T=420, seed=2)
+    m.cal = pd.bdate_range("2026-10-01", periods=420)
+    monkeypatch.setattr(S, "build", lambda cfg, **k: (dict(fixes=[], names=[]), m))
+    monkeypatch.setattr(S, "elig_wide", lambda d, m: elig)
+    monkeypatch.setattr(B, "model_score", lambda d, m, k, y0, y1: score.astype("float32"))
+    monkeypatch.setattr(S, "indices", lambda cfg, cal: {"S&P500（円建て・配当込み）": pd.Series(np.linspace(1.0, 1.2, len(cal)), index=cal)})
+    s = [A.one_set({}, k, "2026-12-24", "2027-12-30") for k in (0, 1)]
+    assert [x["start"] for x in s[0]["months"]] == ["2026-12-24"] and len(s[0]["by_month"][A.HOLD]) == len(B.OFFS)
+    txt = A.table(s)
+    assert "（2027-01〜2027-12 の12か月、10口座の平均" in txt and "| 2026-12-24 |" in txt
+    past = A.one_set({}, 0, "2027-01-01", "2027-12-30")
+    assert len(past["months"]) == 12

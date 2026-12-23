@@ -262,3 +262,57 @@ def test_smooth_keeps_missing_and_uses_past_days_only():
     q = p.copy()
     q[31:] = 0.5
     assert np.allclose(S.smooth(q, 5)[:31], a[:31], equal_nan=True)
+
+
+def _acc(name, K, cagr, turn, ret, seed=0):
+    """compare_trials・verdict に渡す、作り物の口座1つ"""
+    return dict(tag=name, cost=0.002, seed=seed, offset=0, cagr=cagr, after_tax=cagr * 0.8, dd=-0.3, worst=-0.1, excess=0.0, t=0.0, turnover=turn, turnover_max=turn + 1,
+                inv=0.9, trades=10, win=0.5, hold=100.0, month=[[f"{y}-{m:02d}", ret(y, m)] for y in range(2008, 2019) for m in range(1, 13)])
+
+
+def test_trial_is_only_for_the_design_period():
+    with pytest.raises(ValueError):
+        S.trial_seed({}, {}, 0, "2008-01-04", "2019-01-31")
+
+
+def test_compare_trials_picks_the_width_by_turnover_only():
+    ew = [[f"{y}-{m:02d}", 0.01] for y in range(2008, 2019) for m in range(1, 13)]
+    wob = lambda y, m: 0.002 * (-1) ** m
+    # 幅60で初めて2.0倍以下。成績は幅40の方が良いが、選ばれてはいけない
+    rows = lambda add: {str(K): [_acc("x", K, 0.5 if K == 40 else 0.1, 2.5 if K == 40 else 1.9 - K / 1000, lambda y, m, K=K: 0.01 + add + (0.1 if K == 40 else 0) + wob(y, m))] for K in S.KS}
+    top = {"20": [["2008", 0.1]], "80": [["2008", 0.05]]}
+    txt = S.compare_trials([dict(ew=ew, trials={"A": dict(rows=rows(0.0), top=top), "B": dict(rows=rows(0.002), top=top)})], "A")
+    assert "A K=60" in txt and "B K=60" in txt and "差 B − A: +2.40%/年" in txt
+    assert "採る条件を満たす" in txt or "t=" in txt
+
+
+def _seed_json(ret, ew=0.005, spx=0.2, topix=0.1):
+    months = [f"{y}-{m:02d}" for y in range(2019, 2027) for m in range(1, 13)]
+    rows = []
+    for tag, cost in (("main", 0.002), ("main", 0.005), ("main", 0.0), ("top500", 0.002)):
+        for off in (0, 5):
+            mo = [[k, ret + 0.002 * (-1) ** i] for i, k in enumerate(months)]
+            c = float(np.prod([1 + v for _, v in mo]) ** (12 / len(mo)) - 1)
+            rows.append(dict(tag=tag, cost=cost, seed=0, offset=off, cagr=c, after_tax=c * 0.8, dd=-0.3, worst=-0.1, excess=0.0, t=0.0, turnover=2.0, turnover_max=3.0,
+                             inv=0.9, trades=10, win=0.5, hold=100.0, month=mo, years=[["2019", 0.1]], bought=[["2019", 1.0]], turn=[["2019", 2.0]], nisa_years=1,
+                             orders=dict(sells_mean=3.0, sells_max=9), held=20))
+    return dict(seed=0, start="2019-01-04", end="2026-12-18", last_price="2026-12-18", spec={}, rows=rows, ew=[[k, ew] for k in months],
+                index={"S&P500（円建て・配当込み）": dict(cagr=spx, dd=-0.3), "TOPIX（1306、配当込み）": dict(cagr=topix, dd=-0.3)}, lottery=[dict(cagr=0.05, dd=-0.4)] * 5)
+
+
+def test_verdict_follows_the_registered_lines():
+    ai = dict(pre=[0.09] * 7, post=[0.07] * 7, dd=[-0.2] * 7)                 # 線 = 7% + 1.2% + 3.0% = 11.2%
+    good = S.verdict([_seed_json(0.012)], ai)                                  # 約15%/年: 3つとも合格、S&P500 の 20% には届かない
+    assert good.count("→ 合格") == 3 and "全部合格" in good and "届かなかった" in good
+    low = S.verdict([_seed_json(0.012, topix=0.18)], ai)                       # TOPIX だけ負け
+    assert low.count("→ 合格") == 2 and "「指数に勝つ」とは書かない" in low
+    none = S.verdict([_seed_json(0.012, ew=0.012)], ai)                        # 等金額と同じ → 選ぶ力なし
+    assert "選ぶ力は確かめられなかった" in none and "投資比率・税・配当の効果" in none
+    weak = S.verdict([_seed_json(0.008, ew=0.001)], ai)                        # 約10%/年: 今の AI との差が足りない
+    assert "先に決めていなかった" in weak and weak.count("→ 不合格") >= 1
+
+
+def test_final_spec_must_be_set(tmp_path, monkeypatch):
+    if S.FINAL == S.Spec():
+        with pytest.raises(SystemExit):
+            S.main(["seed", "--seed", "0", "--out", str(tmp_path), "--end", "2018-12-28", "--data", str(tmp_path)])

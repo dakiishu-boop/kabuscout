@@ -323,7 +323,7 @@ def load_prices(cfg: dict, start: str, end: str | None, repair: bool = True):
 
 
 def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None = None, events: bool = False,
-          fix_splits: bool = True, repair: bool = True, slow: bool = False):
+          fix_splits: bool = True, repair: bool = True, slow: bool = False, fund: bool = True):
     """返す: dict(X, names, ii, jj, elig, y{H}) と Mkt。autotrade.data.build_core と同じ対象・同じ値の作り方。"""
     from autotrade import data as AD, features as F
     from kabuscout.data import PriceStore
@@ -333,8 +333,9 @@ def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None 
     sec = AD.sectors(cfg)
     feats = F.price_features(o, h, l, c, v, mkt, sec, div)
     names = list(F.PRICE_FEATURES)
-    feats.update(fundamentals(cfg, c, PriceStore(cfg["data"]["price_dir"])._raw("splits"), fix_splits))
-    names += FUND
+    if fund:
+        feats.update(fundamentals(cfg, c, PriceStore(cfg["data"]["price_dir"])._raw("splits"), fix_splits))
+        names += FUND
     if slow:
         feats.update(slow_features(h, c, v, div))
         names += SLOW
@@ -710,6 +711,10 @@ def score(d: dict, m: Mkt, spec: Spec, seed: int, y0: int, y1: int, labels: dict
     return smooth(p, spec.smooth) if spec.smooth else p
 
 
+def uses_fund(spec: Spec) -> bool:
+    return spec.cols is None or bool(set(spec.cols) & set(FUND))
+
+
 def top_by_turnover(m: Mkt, elig: np.ndarray, n: int) -> np.ndarray:
     """その日の対象のうち、売買代金（20日平均）の上位 n。"""
     r = pd.DataFrame(np.where(elig, m.turn20, np.nan)).rank(axis=1, ascending=False)
@@ -720,6 +725,11 @@ def elig_wide(d: dict, m: Mkt) -> np.ndarray:
     e = np.zeros((len(m.cal), len(m.codes)), bool)
     e[d["ii"], d["jj"]] = d["elig"]
     return e
+
+
+def _plain(fixes) -> list:
+    """直した株価の一覧を [銘柄, 始め, 終わり, 比率, 種類] の文字と数の並びにする。"""
+    return [[str(c), str(pd.Timestamp(a).date()), str(pd.Timestamp(b).date()), round(float(r), 4), str(w)] for c, a, b, r, w in fixes]
 
 
 def _ser(x: pd.Series) -> list:
@@ -750,9 +760,23 @@ def indices(cfg: dict, cal: pd.DatetimeIndex) -> dict[str, pd.Series]:
     import yfinance as yf
 
     from kabuscout import core
-    ix = core.load_indices(cfg)
+
+    def fetch():
+        ix = core.load_indices(cfg)
+        q = yf.download(["1306.T", "^N225"], start="2001-12-01", auto_adjust=True, progress=False, group_by="ticker")
+        if min(q[k]["Close"].notna().sum() for k in ("1306.T", "^N225")) < 1000 or "S&P500" not in core.index_returns_jpy(ix, cal):
+            raise RuntimeError("指数の株価が足りません")
+        return ix, q
+    for wait in (20, 60, 120, None):                              # ここだけ外と通信する。1回の失敗で判定全体を落とさない
+        try:
+            ix, raw = fetch()
+            break
+        except Exception as e:
+            if wait is None:
+                raise
+            log.warning("指数の取得に失敗（%s）。%d秒待ってやり直します", e, wait)
+            time.sleep(wait)
     spx = (1 + core.index_returns_jpy(ix, cal)["S&P500"]).cumprod()
-    raw = yf.download(["1306.T", "^N225"], start="2001-12-01", auto_adjust=True, progress=False, group_by="ticker")
     c = pd.DataFrame({k: raw[k]["Close"] for k in ("1306.T", "^N225")})
     c.index = pd.to_datetime(c.index).tz_localize(None).normalize()
     c = c.reindex(cal).ffill()
@@ -766,13 +790,14 @@ def indices(cfg: dict, cal: pd.DatetimeIndex) -> dict[str, pd.Series]:
 
 def judge_seed(cfg: dict, spec: Spec, seed: int, start: str, end: str | None, extras: bool, lottery: int = 200) -> dict:
     """1つの種の計算。extras なら、指数・等金額・くじ引きも計算する。"""
-    d, m = build(cfg, horizons=tuple(sorted({H for _, H in spec.kinds})), end=end, events=spec.events, slow=spec.slow)
+    d, m = build(cfg, horizons=tuple(sorted({H for _, H in spec.kinds})), end=end, events=spec.events, slow=spec.slow, fund=uses_fund(spec))
     elig = elig_wide(d, m)
     end = end or str(m.cal[-1].date())
     y0, y1 = pd.Timestamp(start).year, pd.Timestamp(end).year
-    sc = score(d, m, spec, seed, y0, y1)
+    sc = score(d, m, spec, seed, y0 - (1 if spec.smooth else 0), y1)       # 点数のならしの助走のため、点数は1年前から（口座は start から）
     ew = ew_monthly(m, elig, start, end)
-    out = dict(seed=seed, start=start, end=end, last_price=str(m.cal[-1].date()), spec=asdict(spec), fixes=len(d["fixes"]), rows=[], ew=_ser(ew))
+    out = dict(seed=seed, start=start, end=end, last_price=str(m.cal[-1].date()), spec=asdict(spec), fixes=len(d["fixes"]),
+               fixes_after=[x for x in _plain(d["fixes"]) if x[2] >= start], rows=[], ew=_ser(ew))
     base = []
     for cost in (0.002, 0.005, 0.0):
         rows, tr = account_rows(m, sc, elig, spec, start, end, ew, seed, "main", cost)
@@ -819,7 +844,9 @@ def verdict(seeds: list[dict], ai: dict) -> str:
     spx = next(v["cagr"] for k, v in idx.items() if k.startswith("S&P"))
     ok1, ok2, ok3 = (c2 - ai_line >= 0.03) and (c5 - ai_line >= 0.03), t >= 2.0, c2 >= topix
     P = lambda x: f"{x:+.1%}"
-    L = [f"期間 {ex['start']}〜{ex['end']}、口座 {len(main[0.002])}通り（種 {sorted(R.seed.unique().tolist())}）、株価の最後 {ex['last_price']}", "",
+    fx = ex.get("fixes_after", [])
+    L = [f"設定 {ex['spec']}", f"commit {ex.get('commit', '?')}、データ {ex.get('data', '?')}、期間の中で直した株価 {len(fx)}件 {fx[:40]}",
+         f"期間 {ex['start']}〜{ex['end']}、口座 {len(main[0.002])}通り（種 {sorted(R.seed.unique().tolist())}）、株価の最後 {ex['last_price']}", "",
          "| 比べるもの | 年率 | 最大下落 |", "|---|---|---|"]
     L += [f"| {k}（NISA） | {P(v['cagr'])} | {v['dd']:.0%} |" for k, v in idx.items()]
     ewa = float((1 + ew.iloc[1:]).prod() ** (12 / (len(ew) - 1)) - 1)
@@ -839,7 +866,8 @@ def verdict(seeds: list[dict], ai: dict) -> str:
           "種ごとの年率（往復0.2%、ずらし4通りの平均）: " + "、".join(f"種{s} {P(v)}" for s, v in g.groupby("seed").cagr.mean().items()),
           f"最悪の年（28通りの中） {g.worst.min():.0%}、年ごと（平均）: " + "、".join(
               f"{y} {P(v)}" for y, v in pd.DataFrame([dict((a[:4], b) for a, b in x) for x in g["years"]]).mean().items()),
-          f"1年の買い付け÷資産: 平均 {g.turnover.mean():.2f}倍・最大の年 {g.turnover_max.max():.2f}倍。元手100万円で年240万円に収まった年: 平均 {g.nisa_years.mean():.1f}年/{len(g.iloc[0]['years'])}年",
+          f"1年の買い付け÷資産: 平均 {g.turnover.mean():.2f}倍・最大の年 {g.turnover_max.max():.2f}倍。元手100万円で年240万円に収まった年: 平均 {g.nisa_years.mean():.1f}年/{len(g.iloc[0]['years'])}年"
+          f"（資産の2.4倍以下だった年 平均 {np.mean([sum(v <= 2.4 for _, v in x) for x in g['turn']]):.1f}年。資産が増えると、同じ回転でも240万円を超える）",
           f"1回の入れ替えの売り: 平均 {np.mean([o['sells_mean'] for o in g.orders]):.1f}件・最大 {max(o['sells_max'] for o in g.orders)}件。株の割合 {g.inv.mean():.0%}、持つ日数 平均 {g.hold.mean():.0f}営業日",
           f"月ごとの等金額との差（往復0.2%の後、{len(exm)}か月）: 年 {exm.mean() * 12:+.2%}、t = {t:.2f}", "",
           "**合否（先に決めた線）**",
@@ -853,8 +881,84 @@ def verdict(seeds: list[dict], ai: dict) -> str:
     elif not ok2:
         L.append("→ 読み方: 選ぶ力は確かめられなかった。この話題の過去データでの探索を止める。" + ("1 の合格は、投資比率・税・配当の効果。" if ok1 else ""))
     else:
-        L.append("→ 読み方: 選ぶ力の線は越えたが、今の AI との差が線に届かない。")
+        L.append("→ 読み方（2 が合格で 1 が不合格の組は、先に決めていなかった）: 選ぶ力の線は越えたが、今の AI との差が線に届かない。")
     L.append("S&P500 を持つだけに" + ("勝った。" if c2 >= spx else f"届かなかった（{P(spx)} に対して {P(c2)}）。"))
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------- 設計の期間だけの試し（クラウドのデータが要るもの。2019年以降は読まない）
+DESIGN = ("2008-01-04", "2018-12-31")
+KS = (40, 60, 80, 120, 160, 240)
+
+
+def trial_specs() -> dict[str, Spec]:
+    """T6 = ここまでの最善（株価・配当の30本、答えは「残り」の順位、20日のならし）。T8 = T6 に決算反応・適時開示の9本を足す。"""
+    from autotrade import features as F
+    base = Spec(kinds=(("res", 60),), cols=list(F.PRICE_FEATURES), smooth=20)
+    return {"T6": base, "T8": replace(base, cols=list(F.PRICE_FEATURES) + list(F.EVENT_FEATURES), events=True)}
+
+
+def trial_seed(cfg: dict, specs: dict[str, Spec], seed: int, start: str = DESIGN[0], end: str = DESIGN[1]) -> dict:
+    """1つの種の、設計の期間の口座（幅 K の候補すべて × ずらし4通り）。どの K を使うかは compare_trials が回転だけで選ぶ。"""
+    if pd.Timestamp(end) > pd.Timestamp(DESIGN[1]):
+        raise ValueError("試しは設計の期間（2018-12-31 まで）だけ")
+    d, m = build(cfg, horizons=tuple(sorted({H for q in specs.values() for _, H in q.kinds})), end=end,
+                 events=any(q.events for q in specs.values()), slow=any(q.slow for q in specs.values()), fund=any(uses_fund(q) for q in specs.values()))
+    assert m.cal[-1] <= pd.Timestamp(DESIGN[1])
+    elig = elig_wide(d, m)
+    ew = ew_monthly(m, elig, start, end)
+    yr = m.cal.year.to_numpy()[d["ii"]]
+    out = dict(seed=seed, start=start, end=end, last_price=str(m.cal[-1].date()), ew=_ser(ew), trials={}, cover={})
+    for n in d["names"]:
+        k = d["elig"]
+        out["cover"][n] = {str(y): round(float(v), 3) for y, v in pd.Series(np.isfinite(d["X"][k, d["names"].index(n)])).groupby(yr[k]).mean().items()}
+    labels = {q: label(d, *q, m.sector) for q in sorted({q for z in specs.values() for q in z.kinds})}
+    for name, q in specs.items():
+        sc = score(d, m, q, seed, pd.Timestamp(start).year, pd.Timestamp(end).year, labels)
+        res = {}
+        for K in KS:
+            res[str(K)] = account_rows(m, sc, elig, replace(q, rule=replace(q.rule, keep=K)), start, end, ew, seed, name, 0.002)[0]
+        out["trials"][name] = dict(rows=res, top={str(N): _ser(top_excess(d, m, sc, 60, N)) for N in (20, 80)})
+    return out
+
+
+def top_excess(d: dict, m: Mkt, sc: np.ndarray, H: int, N: int, step: int = 5) -> pd.Series:
+    """点数の上位 N 銘柄の、その後 H 営業日の騰落 − 対象の平均（step 日おき、年ごとの平均を年率に直したもの）。"""
+    r = to_wide(d, np.where(d["elig"], d[f"r{H}"], np.nan), m)
+    s = np.where(np.isfinite(r), sc, np.nan)
+    v = {}
+    for i in range(0, len(m.cal), step):
+        k = np.nonzero(np.isfinite(s[i]))[0]
+        if len(k) > 5 * N:
+            v[i] = float(r[i, k[np.argsort(-s[i, k])[:N]]].mean() - r[i, k].mean())
+    v = pd.Series(v)
+    return v.groupby(m.cal.year.to_numpy()[v.index]).mean() * 252 / H
+
+
+def compare_trials(seeds: list[dict], base: str) -> str:
+    """直す前（base）と、それぞれの試しの比べ。K は「1年の買い付け÷資産」が2.0倍以下になる一番狭い幅（無ければ一番広い幅）。"""
+    ew = pd.Series({pd.Period(k[:7], "M"): v for k, v in seeds[0]["ew"]})
+    L, mon = [], {}
+    for name in seeds[0]["trials"]:
+        rows = {K: pd.DataFrame([r for s in seeds for r in s["trials"][name]["rows"][str(K)]]) for K in KS}
+        to = {K: float(g.turnover.mean()) for K, g in rows.items()}
+        K = next((q for q in KS if to[q] <= 2.0), KS[-1])
+        g = rows[K]
+        mon[name] = pd.concat([pd.Series({pd.Period(k[:7], "M"): v for k, v in x}) for x in g["month"]], axis=1).mean(axis=1)
+        ex = (mon[name] - ew).dropna().iloc[1:]
+        half = [ex[ex.index.year <= 2013].mean() * 12, ex[ex.index.year >= 2014].mean() * 12]
+        L += [f"{name} K={K} 年率{g.cagr.mean():+.1%} 税後{g.after_tax.mean():+.1%} 下落{g.dd.mean():.0%}/{g.dd.min():.0%} 最悪年{g.worst.min():.0%} | 上乗せ{ex.mean() * 12:+.2%} t={nw_t(ex):+.2f} "
+              f"前半{half[0]:+.2%} 後半{half[1]:+.2%} | 買付{g.turnover.mean():.2f}倍(最大{g.turnover_max.max():.2f}) 株{g.inv.mean():.0%} 持つ{g.hold.mean():.0f}日",
+              "   1年の買い付け " + " ".join(f"K{q}={v:.2f}" for q, v in to.items()),
+              "   年ごとの上乗せ " + " ".join(f"{y}:{v:+.1%}" for y, v in (ex.groupby(ex.index.year).mean() * 12).items())]
+        for N in ("20", "80"):
+            t = pd.concat([pd.Series({k[:4]: v for k, v in s["trials"][name]["top"][N]}) for s in seeds], axis=1).mean(axis=1)
+            L.append(f"   点数だけ 60日 上位{N}: " + " ".join(f"{y}:{v:+.1%}" for y, v in t.items()) + f" 平均{t.mean():+.1%}")
+        if name != base:
+            q = (mon[name] - mon[base]).dropna().iloc[1:]
+            h = [q[q.index.year <= 2013].mean() * 12, q[q.index.year >= 2014].mean() * 12]
+            ok = nw_t(q) >= 1.0 and min(h) >= 0
+            L.append(f"   差 {name} − {base}: {q.mean() * 12:+.2%}/年 t={nw_t(q):+.2f} 前半{h[0]:+.2%} 後半{h[1]:+.2%} → {'採る条件を満たす' if ok else '満たさない'}")
     return "\n".join(L)
 
 
@@ -869,7 +973,7 @@ def main(argv=None) -> int:
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     a = argparse.ArgumentParser()
-    a.add_argument("cmd", choices=["seed", "verdict"])
+    a.add_argument("cmd", choices=["seed", "verdict", "trial", "compare"])
     a.add_argument("--seed", type=int, default=0)
     a.add_argument("--out", default="out")
     a.add_argument("--start", default=JUDGE_START)
@@ -883,9 +987,27 @@ def main(argv=None) -> int:
     ss = cfg["data"]["db_path"].parent / "stop_seeds.json"
     out = Path(o.out)
     out.mkdir(parents=True, exist_ok=True)
-    if o.cmd == "seed":
+    if o.cmd == "trial":                                          # 設計の期間だけ
+        import resource
+        r = trial_seed(cfg, trial_specs(), o.seed, *((o.start, o.end) if o.end else DESIGN))
+        (out / f"trial{o.seed}.json").write_text(json.dumps(r, ensure_ascii=False))
+        log.info("試し 種 %d: %s、株価の最後 %s、メモリの最大 %.1fGB", o.seed, list(r["trials"]), r["last_price"], resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6)
+    elif o.cmd == "compare":
+        seeds = [json.loads(p.read_text()) for p in sorted(Path(o.out).rglob("trial*.json"))]
+        cov = seeds[0]["cover"]
+        txt = compare_trials(seeds, next(iter(seeds[0]["trials"]))) + "\n特徴量がある割合（対象の行、年ごと）\n" + "\n".join(
+            f"   {n}: " + " ".join(f"{y}:{v:.2f}" for y, v in c.items()) for n, c in cov.items() if min(c.values()) < 0.9)
+        (out / "compare.txt").write_text(txt)
+        print("=====167T=====\n" + txt + "\n=====167T=====")
+    elif o.cmd == "seed":
+        import os
+        import resource
+        if FINAL == Spec():
+            raise SystemExit("最終版の設定（FINAL）がまだ仮のままです")
         end = o.end or json.loads(ss.read_text())["end"]
         r = judge_seed(cfg, FINAL, o.seed, o.start, end, extras=o.seed == 0, lottery=o.lottery)
+        r.update(commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
+        log.info("メモリの最大 %.1fGB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6)
         if o.seed == 0:
             r["ai"] = kabuscout_ai(ss, o.start, end)
         (out / f"seed{o.seed}.json").write_text(json.dumps(r, ensure_ascii=False))

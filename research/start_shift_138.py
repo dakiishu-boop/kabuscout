@@ -23,7 +23,7 @@ import pandas as pd  # noqa: E402
 import date_sens as DS  # noqa: E402
 
 # git の worktree がどこにあっても、メインの作業フォルダの data/ を使う（date_sens の自動の判定は .claude/worktrees の下だけ）
-MAIN = Path("/Users/enomotodaiki/claude株学習")
+MAIN = Path.home() / "claude株学習"
 DS.HOME = MAIN
 DS.OUT = MAIN / "data/research_cache/date_sens"
 DS.SNAP = DS.OUT / "snap"

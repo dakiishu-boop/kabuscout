@@ -15,6 +15,7 @@
 
 - **S&P500 には届いていない。** 差は誤差の範囲で、どちらが上とも言えない。
 - 実際に注文できる形（3 の「余力」）にすると、年 −0.3pt（1銘柄 2.5万円なら −0.5pt）。
+- **NISA の枠の使い方は S&P500 の方が得。** S&P500 は一度買えば枠を1回使うだけだが、この仕組みは入れ替えで買うたびに枠を使い、毎年、資産の約2.1倍（多い年は3.7倍）の枠が要る。売った分の枠が戻るのは翌年（買った値段の分）で、1年に買える額（成長投資枠 240万円）は増えない【抜粋 7】。
 - S&P500 の年 +22.4% には、円安（1ドル 108円 → 162円）の分が年 +5pt ほど入っている。円高になれば、その分が逆に効く。
 - 2008年のような危機では、−52〜−56% まで下がった（設計に使った期間の計算）。損切は無い。S&P500 と半分ずつ持っても、危機の下落はほとんど減らない。
 - これからの上乗せ（日本株の平均との差）は、過去の年 +10% ではなく、+5% 前後かそれ以下で見込む【推測】。
@@ -83,3 +84,4 @@ python -m kabuscout fills
 4. [NISA の国内株の配当を非課税にするための受け取り方（FAQ）](https://faq.sbisec.co.jp/answer/5eec67ad144d40001145df77/)、[株式数比例配分方式（FAQ）](https://faq.sbisec.co.jp/answer/5ee9bb74144d40001145dc89/)
 5. [買付余力（FAQ）](https://faq.sbisec.co.jp/answer/5ee9c9bd144d40001145dcd2/)、[現物売注文の各種余力への反映](https://search.sbisec.co.jp/v2/popwin/help/trade_stock_18_02.html)
 6. [国内株式の手数料が無料になる条件（FAQ）](https://faq.sbisec.co.jp/answer/64f176ea8e582c2aa5655c2a/)、[ゼロ革命](https://www.sbisec.co.jp/visitor/zero-revolution)
+7. [売却した後の枠の戻り方（SOICO の解説記事）](https://www.soico.jp/no1/news/securities/8996)、[「同じ年に枠を戻す」改正は見送りの見通し、という記事](https://official.gfs.tokyo/blog/ue-new-nisa-plan-to-allow-restoration-of-tax-free-allowance-within-the-same-year-dropped)（どちらも金融庁の原文ではない）

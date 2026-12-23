@@ -161,6 +161,17 @@ def test_repair_fixes_impossible_moves_and_keeps_real_crashes():
     assert S.repair_prices(*b) == []
 
 
+def test_repair_prices_leaves_dividends_when_the_split_is_recorded():
+    """しまむら 2026-02 の形: 3分割は記録されているのに、株価の古い分だけが直っていない（11,040円 → 3,713円）。配当と fac は正しいので触らない。"""
+    c = [11000, 11050, 11030, 11040, 3713, 3628, 3537] + [3550] * 12
+    b, div = _bars(c), np.zeros((len(c), 1))
+    b[5][:5] = 3.0                                                  # 5日目に3分割（記録は正しい）
+    div[1], div[5] = 33.3, 35.0
+    want = div.copy()
+    assert [x[4] for x in S.repair_prices(*b, div)] == ["続く"]
+    assert np.array_equal(div, want) and np.allclose((b[3] * b[5])[:5, 0], [11000 * 3713 / 11040 * 3, 11050 * 3713 / 11040 * 3, 11030 * 3713 / 11040 * 3, 11139, 11139])
+
+
 def test_repair_dividends_only_fixes_the_unit_of_a_split():
     T = 40
     fac = np.ones((T, 6))
@@ -169,7 +180,7 @@ def test_repair_dividends_only_fixes_the_unit_of_a_split():
     d[[2, 8, 14], :] = [[16.0], [17.0], [16.0]]
     d[20] = [60.0, 60.0, 12.0, 60.0, 20.0, 60.0]
     d[[26, 32], 0] = 12.0                                           # 0: 後も12円 → 60円は分割の前の単位
-    d[[26, 32], 1] = 60.0                                           # 1: 後も60円 → 本当の増配なので触らない
+    d[26, 1] = 66.0                                                 # 1: 後は66円 → 本当の増配（グンゼ 2025-03 の形）なので触らない
     fac[:, 3] = 1.0                                                 # 3: 分割が無い → 触らない
     d[[2, 8, 14], 5] = 0.0                                          # 5: 前の配当が無い → 決められないので触らない
     want = d.copy()

@@ -187,6 +187,7 @@ def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
       比率がちょうど 1/2・1/3・1/10 など（分割の調整もれ）／売買が3日以上止まって値段も変わらず、再開で 40% 以上変わった（経営統合による入れ替わり）／
       出来高0なのに値段だけ変わった／制限値幅の4.2倍ずつでも届かない
       → 段差より前の調整後の株価を、後の水準につなぐ（段差の騰落を0にする。実際の株価 = 調整後 × fac は変えない。配当も同じ比率で直し、利回りを変えない）
+        ただし、近く（前後8営業日）に同じ比率の分割が記録されているときは、株価の古い分だけが直っていない（しまむら 2026-02）ので、fac と配当には触れない
     段差の後の値を見て直すが、直すのは起こりえない動きだけ。日本航空（2010年1月）やスカイマーク（2015年2月）のような本当の暴落は残る
     （整理銘柄は値幅が広げられるので、下げは4.2倍まで許す）。返す: 直した一覧（列・前の日・後の日・比率・種類）。"""
     T, N = c.shape
@@ -230,11 +231,14 @@ def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
             wrong = up or swap or bool((np.abs(ratio / _CLEAN - 1) < 0.035).any()) or (has_vol and vol[t1] <= 0) \
                 or p1 < _reach(p0, days, False, 4.2)
             if wrong:
+                f = fac[max(t1 - 8, 0):t1 + 8, j]
+                known = bool((np.abs(f[:-1] / f[1:] * ratio - 1) < 0.12).any())       # 近くに同じ比率の分割が記録されている = 株価の古い分だけが直っていない
                 for x in (o, h, l, c):
                     x[:t1, j] *= ratio
-                fac[:t1, j] /= ratio
-                if div is not None:
-                    div[:t1, j] *= ratio
+                if not known:
+                    fac[:t1, j] /= ratio
+                    if div is not None:
+                        div[:t1, j] *= ratio
                 done.append((j, t0, t1, ratio, "続く"))
     return done
 
@@ -244,7 +248,7 @@ def repair_dividends(div, fac, near: int = 3, side: int = 4):
     そのままだと配当が比率の分だけ多く入り、1年の利回りも高く見えるので、高配当の銘柄と間違えて選ばれる（2026-12-23 の一覧の阿波銀行）。
 
     直すのは、分割の前後3営業日の配当で、前の4回のどれよりも 2.2倍を超えて多く、分割の比率で割ると 1.6倍以内に入るもの。
-    後の配当が2回以上あるときは、割った額の方が後の4回にも近いときだけ（分割と同時の増配を、誤りと間違えないため。実際の額はその時に会社が発表しているので、
+    後の配当があるときは、割った額の方が後の4回にも近いときだけ（分割と同時の増配を、誤りと間違えないため。実際の額はその時に会社が発表しているので、
     値動きの先読みにはならない）。小さなずれ（2分割の多く）は増配と区別できないので、そのまま残す。返す: 直した一覧（列・日・比率・前の額・後の額）。"""
     off = lambda x, others: float(np.abs(np.log(x / others)).min())  # noqa: E731
     done = []
@@ -256,7 +260,7 @@ def repair_dividends(div, fac, near: int = 3, side: int = 4):
             r = float(ratio[i - 1])
             for n in np.nonzero(np.abs(k - i) <= near)[0]:
                 x, old, new = float(div[k[n], j]), div[k[max(0, n - side):n], j], div[k[n + 1:n + 1 + side], j]
-                if len(old) and x > 2.2 * old.max() and off(x / r, old) < np.log(1.6) and (len(new) < 2 or off(x / r, new) < off(x, new)):
+                if len(old) and x > 2.2 * old.max() and off(x / r, old) < np.log(1.6) and (not len(new) or off(x / r, new) < off(x, new)):
                     div[k[n], j] = x / r
                     done.append((int(j), int(k[n]), r, x, x / r))
     return done

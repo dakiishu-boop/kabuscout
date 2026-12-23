@@ -24,9 +24,9 @@ from .backup import _sha
 
 # 変わっていても保存しなくてよいもの。増やすときは、次の実行が必ず取り直すか作り直すことをコードで確かめる
 REFETCHED = (
-    # 株価の四本値と出来高: 次の実行が10日以上前から取り直し、新しい値で上書きする（data.update_prices）。
-    # 配当・分割・meta.json（全期間の取り直しの記録）はここに入れない＝変わったら保存する
-    "prices/open.parquet", "prices/high.parquet", "prices/low.parquet", "prices/close.parquet", "prices/volume.parquet",
+    # 高値・安値・出来高: 次の実行が10日以上前から取り直し、新しい値で上書きする（data.update_prices）。
+    # 始値・終値（約定・時価評価・分割の検知に使う）と、配当・分割・meta.json（全期間の取り直しの記録）はここに入れない＝変わったら保存する
+    "prices/high.parquet", "prices/low.parquet", "prices/volume.parquet",
     "macro.parquet",         # 海外市場・為替: 毎回、全期間を取り直す（macro.update）
     "core_indices.parquet",  # 指数: 使うたびに全期間を取り直す（core.load_indices）
     "autotrade/report.json", "autotrade/report.md", "autotrade/report_*.md",  # 口座の状態（state*.json）から毎回作り直す表示

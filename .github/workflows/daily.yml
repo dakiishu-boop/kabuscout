@@ -145,7 +145,7 @@ jobs:
         continue-on-error: true
         run: python -m kabuscout shadow-due
 
-      # 次の実行が取り直すファイル（株価の四本値など）しか変わっていなければ保存しない（同じ日の2回目の実行。§157）。
+      # 次の実行が取り直すファイル（高値・安値・出来高など）しか変わっていなければ保存しない（同じ日の2回目の実行。§157）。
       # 判定に失敗したとき・ほかのファイルが1つでも変わったときは save=false にならず、今までどおり保存する
       - name: Decide whether data needs saving
         id: keep

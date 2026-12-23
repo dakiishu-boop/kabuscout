@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def data(tmp_path):
     d = tmp_path / "data"
-    for rel in ("prices/close.parquet", "prices/volume.parquet", "prices/splits.parquet", "prices/dividends.parquet", "prices/meta.json",
+    for rel in ("prices/open.parquet", "prices/high.parquet", "prices/low.parquet", "prices/close.parquet", "prices/volume.parquet", "prices/splits.parquet", "prices/dividends.parquet", "prices/meta.json",
                 "macro.parquet", "core_indices.parquet", "autotrade/state.json", "autotrade/state_weak5.json",
                 "autotrade/report.json", "autotrade/report.md", "autotrade/report_weak5.md", "scored/2026-12-22.parquet"):
         (d / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +38,7 @@ def test_nothing_changed(data, tmp_path, monkeypatch):
 
 def test_only_refetched_files_changed(data, tmp_path, monkeypatch):
     def change(d):
-        for rel in ("prices/close.parquet", "prices/volume.parquet", "macro.parquet", "core_indices.parquet",
+        for rel in ("prices/high.parquet", "prices/low.parquet", "prices/volume.parquet", "macro.parquet", "core_indices.parquet",
                     "autotrade/report.json", "autotrade/report.md", "autotrade/report_weak5.md"):
             (d / rel).write_text("after")
         connect(d / "kabuscout.db").close()  # 開いて閉じるだけでは DB のファイルは変わらない（処理済みの実行と同じ）
@@ -48,6 +48,7 @@ def test_only_refetched_files_changed(data, tmp_path, monkeypatch):
 @pytest.mark.parametrize("rel", [
     "autotrade/state.json",         # 1回目に autotrade が失敗して、2回目で口座が進んだ
     "autotrade/state_weak5.json",   # 比較用の口座だけが2回目で進んだ
+    "prices/open.parquet", "prices/close.parquet",  # 始値・終値は1つだけ変わっても保存する
     "prices/splits.parquet", "prices/dividends.parquet", "prices/meta.json",  # 分割の表・全期間の取り直し
     "scored/2026-12-22.parquet",
     "scored/2026-12-23.parquet",    # 新しいファイル

@@ -130,6 +130,37 @@ def test_fast_split_factor_is_the_same(tmp_path):
     np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=1e-6)
 
 
+def _bars(c, v=None):
+    c = np.array(c, float).reshape(-1, 1)
+    v = np.full_like(c, 1e6) if v is None else np.array(v, float).reshape(-1, 1)
+    return [c.copy(), c.copy(), c.copy(), c.copy(), v, np.ones_like(c)]
+
+
+def test_repair_fixes_impossible_moves_and_keeps_real_crashes():
+    # 10倍の段差（分割の調整もれ）→ 前をつなぐ。実際の株価（調整後 × fac）は変えない
+    b = _bars([700, 690, 680, 7800, 7900, 7700] + [7800] * 12)
+    assert [x[4] for x in S.repair_prices(*b)] == ["続く"]
+    assert np.allclose(b[3][:3, 0], np.array([700, 690, 680]) * 7800 / 680) and np.allclose((b[3] * b[5])[:3, 0], [700, 690, 680])
+    div = np.zeros((18, 1))
+    div[1], div[5] = 6.9, 77.0
+    b = _bars([700, 690, 680, 7800, 7900, 7700] + [7800] * 12)
+    S.repair_prices(*b, div)
+    assert np.isclose(div[1, 0] / b[3][1, 0], 0.01) and np.isclose(div[5, 0], 77.0)             # 配当利回りは変えない
+    # 1日だけ 1/10 → 欠損にする
+    b = _bars([700, 690, 69, 695, 700] + [700] * 12)
+    assert [x[4] for x in S.repair_prices(*b)] == ["戻る"] and np.isnan(b[3][2, 0]) and np.isfinite(b[3][3:, 0]).all()
+    # 本当の暴落: 日本航空（値幅30円の中）、スカイマーク（157→19円）→ 残す
+    for c in ([76, 67, 37, 7, 8, 7] + [5] * 12, [315, 317, 237, 157, 19, 30, 28, 27, 29] + [25] * 12):
+        b = _bars(c)
+        assert S.repair_prices(*b) == [] and np.allclose(b[3][:, 0], c)
+    # 売買停止の後に別の会社として再開（経営統合、4290→1475円）→ つなぐ
+    b = _bars([4300, 4290, 4290, 4290, 4290, 1475, 1500, 1370] + [1400] * 12, [1e6, 1e6, 0, 0, 0, 1e6, 1e6, 1e6] + [1e6] * 12)
+    assert [x[4] for x in S.repair_prices(*b)] == ["続く"]
+    # ストップ高が続いただけ（値が付かない2日を含む）→ 残す
+    b = _bars([500, 500, 500, 880, 1030] + [1100] * 12, [1e6, 0, 0, 1e6, 1e6] + [1e6] * 12)
+    assert S.repair_prices(*b) == []
+
+
 def test_nw_t_and_monthly():
     rng = np.random.default_rng(0)
     x = rng.normal(0.01, 0.02, 600)
@@ -162,3 +193,72 @@ def test_walk_forward_never_trains_on_the_tested_year(monkeypatch):
     assert seen["max"] == [0.0] and np.isfinite(out[cal.year.to_numpy()[ii] == 2013]).all()
     first = int(np.searchsorted(cal, pd.Timestamp("2013-01-01")))
     assert seen["n"][0] == N * len([i for i in range(first - 62) if i % 10 == 3])
+
+
+def test_labels():
+    rng = np.random.default_rng(0)
+    T, N = 30, 200
+    ii, jj = [a.ravel() for a in np.meshgrid(np.arange(T), np.arange(N), indexing="ij")]
+    vol = rng.random((T, N))
+    r = rng.normal(0, 0.02 + 0.4 * vol)                       # 変動の大きい銘柄ほど散らばる
+    d = dict(ii=ii, jj=jj, elig=np.ones(T * N, bool), names=["vol60"],
+             X=pd.DataFrame(vol).rank(axis=1, pct=True).to_numpy("float32").reshape(-1, 1), r60=r.ravel().astype("float32"),
+             y60=pd.DataFrame(r).rank(axis=1, pct=True).to_numpy("float32").ravel())
+    d["elig"][::17] = False
+    a = S.label(d, "vol", 60)
+    b = np.clip(np.floor(d["X"][:, 0] * 5), 0, 4)
+    g = pd.DataFrame({"i": ii, "b": b, "a": a}).dropna()
+    assert np.isnan(a[::17]).all() and abs(g.groupby(["i", "b"]).a.mean()).max() < 1e-6      # どの帯の中でも平均0
+    c = S.label(d, "clip", 60)
+    h = pd.DataFrame({"i": ii, "c": c, "r": d["r60"]}).dropna().groupby("i")
+    assert abs(h.c.mean()).max() < 1e-5 and np.allclose(h.c.std(), 1, atol=1e-3)
+    assert all(q.r.corr(q.c, method="spearman") > 0.999 for _, q in h)                       # 並びは変えない（両端が同じ値になるだけ）
+    assert np.allclose(S.label(d, "rank", 60), d["y60"] - 0.5)
+
+
+def test_residual_label_removes_sector_and_style():
+    rng = np.random.default_rng(1)
+    T, N = 20, 400
+    ii, jj = [a.ravel() for a in np.meshgrid(np.arange(T), np.arange(N), indexing="ij")]
+    sec = np.array([f"s{j % 10}" for j in range(N)])
+    X = rng.random((T * N, 3)).astype("float32")
+    own = rng.normal(0, 0.05, T * N)
+    r = own + rng.normal(0, 0.2, (T, 10))[ii, jj % 10] + 0.5 * X[:, 0] - 0.3 * X[:, 1] + 0.2 * X[:, 2]
+    d = dict(ii=ii, jj=jj, elig=np.ones(T * N, bool), names=["vol60", "beta120", "turn_log"], X=X, r60=r.astype("float32"), y60=np.zeros(T * N, "float32"))
+    a = S.label(d, "res", 60, sec)
+    q = pd.DataFrame({"i": ii, "a": a, "own": own, "r": r, "x": X[:, 0], "s": jj % 10})
+    assert q.groupby("i").apply(lambda g: g.a.corr(g.own, method="spearman"), include_groups=False).min() > 0.9    # 銘柄ごとの分だけが残る
+    assert abs(q.a.corr(q.x)) < 0.03 and abs(q.groupby(["i", "s"]).a.mean()).max() < 0.1
+
+
+def test_slow_features_use_only_the_past():
+    rng = np.random.default_rng(2)
+    idx = pd.bdate_range("2004-01-01", periods=1100)
+    c = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.02, (1100, 3)), axis=0)), index=idx, columns=list("abc"))
+    h, v = c * 1.01, pd.DataFrame(1e6, index=idx, columns=c.columns)
+    div = pd.DataFrame(0.0, index=idx, columns=c.columns)
+    div.iloc[100::250] = 2.0
+    full = S.slow_features(h, c, v, div)
+    assert sorted(full) == sorted(S.SLOW)
+    t = 1000
+    c2, h2, v2, d2 = (x.copy() for x in (c, h, v, div))
+    for x in (c2, h2, v2, d2):
+        x.iloc[t + 1:] = x.iloc[t + 1:] * 3 + 1                  # 後の日の値を変えても
+    late = S.slow_features(h2, c2, v2, d2)
+    for k in S.SLOW:
+        assert np.allclose(full[k].iloc[:t + 1], late[k].iloc[:t + 1], equal_nan=True), k   # その日までの値は変わらない
+    lc = np.log(c)
+    want = np.mean([lc.iloc[t - 250 * q + 60] - lc.iloc[t - 250 * q] for q in (1, 2, 3)], axis=0)
+    assert np.allclose(full["seas60"].iloc[t], want, atol=1e-5) and np.allclose(full["ltrev"].iloc[t], lc.iloc[t - 250] - lc.iloc[t - 750], atol=1e-5)
+
+
+def test_smooth_keeps_missing_and_uses_past_days_only():
+    p = np.random.default_rng(3).random((40, 30)).astype("float32")
+    p[10:15, 4] = np.nan
+    a = S.smooth(p, 5)
+    assert np.isnan(a[10:15, 4]).all() and np.isfinite(a[20:]).all()
+    r = pd.DataFrame(p).rank(axis=1, pct=True)
+    assert np.allclose(a[30], r.iloc[26:31].mean(), atol=1e-6)
+    q = p.copy()
+    q[31:] = 0.5
+    assert np.allclose(S.smooth(q, 5)[:31], a[:31], equal_nan=True)

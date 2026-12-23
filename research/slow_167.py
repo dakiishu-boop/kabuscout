@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,9 @@ import pandas as pd  # noqa: E402
 
 log = logging.getLogger("slow167")
 FUND = ["ep", "bp", "sp", "roe", "eqr", "sales_g", "dprof"]
+SLOW = ["ret500", "ret750", "ltrev", "vol250", "hi750", "turn_chg", "div_chg", "seas60"]
 LAG_DAYS = 95          # 決算期末から、財務の値を使ってよくなるまでの日数（kabuscout.edinet と同じ）
+NOT_STOCKS = {"1306"}  # 指数の物差しに取った ETF（対象に入れない）
 TAX = 0.20315
 NISA_YEAR = 2_400_000  # 成長投資枠の1年の買い付けの上限（円）
 
@@ -152,6 +154,114 @@ def fundamentals(cfg: dict, close: pd.DataFrame, splits: pd.DataFrame, fix_split
     return {k: v.replace([np.inf, -np.inf], np.nan).astype("float32") for k, v in out.items()}
 
 
+# ---------------------------------------------------------------- 株価の誤りの直し
+# 東証の制限値幅（基準値段がこの値未満なら、1日の動きは上下この円まで）。https://www.jpx.co.jp/equities/trading/domestic/06.html
+_LIM = [(100, 30), (200, 50), (500, 80), (700, 100), (1000, 150), (1500, 300), (2000, 400), (3000, 500), (5000, 700), (7000, 1000),
+        (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000), (50000, 7000), (70000, 10000), (100000, 15000), (150000, 30000),
+        (200000, 40000), (300000, 50000), (500000, 70000), (700000, 100000), (1000000, 150000), (1500000, 300000), (2000000, 400000),
+        (3000000, 500000), (5000000, 700000), (7000000, 1000000), (10000000, 1500000)]
+_EDGE, _WIDE = np.array([a for a, _ in _LIM], float), np.array([b for _, b in _LIM] + [3000000], float)
+
+
+def limit_width(price):
+    return _WIDE[np.searchsorted(_EDGE, price, side="right")]
+
+
+_CLEAN = np.array([1 / x for x in (2, 3, 4, 5, 6, 10, 20, 30, 50, 100, 200, 300, 500, 1000)])
+
+
+def _reach(p: float, days: int, up: bool, margin: float) -> float:
+    """p から days 営業日で行ける一番遠い値段（毎日、制限値幅の margin 倍ずつ動いたとして）。"""
+    for _ in range(min(int(days), 15)):
+        w = float(limit_width(p)) * margin
+        p = p + w if up else max(p - w, 0.0)
+    return p
+
+
+def repair_prices(o, h, l, c, v, fac, div=None, back: int = 12):
+    """制限値幅では行けない終値の動きは、実際には起こらないので「データの誤り」とみなして直す（配列は書き換える）。
+
+    - 動きは実際の株価（調整後 × fac）で測る。値が付かなかった日（出来高0）が続いた後は、その日数の分だけ幅を足す（張り付きの後の動きを誤りにしない）
+    - 制限値幅の1.6倍ずつでも届かない動きが、back 営業日以内に元の水準へ戻る → 誤った足とみなして欠損にする
+    - 戻らない場合は、上げは1.6倍ずつでも届かないとき、下げは次のどれかのときだけ誤りとみなす:
+      比率がちょうど 1/2・1/3・1/10 など（分割の調整もれ）／売買が3日以上止まって値段も変わらず、再開で 40% 以上変わった（経営統合による入れ替わり）／
+      出来高0なのに値段だけ変わった／制限値幅の4.2倍ずつでも届かない
+      → 段差より前の調整後の株価を、後の水準につなぐ（段差の騰落を0にする。実際の株価 = 調整後 × fac は変えない。配当も同じ比率で直し、利回りを変えない）
+    段差の後の値を見て直すが、直すのは起こりえない動きだけ。日本航空（2010年1月）やスカイマーク（2015年2月）のような本当の暴落は残る
+    （整理銘柄は値幅が広げられるので、下げは4.2倍まで許す）。返す: 直した一覧（列・前の日・後の日・比率・種類）。"""
+    T, N = c.shape
+    done = []
+    for j in range(N):
+        k = np.nonzero(np.isfinite(c[:, j]) & (c[:, j] > 0))[0]
+        if len(k) < 2:
+            continue
+        r = c[k[1:], j] / c[k[:-1], j]
+        sus = np.nonzero((r > 1.9) | (r < 0.53))[0]          # 1日で 1.9倍以上・0.53倍以下だけを疑う（小さなゆれは残す）
+        if not len(sus):
+            continue
+        vol = np.nan_to_num(v[:, j])
+        has_vol = bool((vol > 0).any())
+        skip = -1
+        for q in sus:
+            t0, t1 = int(k[q]), int(k[q + 1])
+            if t1 <= skip or not np.isfinite(c[t0, j]) or not np.isfinite(c[t1, j]):
+                continue
+            still = flat = 0                        # 直前まで続いた、値の付かない日（出来高0）の数と、そのうち値段も同じままだった日の数
+            while has_vol and t0 - still > 0 and vol[t0 - still] <= 0:
+                still += 1
+            while flat < still and c[t0 - flat, j] == c[t0, j]:
+                flat += 1
+            ratio = float(c[t1, j] / c[t0, j])
+            up, days = ratio > 1, (t1 - t0) + min(still, 5)
+            p0 = float(c[t0, j] * fac[t0, j])
+            p1 = p0 * ratio                         # 分割の日をまたいでも、動きは調整後の比率で測る
+            far = _reach(p0, days, up, 1.6)
+            swap = flat >= 3 and (up or ratio < 0.6)  # 売買が止まったまま値段が変わらず、再開で大きく変わる = 別の会社への入れ替わり
+            if not swap and ((p1 <= far) if up else (p1 >= far)):
+                continue
+            fut = [t for t in range(t1 + 1, min(T, t1 + back + 1)) if np.isfinite(c[t, j])]
+            ret = next((t for t in fut if 0.72 < c[t, j] / c[t0, j] < 1.39), None)
+            if ret is not None:
+                for x in (o, h, l, c):
+                    x[t1:ret, j] = np.nan
+                done.append((j, t0, t1, ratio, "戻る"))
+                skip = ret
+                continue
+            wrong = up or swap or bool((np.abs(ratio / _CLEAN - 1) < 0.035).any()) or (has_vol and vol[t1] <= 0) \
+                or p1 < _reach(p0, days, False, 4.2)
+            if wrong:
+                for x in (o, h, l, c):
+                    x[:t1, j] *= ratio
+                fac[:t1, j] /= ratio
+                if div is not None:
+                    div[:t1, j] *= ratio
+                done.append((j, t0, t1, ratio, "続く"))
+    return done
+
+
+# ---------------------------------------------------------------- ゆっくりした特徴量（1年より長い動き。autotrade の30本は長くて250営業日）
+def slow_features(h: pd.DataFrame, c: pd.DataFrame, v: pd.DataFrame, div: pd.DataFrame | None) -> dict[str, pd.DataFrame]:
+    """ret500・ret750: 2年・3年の騰落／ltrev: 直近1年を除く3年の騰落（長期の逆張り）／vol250: 1年の値動きの大きさ／hi750: 3年の高値からの距離
+    turn_chg: 売買代金の20日平均÷1年平均／div_chg: 直近1年の配当÷その前の1年の配当／seas60: 1〜3年前の同じ時期の60営業日の騰落の平均（季節性）"""
+    lc = np.log(c.ffill(limit=5))
+    r = lc.diff()
+    t = c * v
+    f = {"ret500": lc - lc.shift(500), "ret750": lc - lc.shift(750), "ltrev": lc.shift(250) - lc.shift(750),
+         "vol250": r.rolling(250, min_periods=200).std(), "hi750": c / h.rolling(750, min_periods=400).max() - 1,
+         "turn_chg": np.log(t.rolling(20, min_periods=16).mean() / t.rolling(250, min_periods=200).mean())}
+    if div is not None:
+        d = div.reindex(index=c.index, columns=c.columns).fillna(0.0)
+        a = d.rolling(250, min_periods=1).sum()
+        b = a.shift(250)
+        f["div_chg"] = (a / b.where(b > 0)).clip(0, 5)
+    else:
+        f["div_chg"] = c * np.nan
+    parts = [(lc.shift(250 * k - 60) - lc.shift(250 * k)) for k in (1, 2, 3)]
+    n = sum(p.notna().astype("float32") for p in parts)
+    f["seas60"] = sum(p.fillna(0.0) for p in parts) / n.where(n > 0)
+    return {k: x.replace([np.inf, -np.inf], np.nan).astype("float32") for k, x in f.items()}
+
+
 # ---------------------------------------------------------------- 学習表と値段の表
 @dataclass
 class Mkt:
@@ -177,21 +287,57 @@ def forward_total_return(o: pd.DataFrame, c: pd.DataFrame, div: pd.DataFrame | N
     return r - 1
 
 
+def load_prices(cfg: dict, start: str, end: str | None, repair: bool = True):
+    """autotrade.data.load_panel と同じ表（休場日を外す・暦は日経平均から）。repair なら、clean_panel の代わりに repair_prices で直す
+    （clean_panel は段差の後の数日を欠損にするだけで、段差そのものの騰落は残る。本当の暴落の数日も欠損になる）。"""
+    from autotrade import data as AD
+    from kabuscout import data as KD
+    KD.PriceStore.split_factor = split_factor
+    read_schema_once()
+    keep = KD.clean_panel
+    if repair:
+        KD.clean_panel = lambda p: p
+    try:
+        px, mkt, fac, _, div = AD.load_panel(cfg, start, end)
+    finally:
+        KD.clean_panel = keep
+    drop = [c for c in fac.columns if c in NOT_STOCKS]
+    if drop:
+        px, fac = {k: x.drop(columns=drop) for k, x in px.items()}, fac.drop(columns=drop)
+        div = div.drop(columns=[c for c in drop if c in div.columns]) if div is not None else None
+    fixes = []
+    if repair:
+        a = {k: px[k].to_numpy("float64", copy=True) for k in ("open", "high", "low", "close")}
+        for x in a.values():
+            x[~(x > 0)] = np.nan
+        f = fac.to_numpy("float64", copy=True)
+        idx, cols = fac.index, fac.columns
+        dv = div.reindex(index=idx, columns=cols).to_numpy("float64", copy=True) if div is not None else None
+        fixes = repair_prices(a["open"], a["high"], a["low"], a["close"], px["volume"].to_numpy("float64"), f, dv)
+        div = pd.DataFrame(dv, index=idx, columns=cols) if div is not None else None
+        px = {**px, **{k: pd.DataFrame(x, index=idx, columns=cols).astype("float32") for k, x in a.items()}}
+        fac = pd.DataFrame(f, index=idx, columns=cols)
+        fixes = [(cols[j], idx[t0], idx[t1], r, w) for j, t0, t1, r, w in fixes]
+        log.info("株価の誤りを直した: %d件（%d銘柄、うち戻る誤り %d件）", len(fixes), len({x[0] for x in fixes}), sum(x[4] == "戻る" for x in fixes))
+    return px, mkt, fac, div, fixes
+
+
 def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None = None, events: bool = False,
-          fix_splits: bool = True):
+          fix_splits: bool = True, repair: bool = True, slow: bool = False):
     """返す: dict(X, names, ii, jj, elig, y{H}) と Mkt。autotrade.data.build_core と同じ対象・同じ値の作り方。"""
     from autotrade import data as AD, features as F
     from kabuscout.data import PriceStore
     t0 = time.time()
-    PriceStore.split_factor = split_factor
-    read_schema_once()
-    px, mkt, fac, _, div = AD.load_panel(cfg, start, end)
+    px, mkt, fac, div, fixes = load_prices(cfg, start, end, repair)
     o, h, l, c, v = (px[k] for k in ("open", "high", "low", "close", "volume"))
     sec = AD.sectors(cfg)
     feats = F.price_features(o, h, l, c, v, mkt, sec, div)
     names = list(F.PRICE_FEATURES)
     feats.update(fundamentals(cfg, c, PriceStore(cfg["data"]["price_dir"])._raw("splits"), fix_splits))
     names += FUND
+    if slow:
+        feats.update(slow_features(h, c, v, div))
+        names += SLOW
     if events:
         feats.update(F.event_features(cfg, c, v, mkt))
         names += list(F.EVENT_FEATURES)
@@ -205,7 +351,7 @@ def build(cfg: dict, horizons=(60,), start: str = "2002-01-01", end: str | None 
     sm = pd.DataFrame(score_mask, index=c.index, columns=c.columns)
     for k, n in enumerate(names):
         X[:, k] = feats[n].where(sm).rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
-    out = dict(X=X, names=names, ii=ii.astype("int32"), jj=jj.astype("int32"), elig=elig.to_numpy()[ii, jj])
+    out = dict(X=X, names=names, ii=ii.astype("int32"), jj=jj.astype("int32"), elig=elig.to_numpy()[ii, jj], fixes=fixes)
     for H in horizons:
         fwd = forward_total_return(o, c, div, H).where(elig)
         out[f"y{H}"] = fwd.rank(axis=1, pct=True).to_numpy("float32")[ii, jj]
@@ -225,15 +371,61 @@ def to_wide(d: dict, val: np.ndarray, m: Mkt) -> np.ndarray:
     return a
 
 
+# ---------------------------------------------------------------- 学ぶ答え
+def label(d: dict, kind: str, H: int, sector: np.ndarray | None = None) -> np.ndarray:
+    """学ぶ答え（0 を中心にした値。新規に買える行だけ、ほかは NaN）。r{H} = H 日先までの配当込みの騰落。
+
+    rank: その日の中での順位（−0.5〜+0.5）
+    vol : 変動率（vol60）の5つの帯に分け、その帯の中での順位（低変動の銘柄に偏らないように）
+    clip: その日の両端1%で切った騰落を、その日の平均との差 ÷ その日のばらつき（大きく上がる銘柄を区別する）
+    res : 両端1%で切った騰落から、その日の業種（33業種）・値動きの大きさ・ベータ・売買代金で説明できる分を引いた残りの順位
+          （60日先の騰落は業種や型の流行に左右され、独立な標本が1年に4回ほどしか無い。銘柄ごとの分だけにすると標本が増える）"""
+    if kind == "rank":
+        return d[f"y{H}"] - np.float32(0.5)
+    r = d[f"r{H}"]
+    k = np.nonzero(d["elig"] & np.isfinite(r))[0]
+    out = np.full(len(r), np.nan, dtype="float32")
+    x = pd.DataFrame({"i": d["ii"][k], "r": r[k].astype("float64")})
+    if kind == "vol":
+        v = d["X"][:, d["names"].index("vol60")][k]
+        x["b"] = np.clip(np.floor(np.nan_to_num(v, nan=0.5) * 5), 0, 4).astype(int)
+        g = x.groupby(["i", "b"])["r"]
+        out[k] = ((g.rank() - 0.5) / g.transform("size") - 0.5).to_numpy("float32")
+    elif kind == "clip":
+        g = x.groupby("i")["r"]
+        q = g.quantile([0.01, 0.99]).unstack()
+        x["r"] = x["r"].clip(x["i"].map(q[0.01]), x["i"].map(q[0.99]))
+        g = x.groupby("i")["r"]
+        out[k] = ((x["r"] - g.transform("mean")) / g.transform("std").clip(lower=1e-4)).to_numpy("float32")
+    elif kind == "res":
+        S = pd.factorize(sector)[0][d["jj"][k]]
+        Z = np.nan_to_num(np.column_stack([d["X"][:, d["names"].index(n)][k] for n in ("vol60", "beta120", "turn_log")]), nan=0.5).astype("float64")
+        r, res = x["r"].to_numpy(), np.empty(len(k))
+        cut = np.nonzero(np.diff(x["i"].to_numpy()))[0] + 1       # 行は日付の順に並んでいる
+        for a, b in zip(np.r_[0, cut], np.r_[cut, len(k)]):
+            lo, hi = np.quantile(r[a:b], [0.01, 0.99])
+            y, s = np.clip(r[a:b], lo, hi), S[a:b]
+            n = np.bincount(s).clip(min=1)
+            dm = lambda v: v - (np.bincount(s, v) / n)[s]          # 業種の平均を引く
+            zz = np.column_stack([dm(Z[a:b, q]) for q in range(3)])
+            yy = dm(y)
+            res[a:b] = yy - zz @ np.linalg.lstsq(zz, yy, rcond=None)[0]
+        out[k] = (pd.Series(res).groupby(x["i"]).rank(pct=True) - 0.5).to_numpy("float32")
+    else:
+        raise ValueError(kind)
+    return out
+
+
 # ---------------------------------------------------------------- 学習（1年ずつ）
-def walk_forward(d: dict, m: Mkt, target: str, horizon: int, start_year: int, end_year: int, seed: int = 0, every: int = 10,
+def walk_forward(d: dict, m: Mkt, target, horizon: int, start_year: int, end_year: int, seed: int = 0, every: int = 10,
                  cols: list[str] | None = None, params: dict | None = None, min_train_days: int = 500) -> np.ndarray:
-    """年ごとに学び直して、その年の全行に点数を付ける（autotrade.model.walk_forward と同じ考え方。学習日は every 日おき、種ごとにずらす）。"""
+    """年ごとに学び直して、その年の全行に点数を付ける（autotrade.model.walk_forward と同じ考え方。学習日は every 日おき、種ごとにずらす）。
+    target: "y60" のような順位の列の名前か、label() の配列（0 を中心にした値）。"""
     from autotrade.model import make_model
     names = d["names"]
     k = [names.index(c) for c in (cols or names)]
     years = m.cal.year.to_numpy()
-    y, ii = d[target], d["ii"]
+    y, ii = (d[target] - np.float32(0.5) if isinstance(target, str) else target), d["ii"]
     out = np.full(len(ii), np.nan, dtype="float32")
     for yr in range(start_year, end_year + 1):
         first = int(np.searchsorted(m.cal, pd.Timestamp(f"{yr}-01-01")))
@@ -244,7 +436,7 @@ def walk_forward(d: dict, m: Mkt, target: str, horizon: int, start_year: int, en
         te = years[ii] == yr
         if not te.any():
             continue
-        mod = make_model(params, seed).fit(d["X"][tr][:, k], y[tr] - 0.5)
+        mod = make_model(params, seed).fit(d["X"][tr][:, k], y[tr])
         out[te] = mod.predict(d["X"][te][:, k])
     return out
 
@@ -253,6 +445,14 @@ def rank_mean(parts: list[np.ndarray]) -> np.ndarray:
     """いくつかの点数（T×N）を、日ごとの順位（0〜1）にそろえて平均する。"""
     r = [pd.DataFrame(p).rank(axis=1, pct=True).to_numpy("float32") for p in parts]
     return np.nanmean(np.stack(r), axis=0) if len(r) > 1 else r[0]
+
+
+def smooth(p: np.ndarray, n: int) -> np.ndarray:
+    """点数（T×N）を日ごとの順位にそろえ、直近 n 営業日（その日を含む）で平均する。その日に点数が無い銘柄は点数なしのまま。"""
+    r = pd.DataFrame(p).rank(axis=1, pct=True)
+    a = r.rolling(n, min_periods=max(1, n // 2)).mean().to_numpy("float32")
+    a[~np.isfinite(p)] = np.nan
+    return a
 
 
 # ---------------------------------------------------------------- 口座
@@ -482,3 +682,219 @@ def grid(m: Mkt, scores: dict[int, np.ndarray], elig: np.ndarray, r: Rule, start
     mo = pd.concat(mos, axis=1).mean(axis=1)
     ex = (mo - ew.reindex(mo.index)).dropna()
     return dict(rows=pd.DataFrame(rows), month=mo, excess=ex, runs=runs, ew=ew)
+
+
+# ---------------------------------------------------------------- 最終版と判定（クラウドで1回だけ。決まりは docs/JOURNAL.md §167）
+@dataclass
+class Spec:
+    kinds: tuple = (("rank", 60),)    # 学ぶ答え（label の種類, 営業日）。2つ以上なら、日ごとの順位の平均
+    every: int = 10                   # 学習日の間引き
+    params: dict | None = None        # モデルの設定（None は autotrade.model の既定）
+    members: int = 1                  # 1つの種の中で平均するモデルの数
+    events: bool = False              # 決算反応・適時開示の9本を足すか
+    slow: bool = False                # ゆっくりした特徴量の8本を足すか
+    smooth: int = 0                   # 点数を直近何営業日で平均するか（0 はしない）
+    rule: Rule = field(default_factory=Rule)
+
+
+def score(d: dict, m: Mkt, spec: Spec, seed: int, y0: int, y1: int, labels: dict | None = None) -> np.ndarray:
+    """1つの種の点数（T×N）。members と kinds が1つずつなら、モデルの出力そのもの。"""
+    parts = []
+    for kind, H in spec.kinds:
+        y = labels[kind, H] if labels and (kind, H) in labels else label(d, kind, H, m.sector)
+        for q in range(spec.members):
+            parts.append(to_wide(d, walk_forward(d, m, y, H, y0, y1, seed + 100 * q, spec.every, None, spec.params), m))
+    p = parts[0] if len(parts) == 1 else rank_mean(parts)
+    return smooth(p, spec.smooth) if spec.smooth else p
+
+
+def top_by_turnover(m: Mkt, elig: np.ndarray, n: int) -> np.ndarray:
+    """その日の対象のうち、売買代金（20日平均）の上位 n。"""
+    r = pd.DataFrame(np.where(elig, m.turn20, np.nan)).rank(axis=1, ascending=False)
+    return elig & (r.to_numpy() <= n)
+
+
+def elig_wide(d: dict, m: Mkt) -> np.ndarray:
+    e = np.zeros((len(m.cal), len(m.codes)), bool)
+    e[d["ii"], d["jj"]] = d["elig"]
+    return e
+
+
+def _ser(x: pd.Series) -> list:
+    return [[str(k)[:10], float(v)] for k, v in x.items()]
+
+
+def account_rows(m: Mkt, sc: np.ndarray, elig: np.ndarray, spec: Spec, start: str, end: str, ew: pd.Series, seed: int, tag: str,
+                 cost: float, offsets=(0, 5, 10, 15)) -> tuple[list[dict], list]:
+    rows, trades = [], []
+    for off in offsets:
+        r = replace(spec.rule, offset=off, cost=cost)
+        res = simulate(m, sc, elig, r, start, end)
+        eq, bought = res["eq"], pd.Series(res["bought"], dtype="float64")
+        yr = eq.groupby(eq.index.year).last()
+        yr = yr / np.r_[eq.iloc[0], yr.to_numpy()[:-1]] - 1
+        first = eq.groupby(eq.index.year).first()
+        rows.append(dict(tag=tag, cost=cost, seed=seed, offset=off, **summary(res, ew, r.capital), month=_ser(monthly(eq)), years=_ser(yr),
+                         bought=_ser(bought), turn=_ser((bought / first).dropna()), nisa_years=int((bought.reindex(first.index).fillna(0) <= NISA_YEAR).sum()),
+                         orders=dict(sells_mean=float(np.mean(res["sells_per_reb"])), sells_max=int(max(res["sells_per_reb"]))),
+                         held=len(res["open"])))
+        trades.append(res["trades"])
+    return rows, trades
+
+
+def indices(cfg: dict, cal: pd.DatetimeIndex) -> dict[str, pd.Series]:
+    """比べる指数の月ごとの騰落の元（日ごと、cal の先頭を1とする）。S&P500 は本番の core と同じ作り方（円建て・配当込み・信託報酬0.1%）。
+    TOPIX は 1306（配当込み）。1日で±12%を超える動き（2008年10月・2011年3月を除く）は誤りとみなし、日経平均の同じ日の騰落に置き換える（§161 と同じ）。"""
+    import yfinance as yf
+
+    from kabuscout import core
+    ix = core.load_indices(cfg)
+    spx = (1 + core.index_returns_jpy(ix, cal)["S&P500"]).cumprod()
+    raw = yf.download(["1306.T", "^N225"], start="2001-12-01", auto_adjust=True, progress=False, group_by="ticker")
+    c = pd.DataFrame({k: raw[k]["Close"] for k in ("1306.T", "^N225")})
+    c.index = pd.to_datetime(c.index).tz_localize(None).normalize()
+    c = c.reindex(cal).ffill()
+    r = c.pct_change().fillna(0)
+    calm = ~((r.index.year == 2008) & (r.index.month == 10)) & ~((r.index.year == 2011) & (r.index.month == 3))
+    bad = (r["1306.T"].abs() > 0.12) & calm
+    t = r["1306.T"].where(~bad, r["^N225"])
+    log.info("TOPIX(1306): 置き換えた日 %d日 %s", int(bad.sum()), [str(x.date()) for x in r.index[bad]])
+    return {"S&P500（円建て・配当込み）": spx, "TOPIX（1306、配当込み）": (1 + t).cumprod()}
+
+
+def judge_seed(cfg: dict, spec: Spec, seed: int, start: str, end: str | None, extras: bool, lottery: int = 200) -> dict:
+    """1つの種の計算。extras なら、指数・等金額・くじ引きも計算する。"""
+    d, m = build(cfg, horizons=tuple(sorted({H for _, H in spec.kinds})), end=end, events=spec.events, slow=spec.slow)
+    elig = elig_wide(d, m)
+    end = end or str(m.cal[-1].date())
+    y0, y1 = pd.Timestamp(start).year, pd.Timestamp(end).year
+    sc = score(d, m, spec, seed, y0, y1)
+    ew = ew_monthly(m, elig, start, end)
+    out = dict(seed=seed, start=start, end=end, last_price=str(m.cal[-1].date()), spec=asdict(spec), fixes=len(d["fixes"]), rows=[], ew=_ser(ew))
+    base = []
+    for cost in (0.002, 0.005, 0.0):
+        rows, tr = account_rows(m, sc, elig, spec, start, end, ew, seed, "main", cost)
+        out["rows"] += rows
+        base = base or tr
+    big = top_by_turnover(m, elig, 500)
+    out["rows"] += account_rows(m, np.where(big | ~elig, sc, np.nan), big, spec, start, end, ew, seed, "top500", 0.002)[0]
+    if extras:
+        cal = m.cal[(m.cal >= start) & (m.cal <= end)]
+        out["index"] = {k: dict(cagr=cagr(v), dd=float((v / v.cummax() - 1).min()), month=_ser(monthly(v))) for k, v in indices(cfg, cal).items()}
+        hold = np.concatenate([(t["i1"] - t["i0"]).to_numpy() for t in base])
+        lengths = np.maximum(1, np.round(hold / spec.rule.every)).astype(int)
+        draws = [simulate(m, sc, elig, replace(spec.rule, offset=int(5 * (q % 4))), start, end, lengths, np.random.default_rng(1000 + q)) for q in range(lottery)]
+        out["lottery"] = [dict(cagr=cagr(x["eq"]), dd=float((x["eq"] / x["eq"].cummax() - 1).min())) for x in draws]
+    return out
+
+
+def kabuscout_ai(path: Path, start: str) -> dict:
+    """今の kabuscout の AI（本番の stop_seeds.json の種7つ、往復0.2%）の start 以降の年率。税引き後は backtest.after_tax。"""
+    import json
+
+    from kabuscout.backtest import after_tax
+    d = json.loads(path.read_text())
+    eq = {k: pd.Series({pd.Timestamp(a): float(b) for a, b in v}) for k, v in d["curves"].items()}
+    eq = {k: v[v.index >= pd.Timestamp(start)] for k, v in eq.items()}
+    return dict(end=d["end"], created=d["created"], pool_version=d["pool_version"], pre=[cagr(v) for v in eq.values()], post=[after_tax(v) for v in eq.values()],
+                dd=[float((v / v.cummax() - 1).min()) for v in eq.values()])
+
+
+def verdict(seeds: list[dict], ai: dict) -> str:
+    """決めた読み方（§167）で表と合否を作る。"""
+    R = pd.DataFrame([r for s in seeds for r in s["rows"]])
+    ex = next(s for s in seeds if "index" in s)
+    ew = pd.Series({pd.Period(k[:7], "M"): v for k, v in ex["ew"]})
+    main = {c: R[(R.tag == "main") & (R.cost == c)] for c in (0.002, 0.005, 0.0)}
+    mon = lambda g: pd.concat([pd.Series({pd.Period(k[:7], "M"): v for k, v in x}) for x in g["month"]], axis=1).mean(axis=1)
+    mo = {c: mon(g) for c, g in main.items()}
+    exm = (mo[0.002] - ew).iloc[1:]                              # 最初の月は半端なので落とす
+    t = nw_t(exm)
+    ai_line = float(np.mean(ai["post"])) + 0.012
+    c2, c5 = float(main[0.002].cagr.mean()), float(main[0.005].cagr.mean())
+    idx = ex["index"]
+    topix = next(v["cagr"] for k, v in idx.items() if k.startswith("TOPIX"))
+    spx = next(v["cagr"] for k, v in idx.items() if k.startswith("S&P"))
+    ok1, ok2, ok3 = (c2 - ai_line >= 0.03) and (c5 - ai_line >= 0.03), t >= 2.0, c2 >= topix
+    P = lambda x: f"{x:+.1%}"
+    L = [f"期間 {ex['start']}〜{ex['end']}、口座 {len(main[0.002])}通り（種 {sorted(R.seed.unique().tolist())}）、株価の最後 {ex['last_price']}", "",
+         "| 比べるもの | 年率 | 最大下落 |", "|---|---|---|"]
+    L += [f"| {k}（NISA） | {P(v['cagr'])} | {v['dd']:.0%} |" for k, v in idx.items()]
+    ewa = float((1 + ew.iloc[1:]).prod() ** (12 / (len(ew) - 1)) - 1)
+    L.append(f"| 対象の等金額（配当込み、月ごと、コストなし） | {P(ewa)} | {float(((1 + ew).cumprod() / (1 + ew).cumprod().cummax() - 1).min()):.0%}（月末） |")
+    for c, name in ((0.002, "新しい仕組み（NISA、往復0.2%）"), (0.005, "同（往復0.5%）"), (0.0, "同（往復0%）")):
+        g = main[c]
+        L.append(f"| **{name}** | **{P(g.cagr.mean())}**（{P(g.cagr.min())}〜{P(g.cagr.max())}） | 平均 {g.dd.mean():.0%}・最悪 {g.dd.min():.0%} |")
+    g = main[0.002]
+    L.append(f"| 同・特定口座（往復0.2%、税引後） | {P(g.after_tax.mean())} | |")
+    h = R[R.tag == "top500"]
+    L.append(f"| 参考 H1: 売買代金の上位500だけ（往復0.2%） | {P(h.cagr.mean())}（{P(h.cagr.min())}〜{P(h.cagr.max())}） | 平均 {h.dd.mean():.0%}・最悪 {h.dd.min():.0%} |")
+    lo = pd.DataFrame(ex["lottery"])
+    L.append(f"| 参考: くじ引き {len(lo)}回（同じ回転、往復0.2%） | {P(lo.cagr.mean())}（5%〜95%: {P(lo.cagr.quantile(.05))}〜{P(lo.cagr.quantile(.95))}） | 平均 {lo.dd.mean():.0%} |")
+    L.append(f"| 今の kabuscout の AI（種7つ、往復0.2%、配当なし） | 税引前 {P(np.mean(ai['pre']))}・税引後 {P(np.mean(ai['post']))} | 最悪 {min(ai['dd']):.0%}（週ごと） |")
+    pct = float((lo.cagr < c2).mean())
+    L += ["", f"くじ引きのうち、新しい仕組みの平均（{P(c2)}）より下: {pct:.0%}",
+          "種ごとの年率（往復0.2%、ずらし4通りの平均）: " + "、".join(f"種{s} {P(v)}" for s, v in g.groupby("seed").cagr.mean().items()),
+          f"最悪の年（28通りの中） {g.worst.min():.0%}、年ごと（平均）: " + "、".join(
+              f"{y} {P(v)}" for y, v in pd.DataFrame([dict((a[:4], b) for a, b in x) for x in g["years"]]).mean().items()),
+          f"1年の買い付け÷資産: 平均 {g.turnover.mean():.2f}倍・最大の年 {g.turnover_max.max():.2f}倍。元手100万円で年240万円に収まった年: 平均 {g.nisa_years.mean():.1f}年/{len(g.iloc[0]['years'])}年",
+          f"1回の入れ替えの売り: 平均 {np.mean([o['sells_mean'] for o in g.orders]):.1f}件・最大 {max(o['sells_max'] for o in g.orders)}件。株の割合 {g.inv.mean():.0%}、持つ日数 平均 {g.hold.mean():.0f}営業日",
+          f"月ごとの等金額との差（往復0.2%の後、{len(exm)}か月）: 年 {exm.mean() * 12:+.2%}、t = {t:.2f}", "",
+          "**合否（先に決めた線）**",
+          f"1. 年率: 新しい仕組み {P(c2)}（0.5% なら {P(c5)}）− 今の AI 税引後＋配当 {P(ai_line)} = {100 * (c2 - ai_line):+.1f}pt（0.5% なら {100 * (c5 - ai_line):+.1f}pt）、線 +3.0pt → {'合格' if ok1 else '不合格'}",
+          f"2. 選ぶ力: t = {t:.2f}、線 2.0 → {'合格' if ok2 else '不合格'}",
+          f"3. 指数: {P(c2)} と TOPIX {P(topix)} → {'合格' if ok3 else '不合格'}", ""]
+    if ok1 and ok2 and ok3:
+        L.append("→ 読み方: 全部合格。前向きの比較用の口座に進め、手動の第一候補として勧める。")
+    elif ok1 and ok2:
+        L.append("→ 読み方: 比較用の口座に進める価値はあるが、「指数に勝つ」とは書かない。")
+    elif not ok2:
+        L.append("→ 読み方: 選ぶ力は確かめられなかった。この話題の過去データでの探索を止める。" + ("1 の合格は、投資比率・税・配当の効果。" if ok1 else ""))
+    else:
+        L.append("→ 読み方: 選ぶ力の線は越えたが、今の AI との差が線に届かない。")
+    L.append("S&P500 を持つだけに" + ("勝った。" if c2 >= spx else f"届かなかった（{P(spx)} に対して {P(c2)}）。"))
+    return "\n".join(L)
+
+
+FINAL = Spec()                        # 最終版の設定（ループの後に決めて commit する）
+JUDGE_START = "2019-01-04"
+
+
+def main(argv=None) -> int:
+    import argparse
+    import json
+
+    from kabuscout.config import load_config
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    a = argparse.ArgumentParser()
+    a.add_argument("cmd", choices=["seed", "verdict"])
+    a.add_argument("--seed", type=int, default=0)
+    a.add_argument("--out", default="out")
+    a.add_argument("--start", default=JUDGE_START)
+    a.add_argument("--end", default=None, help="既定は本番の stop_seeds.json の最後の日（今の AI と同じ期間にする）")
+    a.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
+    a.add_argument("--lottery", type=int, default=200)
+    o = a.parse_args(argv)
+    cfg = load_config()
+    if o.data:
+        cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(o.data) / "prices", Path(o.data) / "kabuscout.db"
+    ss = cfg["data"]["db_path"].parent / "stop_seeds.json"
+    out = Path(o.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if o.cmd == "seed":
+        end = o.end or json.loads(ss.read_text())["end"]
+        r = judge_seed(cfg, FINAL, o.seed, o.start, end, extras=o.seed == 0, lottery=o.lottery)
+        if o.seed == 0:
+            r["ai"] = kabuscout_ai(ss, o.start)
+        (out / f"seed{o.seed}.json").write_text(json.dumps(r, ensure_ascii=False))
+        log.info("種 %d: %d通り", o.seed, len(r["rows"]))
+    else:
+        seeds = [json.loads(p.read_text()) for p in sorted(Path(o.out).rglob("seed*.json"))]
+        txt = verdict(seeds, next(s["ai"] for s in seeds if "ai" in s))
+        (out / "verdict.md").write_text(txt)
+        print("=====167=====\n" + txt + "\n=====167=====")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

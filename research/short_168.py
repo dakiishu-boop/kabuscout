@@ -257,6 +257,15 @@ def top_daily(d: dict, m: S.Mkt, sc: np.ndarray, elig: np.ndarray, start: str, e
     return pd.Series(out, index=m.cal[a:b])
 
 
+def edge_daily(d: dict, m: S.Mkt, sc: np.ndarray, elig: np.ndarray, start: str, end: str) -> pd.Series:
+    """選ぶ力: 物差し A から、その晩の対象の銘柄全部の同じ騰落の平均を引いたもの。口座の成績より、力があるかどうかが早く分かる。"""
+    top = top_daily(d, m, sc, elig, start, end)
+    a = int(m.cal.searchsorted(pd.Timestamp(start)))
+    r = np.where(elig[a:a + len(top)], S.to_wide(d, d[f"r{H}"], m)[a:a + len(top)], np.nan)
+    n = np.isfinite(r).sum(axis=1)
+    return top - pd.Series(np.nansum(r, axis=1) / np.maximum(n, 1), index=top.index).where(n > 0)
+
+
 _G: dict = {}
 
 
@@ -482,10 +491,11 @@ def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | 
     calm, free = ~A.soon(odd), replace(m, can=m.can & ~stuck)
     ew = S.ew_monthly(m, side["元の形"][0], start, end)
     keep = lambda t: t[[c for c in t.columns if c not in ("k", "month")]].astype(float).round(5).to_dict("records")  # noqa: E731
-    out = dict(ks=list(ks), start=start, end=end, last=str(m.cal[-1].date()), cols=len(cols), form=repr(f), rows=[], ew=S._ser(ew))
+    out = dict(ks=list(ks), start=start, end=end, last=str(m.cal[-1].date()), cols=len(cols), form=repr(f), rows=[], edge=[], ew=S._ser(ew))
     for name, (el, scs, five, wide) in side.items():
         top5 = S.top_by_turnover(m, el, 500)
         for k, sc in zip(ks, scs):
+            out["edge"].append(dict(side=name, k=int(k), day=[[str(t.date()), round(float(x), 6)] for t, x in edge_daily(d2 if name == "版2" else d, m, sc, el, start, end).dropna().items()]))
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
             ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), LATE: (m, sc, el, replace(five, late=True)), WARN: (free, sc, el & calm, five),
                     **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
@@ -525,6 +535,11 @@ def ref_table(parts: list[dict], line: float) -> str:
     L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
           f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}",
           f"→ 最悪の年（{n}組 × {len(OFFS)}通りの中で一番悪いもの、税の前）: 元の形 {P(y['worst'].min())}・版2 {P(x['worst'].min())}"]
+    day = lambda q: pd.Series([v for _, v in q], index=pd.DatetimeIndex([t for t, _ in q]), dtype=float)  # noqa: E731
+    E = {a: pd.concat([day(e["day"]) for p in parts for e in p["edge"] if e["side"] == a], axis=1).mean(axis=1) for a in ("元の形", "版2")}
+    gap5 = (E["版2"] - E["元の形"]).dropna()
+    L.append(f"→ 選ぶ力（毎晩の上位25の5日の騰落 − 対象の平均、{n}組の平均、費用の前）: 元の形 {E['元の形'].mean():+.3%}（t={S.nw_t(E['元の形'], 10):.2f}）・版2 {E['版2'].mean():+.3%}（t={S.nw_t(E['版2'], 10):.2f}）、"
+             f"差 {gap5.mean():+.3%}（t={S.nw_t(gap5, 10) if gap5.std() > 0 else 0.0:.2f}）")
     ew, sp12 = ser(next(p["ew"] for p in parts)), ser(sp["month"])
     for a in ("元の形", "版2"):                   # 前向きの見直しの線は、§167 の凍結と同じ決め方（上乗せを年 +5% と低く見て、そこから、ぶれの2倍を引く）
         g = (M[a, "そのまま"] - ew).dropna().iloc[1:]
@@ -539,7 +554,9 @@ def ref_table(parts: list[dict], line: float) -> str:
         L.append(f"| {w} | {P(a['after_tax'].mean())} | {P(b['after_tax'].mean())} | {100 * (b['after_tax'].mean() - a['after_tax'].mean()):+.1f}pt | {b['dd'].mean():.0%}・{b['dd'].min():.0%} |")
     yr = lambda s: (1 + s).groupby(s.index.year).prod() - 1  # noqa: E731
     Y = pd.DataFrame({"元の形": yr(M["元の形", "そのまま"]), "版2": yr(M["版2", "そのまま"]), "S&P500": yr(ser(sp["month"]))})
-    L += ["", "| 年（税の前） | " + " | ".join(Y.columns) + " |", "|---" * (len(Y.columns) + 1) + "|"] + [f"| {a} | " + " | ".join(P(v) for v in row) + " |" for a, row in zip(Y.index, Y.to_numpy())]
+    Q = pd.DataFrame({a: E[a].groupby(E[a].index.year).mean() for a in E}).reindex(Y.index)
+    L += ["", "| 年（税の前） | " + " | ".join(Y.columns) + " | 選ぶ力（5日）元の形・版2 |", "|---" * (len(Y.columns) + 2) + "|"]
+    L += [f"| {a} | " + " | ".join(P(v) for v in row) + f" | {Q.loc[a, '元の形']:+.2%}・{Q.loc[a, '版2']:+.2%} |" for a, row in zip(Y.index, Y.to_numpy())]
     return "\n".join(L)
 
 

@@ -339,7 +339,7 @@ def test_wider_universe_adds_only_small_stocks():
 def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_path):
     """参考の計算: 元の形と版2 を同じ監査に通し、決めた線で文を選ぶ。版2 が元の形と同じなら、差は 0。"""
     import json
-    d, m = _random_table(N=60)
+    d, m = _random_table(N=140)
     d = {**d, "names": ["vol60", "beta120", "turn_log", "earn_surprise"]}         # 抜く特徴量が、手がかりそのもの → 元の形は当たらない
     monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
     cal = m.cal[(m.cal >= "2012-03-01") & (m.cal <= "2012-12-20")]
@@ -355,6 +355,11 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     assert row("元の形", "そのまま") == row("版2", "そのまま")
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])
     txt = V.ref_table([back], 0.02)
+    e = {q["side"]: pd.Series({pd.Timestamp(t): v for t, v in q["day"]}) for q in back["edge"]}                                    # 選ぶ力 = 上位25の5日の騰落 − その晩の対象の平均
+    r = pd.Series(d["r5"]).groupby(m.cal[d["ii"]]).mean()
+    assert e["元の形"].equals(e["版2"]) and len(e["版2"]) > 150 and "差 +0.000%（t=0.00）" in txt
+    sc, el = np.random.default_rng(1).random((len(m.cal), 140)), np.ones((len(m.cal), 140), bool)
+    np.testing.assert_allclose(V.edge_daily(d, m, sc, el, "2012-03-01", "2012-12-20"), V.top_daily(d, m, sc, el, "2012-03-01", "2012-12-20") - r.loc["2012-03-01":"2012-12-20"], atol=1e-6)
     assert "→ 最悪の年（1組 × 5通りの中で一番悪いもの、税の前）" in txt
     g = (pd.Series(dict(next(r["month"] for r in back["rows"] if (r["side"], r["way"]) == ("版2", "そのまま")))) - pd.Series(dict(back["ew"]))).dropna().iloc[1:]
     assert f"12か月で {100 * (0.05 - 2 * g.std() * np.sqrt(12)):+.0f}pt" in txt and txt.count("前向きの見直しの線") == 2

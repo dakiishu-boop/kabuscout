@@ -45,13 +45,16 @@ WIDE = replace(OLD, n=25, keep=75, depth=60, capital=3_000_000)            # 物
 TEN = replace(OLD, n=10, keep=60, depth=50, each=True, refill=True)         # 案6: 10銘柄を、銘柄ごとに買ってから5営業日ごとに見直す
 NIGHT = replace(OLD, every=1, keep=50, refill=True)                         # 案7: 毎晩見直し、50位以内なら持つ
 NIGHT_WIDE = replace(WIDE, every=1, keep=125, refill=True)
+SLOW = rule(S.FINAL.rule)                                                   # ゆっくり持つ AI（§167 の最終版）の口座
+SLOW_N1 = replace(SLOW, depth=60)                                           # N1: 上位60の中から、短期の点数の高い順に買う（order に短期の点数を渡す）
 DROP = ("earn_surprise",)                                                   # 凍結した形で抜いた特徴量（晩には正しく見えない）
 
 
 # ---------------------------------------------------------------- 口座
-def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str, end: str) -> dict:
+def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str, end: str, order: np.ndarray | None = None) -> dict:
     """1日ずつ進める口座（1株単位・夜に注文・売りは翌朝の寄付、買いは売れた日の晩に決めて次の朝の寄付）。
-    each・refill・small を使わなければ slow_167.simulate(buy="next_open", even_cash=True) と同じ計算。"""
+    each・refill・small・order を使わなければ slow_167.simulate(buy="next_open", even_cash=True) と同じ計算。
+    order（T×N）: 買う順番だけを決める別の点数。score の順位で深さ depth までの銘柄を、order の高い順に買う（N1）。"""
     assert r.buy == "next_open" and r.even_cash and not r.sector_cap and not r.min_hold
     i0, i1 = int(m.cal.searchsorted(pd.Timestamp(start))), int(m.cal.searchsorted(pd.Timestamp(end), side="right"))
     cash, pos = float(r.capital), {}              # 列 → [分割調整後の株数, 取得価格（コスト込み）, 買った日]
@@ -90,6 +93,8 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
             cand = allc[ok[allc]]
         else:
             cand = cand[:r.depth]
+        if order is not None:
+            cand = cand[np.argsort(-order[i, cand], kind="stable")]
         equity, avail = cash + value(i), cash
         cap = min(equity / r.n, avail / slots)
         for j in cand:
@@ -249,16 +254,17 @@ _G: dict = {}
 
 def _one(job):
     q, off = job
-    m, scs, elig, r, start, end, ew = (_G[k] for k in ("m", "scs", "elig", "r", "start", "end", "ew"))
-    res = simulate(m, scs[q], elig, replace(r, offset=off), start, end)
+    m, scs, elig, r, start, end, ew, orders = (_G[k] for k in ("m", "scs", "elig", "r", "start", "end", "ew", "orders"))
+    res = simulate(m, scs[q], elig, replace(r, offset=off), start, end, orders[q] if orders else None)
     s = S.summary(res, ew, r.capital)
     return dict(k=q, offset=off, **s, nights=res["nights"], orders=res["orders"], month=S.monthly(res["eq"]))
 
 
-def accounts(m: S.Mkt, scs: list[np.ndarray], elig: np.ndarray, r: Rule, start: str, end: str, ew: pd.Series, workers: int = 4) -> pd.DataFrame:
-    """点数の組 × ずらし5通りの口座（行ごとに、税引後の年率・最大下落・月ごとの騰落など）。"""
-    _G.update(m=m, scs=scs, elig=elig, r=r, start=start, end=end, ew=ew)
-    jobs = [(q, off) for q in range(len(scs)) for off in OFFS]
+def accounts(m: S.Mkt, scs: list[np.ndarray], elig: np.ndarray, r: Rule, start: str, end: str, ew: pd.Series, workers: int = 4,
+             offs=OFFS, orders: list[np.ndarray] | None = None) -> pd.DataFrame:
+    """点数の組 × 始める日のずらしの口座（行ごとに、税引後の年率・最大下落・月ごとの騰落など）。"""
+    _G.update(m=m, scs=scs, elig=elig, r=r, start=start, end=end, ew=ew, orders=orders)
+    jobs = [(q, off) for q in range(len(scs)) for off in offs]
     if workers <= 1:
         return pd.DataFrame([_one(j) for j in jobs])
     with mp.get_context("fork").Pool(workers) as p:

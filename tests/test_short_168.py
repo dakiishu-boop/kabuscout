@@ -22,6 +22,7 @@ def _with_dividends(seed=0, T=420):
 
 def test_the_starting_form_is_the_frozen_one():
     assert V.OLD.to_dict() == {**replace(A.RULE, reserve=True).to_dict(), "each": False, "refill": False, "small": 0.0}
+    assert {k: v for k, v in V.SLOW.to_dict().items() if k in S.FINAL.rule.to_dict()} == S.FINAL.rule.to_dict()
 
 
 @pytest.mark.parametrize("kw", [{}, dict(offset=3), dict(n=25, keep=40, depth=45, capital=3_000_000), dict(reserve=False, cost=0.002), dict(capital=60_000, offset=1)])
@@ -58,6 +59,25 @@ def test_nightly_review_refills_the_next_night_and_never_borrows():
     for a, b in zip(t["i0"], t["i1"]):
         held[a:b] += 1
     assert held.max() <= 5
+
+
+def test_buy_order_changes_only_which_of_the_top_names_is_bought():
+    """N1: 買う順番に元の点数を渡せば何も変わらない。別の点数を渡すと、上位 depth の中から、その点数の高い順に買う。"""
+    m, score, elig = _with_dividends(seed=7)
+    r = replace(V.SLOW, n=5, every=5, keep=30, depth=15, capital=3_000_000)
+    a = V.simulate(m, score, elig, r, "2010-02-01", "2030-01-01")
+    same = V.simulate(m, score, elig, r, "2010-02-01", "2030-01-01", order=score)
+    np.testing.assert_array_equal(a["eq"].to_numpy(), same["eq"].to_numpy())
+    other = np.random.default_rng(9).random(score.shape)
+    b = V.simulate(m, score, elig, r, "2010-02-01", "2030-01-01", order=other)
+    assert not np.array_equal(a["eq"].to_numpy(), b["eq"].to_numpy())
+    for j, i in zip(b["trades"]["j"], b["trades"]["i0"]):                        # 買った銘柄は、前の晩の順位で上位15に入っていた
+        s = np.where(elig[i - 1], score[i - 1], np.nan)
+        assert (s > s[j]).sum() < 15
+    first = b["trades"][b["trades"]["i0"] == b["trades"]["i0"].min()]["j"]
+    i = int(b["trades"]["i0"].min()) - 1
+    top = np.argsort(-np.where(elig[i], score[i], -1), kind="stable")[:15]
+    assert set(first) <= set(top[np.argsort(-other[i, top])[:6]])                # 上位15の中で、別の点数の高いものから買っている
 
 
 def test_extra_cost_applies_only_to_small_stocks():

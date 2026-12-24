@@ -29,3 +29,4 @@ jobs:
           restore-keys: kabuscout-data-
           fail-on-cache-miss: true
       - run: python research/margin_verify.py
+# 2回目: 読めない銘柄の行の種類と、値が違う1銘柄

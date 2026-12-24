@@ -40,6 +40,16 @@ def signs(d: pd.DataFrame, col: str) -> str:
     return f"増 {int((d[col] > 0).sum())}・同じ {int((d[col] == 0).sum())}・減 {int((d[col] < 0).sum())}"
 
 
+def shapes(text: str, got: set[str], top: int = 8) -> list[tuple[str, int]]:
+    """直した読み方でも読めない銘柄の、行の形（数字は全部 9 に置き換える。値も名前も出さない）。"""
+    from collections import Counter
+    c: Counter = Counter()
+    for m in CODE.finditer(text):
+        if m.group(1) not in got:
+            c[re.sub(r"[^\d,.%▲\-－−*A-Za-z\s]+", "あ", re.sub(r"\d+", "9", re.sub(r"(?:9,)+", "9,", text[m.end():m.end() + 70]))).replace("\n", "⏎")[:60]] += 1
+    return c.most_common(top)
+
+
 def main() -> int:
     import requests
     from pypdf import PdfReader
@@ -58,6 +68,9 @@ def main() -> int:
                 ok = (b.loc[k, c] - prev.loc[k, c]) == b.loc[k, "d" + c]
                 print(f"    前の日との引き算が、書いてある前日比と合う（{'買残' if c == 'buy' else '売残'}）: {ok.mean():.1%}（{len(k)}銘柄）")
         prev = b
+    print("最後の日の、直した読み方でも読めない銘柄の行の形:", len(set(CODE.findall(text)) - set(b.index)))
+    for q, n in shapes(join_new(text), set(b.index)):
+        print(f"    {n}件: {q}")
     return 0
 
 

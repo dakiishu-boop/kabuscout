@@ -21,7 +21,7 @@ def _with_dividends(seed=0, T=420):
 
 
 def test_the_starting_form_is_the_frozen_one():
-    assert V.OLD.to_dict() == {**replace(A.RULE, reserve=True).to_dict(), "each": False, "refill": False, "small": 0.0}
+    assert V.OLD.to_dict() == {**replace(A.RULE, reserve=True).to_dict(), "each": False, "refill": False, "small": 0.0, "swap": 0, "late": False}
     assert {k: v for k, v in V.SLOW.to_dict().items() if k in S.FINAL.rule.to_dict()} == S.FINAL.rule.to_dict()
 
 
@@ -59,6 +59,43 @@ def test_nightly_review_refills_the_next_night_and_never_borrows():
     for a, b in zip(t["i0"], t["i1"]):
         held[a:b] += 1
     assert held.max() <= 5
+
+
+def test_one_swap_a_night_sells_the_worst_name_first():
+    """§169 の案B: 1晩に売りに出すのは1銘柄まで。50位より下の銘柄が2つ以上あれば、順位のいちばん悪いものから。"""
+    m, score, elig = _market(seed=5)[2:]
+    m.can[:] = True
+    r = replace(V.OLD, every=1, keep=20, depth=25, refill=True)
+    a, b = (V.simulate(m, score, elig, q, "2010-01-04", "2030-01-01") for q in (r, replace(r, swap=1)))
+    n = b["trades"].groupby("i1").size()
+    assert a["trades"].groupby("i1").size().max() >= 2 and n.max() == 1 and len(n) > 60
+    assert b["inv"].iloc[10:].mean() > a["inv"].iloc[10:].mean() and b["orders"] < a["orders"]
+    held = lambda i: {int(t.j) for t in b["trades"].itertuples() if t.i0 <= i < t.i1} | {j for j, p in b["open"].items() if p[2] <= i}  # noqa: E731
+    seen = 0
+    for t in b["trades"].itertuples():                                           # 売りを決めた晩に、もっと順位の悪い銘柄を持ったままにしていない
+        i = t.i1 - 1
+        h = held(i)
+        s = np.where(elig[i] | np.isin(np.arange(elig.shape[1]), list(h)), score[i], np.nan)      # 順位は、対象の銘柄と、持っている銘柄の中で付ける
+        rk = {int(j): q for q, j in enumerate(np.argsort(-np.nan_to_num(s, nan=-9), kind="stable"))}
+        others = [rk[j] for j in h if j != t.j and np.isfinite(s[j])]
+        if np.isfinite(s[int(t.j)]) and others:
+            assert rk[int(t.j)] >= 20 and rk[int(t.j)] > max(others)
+            seen += sum(q >= 20 for q in others) > 0
+    assert seen > 5
+
+
+@pytest.mark.parametrize("form", ["OLD", "NIGHT"])
+def test_late_cash_waits_one_more_night_to_buy(form):
+    """監査: 売れた代金が次の晩からしか使えないと、入れ替えの買いは、売れた朝の2営業日後の寄付になる（ふつうは次の寄付）。"""
+    m, score, elig = _market(seed=6)[2:]
+    m.can[:] = True
+    r = replace(getattr(V, form), n=1, keep=5, depth=25, reserve=False)
+    a, b = (V.simulate(m, score, elig, replace(r, late=x), "2010-01-04", "2030-01-01") for x in (False, True))
+    for q, wait in ((a, 1), (b, 2)):
+        t = q["trades"].sort_values("i0")
+        w = t["i0"].to_numpy()[1:] - t["i1"].to_numpy()[:-1]
+        assert len(w) > 20 and np.median(w) == wait and w.min() == wait
+    assert b["inv"].mean() < a["inv"].mean()
 
 
 def test_buy_order_changes_only_which_of_the_top_names_is_bought():
@@ -178,6 +215,24 @@ def test_residual_features_remove_the_sector_move_and_use_only_the_past():
     assert e["names"] == names + V.RESID and e["X"].shape[1] == 7 and d["X"].shape[1] == 3
 
 
+def test_front_target_averages_one_to_five_days_and_leaves_the_rest_alone():
+    """§169 の案A: 1〜5営業日後の騰落の平均の「残り」。5日後だけの res とは違う値で、5日後の寄付より先の値段は使わない。"""
+    d, m = _random_table()
+    y = V.target(d, m, "front")
+    np.testing.assert_array_equal(V.target(d, m, "res"), S.label(d, "res", 5, m.sector))
+    o = m.o.astype("float64")
+    assert not (m.div > 0).any()
+    hand, last = np.full(o.shape, np.nan), np.full(o.shape, np.nan)              # 平均 と、5営業日後だけ
+    for i in range(len(o) - 6):
+        hand[i], last[i] = np.mean([o[i + 1 + h] / o[i + 1] - 1 for h in range(1, 6)], axis=0), o[i + 6] / o[i + 1] - 1
+    lab = lambda v: S.label({**d, "rq": v[d["ii"], d["jj"]].astype("float32")}, "res", "q", m.sector)  # noqa: E731
+    np.testing.assert_allclose(y, lab(hand), atol=1e-3)
+    ok = np.isfinite(y)
+    assert ok.sum() > 1000 and not np.isfinite(y[d["ii"] > len(m.cal) - 7]).any() and 0.6 < np.corrcoef(y[ok], lab(last)[ok])[0, 1] < 0.99
+    late = replace(m, o=np.where(np.arange(len(o))[:, None] > 300, m.o * 7, m.o))            # 300日目より後の値段を変えても、294日目までの答えは変わらない
+    np.testing.assert_array_equal(y[d["ii"] <= 294], V.target(d, late, "front")[d["ii"] <= 294])
+
+
 def test_one_set_and_table_run_end_to_end(monkeypatch, tmp_path):
     """作り物の表で、組1つの計算 → JSON → まとめの表まで通す。強い手がかりを1本入れ、どの案の口座も動くことと、表に全部の案が並ぶことを見る。"""
     import json
@@ -295,7 +350,7 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     got = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=replace(V.WIDE, n=10, keep=20, depth=20)), workers=1)
     monkeypatch.setattr(V, "WIDE", replace(V.WIDE, n=10, keep=20, depth=20))
     back = json.loads(json.dumps(got, ensure_ascii=False))
-    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 12 and back["cols"] == 3
+    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 13 and back["cols"] == 3
     row = lambda side, way: next(r["rows"] for r in back["rows"] if (r["side"], r["way"]) == (side, way))  # noqa: E731
     assert row("元の形", "そのまま") == row("版2", "そのまま")
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])

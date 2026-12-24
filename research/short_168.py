@@ -34,6 +34,8 @@ class Rule(S.Rule):
     each: bool = False       # True: 銘柄ごとに、買ってから every 営業日たつごとに見直す（入れ替えが毎晩に散らばる）。False: 全部を同じ晩に見直す
     refill: bool = False     # True: 空いた枠があれば、どの晩でも買いの注文を出す（False は見直しの晩か、その次の晩だけ）
     small: float = 0.0       # 小さい銘柄の、往復コストの上乗せ
+    swap: int = 0            # 1晩に売りに出す銘柄の数の上限（順位の悪い順。前の晩に売れ残った銘柄も数える）。0 = 上限なし（§169 の案B）
+    late: bool = False       # 監査: 売れた代金を使えるのが、売れた日の晩ではなく次の晩から（空いた枠も次の晩まで買わない）
 
 
 def rule(r: S.Rule, **kw) -> Rule:
@@ -45,6 +47,7 @@ WIDE = replace(OLD, n=25, keep=75, depth=60, capital=3_000_000)            # 物
 TEN = replace(OLD, n=10, keep=60, depth=50, each=True, refill=True)         # 案6: 10銘柄を、銘柄ごとに買ってから5営業日ごとに見直す
 NIGHT = replace(OLD, every=1, keep=50, refill=True)                         # 案7: 毎晩見直し、50位以内なら持つ
 NIGHT_WIDE = replace(WIDE, every=1, keep=125, refill=True)
+CALM, CALM_WIDE = replace(NIGHT, swap=1), replace(NIGHT_WIDE, swap=5)       # §169 の案B: 毎晩見直すが、1晩に売るのは1銘柄まで（25銘柄の口座は5銘柄まで）
 SLOW = rule(S.FINAL.rule)                                                   # ゆっくり持つ AI（§167 の最終版）の口座
 SLOW_N1 = replace(SLOW, depth=60)                                           # N1: 上位60の中から、短期の点数の高い順に買う（order に短期の点数を渡す）
 DROP = ("earn_surprise",)                                                   # 凍結した形で抜いた特徴量（晩には正しく見えない）
@@ -64,6 +67,7 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
     eq, inv, trades, turn, missing = np.empty(i1 - i0), np.empty(i1 - i0), [], {}, {}
     nights, orders, per_reb = 0, 0, []
     big = m.turn20 >= SMALL
+    got, gone = 0.0, 0                            # その日に売れた代金と銘柄の数（late の監査で使う）
 
     def half(i, j):                               # 片道のコスト（注文した晩 i の売買代金で決める）
         return (r.cost + (r.small if r.small and not big[i, j] else 0.0)) / 2
@@ -72,14 +76,15 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
         return sum(p[0] * m.c[i, j] for j, p in pos.items())
 
     def sell(i, j, p, why):
-        nonlocal cash
+        nonlocal cash, got, gone
         u, e, d0 = pos.pop(j)
         fp = p * (1 - half(max(i - 1, 0), j))
         cash += u * fp
+        got, gone = got + u * fp, gone + 1
         trades.append((j, d0, i, e, fp, u, why))
 
     def decide_buys(i, limit) -> bool:
-        slots = min(r.n - len(pos), limit)
+        slots = min(r.n - len(pos) - (gone if r.late else 0), limit)
         if slots <= 0:
             return False
         s = score[i]
@@ -95,7 +100,7 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
             cand = cand[:r.depth]
         if order is not None:
             cand = cand[np.argsort(-order[i, cand], kind="stable")]
-        equity, avail = cash + value(i), cash
+        equity, avail = cash + value(i), cash - (got if r.late else 0.0)
         cap = min(equity / r.n, avail / slots)
         for j in cand:
             if slots <= 0:
@@ -119,6 +124,7 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
         return False
 
     for i in range(i0, i1):
+        got, gone = 0.0, 0
         if r.dividends and pos:
             cash += sum(p[0] * m.div[i, j] for j, p in pos.items() if m.div[i, j] > 0)
         for j in list(sells):
@@ -156,16 +162,18 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
             extra = held[np.isfinite(s[held]) & ~elig[i, held]] if len(held) else held
             allc = np.concatenate([pool, extra]).astype(int)
             rk = {int(j): q for q, j in enumerate(allc[np.argsort(-s[allc], kind="stable")])}
-            for j, p in pos.items():
-                if (not r.each or (i + 1 - p[2]) % r.every == 0) and rk.get(j, 10 ** 9) >= r.keep:
-                    sells.add(j)
+            drop = [j for j, p in pos.items() if (not r.each or (i + 1 - p[2]) % r.every == 0) and rk.get(j, 10 ** 9) >= r.keep]
+            if r.swap:
+                drop = sorted((j for j in drop if j not in sells), key=lambda j: -rk.get(j, 10 ** 9))[:max(r.swap - len(sells), 0)]
+            for j in drop:
+                sells.add(j)
             if not r.each:
                 per_reb.append(len(sells))
             want, again = (i + 1 if sells else i), 3
         if live and r.refill:
             decide_buys(i, -(-r.n // r.every) if r.each and k < r.every else r.n)      # 始めの1周は、枠を晩ごとに分けて買う
         elif want == i:
-            more = decide_buys(i, r.n)
+            more = decide_buys(i, r.n) or (r.late and gone > 0)
             want = i + 1 if more and again > 0 else -1
             again -= 1
         new = len(sells) - before + len(buys)
@@ -327,7 +335,7 @@ def scores(d: dict, m: S.Mkt, k: int, y0: int, y1: int, want=("base", "c1", "c3"
 @dataclass(frozen=True)
 class Form:
     """通った案を組んだ形。既定は元の形（凍結した形）。"""
-    label: str = "rank"             # 学ぶ答え: rank（元）か res（案1）
+    label: str = "rank"             # 学ぶ答え: rank（元）か res（案1）か front（§169 の案A）
     pool: bool = False              # 案2: その組を除いた全部の組のモデルの平均にする
     kinds: tuple = ("boost",)       # 案3: ("boost", "forest", "line") の、日ごとの順位の平均
     horizons: tuple = (H,)          # 案4: (5, 20) の、日ごとの順位の平均
@@ -354,6 +362,16 @@ def widen(d: dict, m: S.Mkt, horizons=(H,), floor: float = 100.0) -> dict:
     return out
 
 
+def target(d: dict, m: S.Mkt, kind: str, hz: int = H) -> np.ndarray:
+    """学ぶ答え。front（§169 の案A）: 1〜hz 営業日後の騰落の平均（1日目が hz 回、最後の日が1回数えられる）の「残り」。作り方は res と同じ。"""
+    if kind != "front":
+        return S.label(d, kind, hz, m.sector)
+    fr = lambda x: pd.DataFrame(x, m.cal, m.codes)  # noqa: E731
+    o, c, v = fr(m.o), fr(np.where(m.seen, m.c, np.nan)), fr(m.div)
+    r = sum(S.forward_total_return(o, c, v, h).to_numpy("float64")[d["ii"], d["jj"]] for h in range(1, hz + 1)) / hz
+    return S.label({**d, "rfront": np.where(d["elig"], r, np.nan).astype("float32")}, "res", "front", m.sector)
+
+
 def form_scores(d: dict, m: S.Mkt, f: Form, ks, y0: int, y1: int, cols: list[str] | None = None, groups=range(7)) -> list[np.ndarray]:
     """形 f の点数（種の組 ks の順に T×N）。案を1つだけ入れた形は、scores() の同じ案と同じ値になる（tests で確かめる）。
     案2 では、groups の全部の組のモデルを作り、その組を除いた残りの平均を使う。"""
@@ -368,7 +386,7 @@ def form_scores(d: dict, m: S.Mkt, f: Form, ks, y0: int, y1: int, cols: list[str
             raw[kind, hz, seed] = S.walk_forward(d, m, y, hz, y0, y1, seed, f.days, cols) if kind == "boost" else walk(d, m, y, hz, y0, y1, seed, {"forest": forest, "line": line}[kind], cols)
             log.info("%s %d日先 種%d: %.0f秒", kind, hz, seed, time.time() - t)
         return raw[kind, hz, seed]
-    ys = {hz: S.label(d, f.label, hz, m.sector) for hz in f.horizons}
+    ys = {hz: target(d, m, f.label, hz) for hz in f.horizons}
 
     def part(kind, hz, k):
         use = [g for g in groups if g != k] if f.pool else [k]
@@ -440,7 +458,8 @@ V2 = Form()                                       # 段1・段2 で通った案�
 REF_START = B.START
 MISS = "5晩に1晩は注文しない"                      # 手で注文する人が、見られない晩。その晩は売りも買いも出さず、次に見る晩まで待つ
 WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
-AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", MISS, WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+LATE = "売れた代金を使えるのが次の晩から"
+AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", MISS, LATE, WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
 
 
 def missed(score: np.ndarray, k: int, share: float = 0.2) -> np.ndarray:
@@ -468,7 +487,7 @@ def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | 
         top5 = S.top_by_turnover(m, el, 500)
         for k, sc in zip(ks, scs):
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
-            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), WARN: (free, sc, el & calm, five),
+            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), LATE: (m, sc, el, replace(five, late=True)), WARN: (free, sc, el & calm, five),
                     **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
                     "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
             for way, (mk, sq, eq, r) in ways.items():

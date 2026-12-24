@@ -104,7 +104,7 @@ def _table(T=900, N=60, seed=0):
 
 def test_walk_learns_from_the_same_rows_as_the_original():
     from autotrade.model import make_model
-    d, m = _table(N=50)
+    d, m = _table()
     y = int(m.cal[-1].year)
     a = S.walk_forward(d, m, "y5", 5, y - 1, y, 4, 3)
     b = V.walk(d, m, d["y5"] - np.float32(0.5), 5, y - 1, y, 4, lambda s: make_model(None, s))
@@ -115,7 +115,7 @@ def test_walk_learns_from_the_same_rows_as_the_original():
 
 @pytest.mark.parametrize("make", [V.forest, V.line])
 def test_other_models_find_the_signal(make):
-    d, m = _table(N=50)
+    d, m = _table()
     y = int(m.cal[-1].year)
     p = V.walk(d, m, d["y5"] - np.float32(0.5), 5, y, y, 0, make)
     te = m.cal.year.to_numpy()[d["ii"]] == y
@@ -123,7 +123,7 @@ def test_other_models_find_the_signal(make):
 
 
 def test_top_daily_picks_by_score_without_peeking():
-    d, m = _table(N=50)
+    d, m = _table()
     sc = S.to_wide(d, d["X"][:, 1], m)
     e = np.ones(sc.shape, bool)
     d["r5"] = np.where(d["jj"] == 3, np.nan, d["r5"])                            # 騰落の無い銘柄は、選んだ後に平均から外す
@@ -209,7 +209,7 @@ def test_one_set_and_table_run_end_to_end(monkeypatch, tmp_path):
         V.one_set({}, 0, "2012-01-04", "2018-12-31", workers=1)
 
 
-def _table(T=780, N=140, seed=3):
+def _random_table(T=780, N=140, seed=3):
     m = _market(T=T, N=N)[2]
     rng = np.random.default_rng(seed)
     ii, jj = (x.ravel().astype("int32") for x in np.indices((T, N)))
@@ -224,7 +224,7 @@ def _table(T=780, N=140, seed=3):
 def test_combined_form_with_one_change_equals_that_trial(monkeypatch):
     """組んだ形の道具に案を1つだけ入れると、案ごとの計算と同じ点数になる。何も入れなければ元の形と同じ。"""
     monkeypatch.setattr(V, "forest", V.line)
-    d, m = _table(N=50)
+    d, m = _random_table(N=50)
     one = V.scores(d, m, 1, 2012, 2012)
     for name, f in {"base": V.Form(), "c1": V.Form(label="res"), "c3": V.Form(kinds=("boost", "forest", "line")), "c4": V.Form(horizons=(5, 20)), "c8": V.Form(extra=True)}.items():
         got = V.form_scores(d, m, f, [1], 2012, 2012)[0]
@@ -235,7 +235,7 @@ def test_combined_form_with_one_change_equals_that_trial(monkeypatch):
 
 
 def test_wider_universe_adds_only_small_stocks():
-    d, m = _table(T=300, N=60)
+    d, m = _random_table(T=300, N=60)
     small = d["jj"] < 20                                     # 20銘柄を、元の対象の外（売買代金が小さい）にする
     d["elig"] = ~small
     for hz in (5,):
@@ -255,7 +255,7 @@ def test_wider_universe_adds_only_small_stocks():
 def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_path):
     """参考の計算: 元の形と版2 を同じ監査に通し、決めた線で文を選ぶ。版2 が元の形と同じなら、差は 0。"""
     import json
-    d, m = _table(N=60)
+    d, m = _random_table(N=60)
     d = {**d, "names": ["vol60", "beta120", "turn_log", "earn_surprise"]}         # 抜く特徴量が、手がかりそのもの → 元の形は当たらない
     monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
     cal = m.cal[(m.cal >= "2012-03-01") & (m.cal <= "2012-12-20")]

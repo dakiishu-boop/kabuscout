@@ -234,6 +234,19 @@ def test_combined_form_with_one_change_equals_that_trial(monkeypatch):
     np.testing.assert_allclose(pool[1], S.to_wide(d, np.mean([each[q] for q in (0, 1, 2, 6, 7, 8)], axis=0), m), rtol=0, atol=1e-6)
 
 
+def test_daily_training_uses_one_model_per_set_on_every_day():
+    """案9: 1組 = 毎日の行で学ぶモデル1つ（種は組の番号）。案2 と組むと、その組を除いた残りの組の平均。学ぶ行の合計は元の形と同じ。"""
+    d, m = _random_table(N=50)
+    daily = [S.to_wide(d, S.walk_forward(d, m, "y5", 5, 2012, 2012, q, 1, d["names"]), m) for q in range(3)]
+    got = V.form_scores(d, m, V.Form(days=1), [0, 2], 2012, 2012)
+    np.testing.assert_allclose(got[0], daily[0], rtol=0, atol=1e-6)
+    np.testing.assert_allclose(got[1], daily[2], rtol=0, atol=1e-6)
+    both = V.form_scores(d, m, V.Form(days=1, pool=True), [1], 2012, 2012, groups=range(3))[0]
+    np.testing.assert_allclose(both, (daily[0] + daily[2]) / 2, rtol=0, atol=1e-6)
+    assert not np.allclose(got[0], V.form_scores(d, m, V.Form(), [0], 2012, 2012)[0], equal_nan=True)      # 元の形とは別の点数
+    assert V.Form(days=1) != V.Form() and V.Form().days == 3
+
+
 def test_wider_universe_adds_only_small_stocks():
     d, m = _random_table(T=300, N=60)
     small = d["jj"] < 20                                     # 20銘柄を、元の対象の外（売買代金が小さい）にする
@@ -266,11 +279,12 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     got = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=replace(V.WIDE, n=10, keep=20, depth=20)), workers=1)
     monkeypatch.setattr(V, "WIDE", replace(V.WIDE, n=10, keep=20, depth=20))
     back = json.loads(json.dumps(got, ensure_ascii=False))
-    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 10 and back["cols"] == 3
+    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 11 and back["cols"] == 3
     row = lambda side, way: next(r["rows"] for r in back["rows"] if (r["side"], r["way"]) == (side, way))  # noqa: E731
     assert row("元の形", "そのまま") == row("版2", "そのまま")
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])
     txt = V.ref_table([back], 0.02)
+    assert "→ 最悪の年（1組 × 5通りの中で一番悪いもの、税の前）" in txt
     assert "強くなったとは言えない" in txt and "| S&P500（円建て・配当込み） |" in txt and all(f"| {w} | " in txt for w in V.AUDITS)
     for r in back["rows"]:                                    # 版2 を良くすると、文が変わる
         if r["side"] == "版2":

@@ -333,6 +333,7 @@ class Form:
     horizons: tuple = (H,)          # 案4: (5, 20) の、日ごとの順位の平均
     low: bool = False               # 案5: 対象を売買代金 3,000万円以上に広げる
     extra: bool = False             # 案8: 残りの騰落を特徴量に足す
+    days: int = B.EVERY             # 案9: 今の木のモデルが学ぶ日の間隔。1組のモデルの数も同じ（3日おき×3つ = 元の形、毎日×1つ = 案9。学習の行の合計は同じ）
     five: Rule = field(default_factory=lambda: OLD)         # 5銘柄の口座（案6 は TEN、案7 は NIGHT）
     wide: Rule = field(default_factory=lambda: WIDE)        # 25銘柄の口座（案7 は NIGHT_WIDE）
 
@@ -364,14 +365,14 @@ def form_scores(d: dict, m: S.Mkt, f: Form, ks, y0: int, y1: int, cols: list[str
     def pred(kind, hz, seed):
         if (kind, hz, seed) not in raw:
             y = ys[hz]
-            raw[kind, hz, seed] = S.walk_forward(d, m, y, hz, y0, y1, seed, B.EVERY, cols) if kind == "boost" else walk(d, m, y, hz, y0, y1, seed, {"forest": forest, "line": line}[kind], cols)
+            raw[kind, hz, seed] = S.walk_forward(d, m, y, hz, y0, y1, seed, f.days, cols) if kind == "boost" else walk(d, m, y, hz, y0, y1, seed, {"forest": forest, "line": line}[kind], cols)
             log.info("%s %d日先 種%d: %.0f秒", kind, hz, seed, time.time() - t)
         return raw[kind, hz, seed]
     ys = {hz: S.label(d, f.label, hz, m.sector) for hz in f.horizons}
 
     def part(kind, hz, k):
         use = [g for g in groups if g != k] if f.pool else [k]
-        seeds = [3 * g + z for g in use for z in range(3)] if kind == "boost" else use
+        seeds = [f.days * g + z for g in use for z in range(f.days)] if kind == "boost" else use
         return S.to_wide(d, np.mean([pred(kind, hz, x) for x in seeds], axis=0), m)
     out = []
     for k in ks:
@@ -438,7 +439,7 @@ def table(sets: list[dict], split: int = 2014) -> str:
 V2 = Form()                                       # 段1・段2 で通った案を入れて固定する
 REF_START = B.START
 WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
-AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
 
 
 def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | None = None, workers: int = 4) -> dict:
@@ -462,7 +463,7 @@ def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | 
         for k, sc in zip(ks, scs):
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
             ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), WARN: (free, sc, el & calm, five),
-                    **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003)},
+                    **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
                     "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
             for way, (mk, sq, eq, r) in ways.items():
                 t = accounts(mk, [sq], eq, r, start, end, ew, workers)
@@ -497,7 +498,8 @@ def ref_table(parts: list[dict], line: float) -> str:
     gap, t_, deep = float(x["after_tax"].mean() - y["after_tax"].mean()), S.nw_t(q), float(x["dd"].mean() - y["dd"].mean())
     say = "マイナスなので、使わない" if gap < 0 else "過去の計算では版2 の方が強い（本当の判定は前向き）" if gap >= line and t_ >= 1.0 and deep >= -0.03 else "強くなったとは言えない"
     L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
-          f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}", "",
+          f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}",
+          f"→ 最悪の年（{n}組 × {len(OFFS)}通りの中で一番悪いもの、税の前）: 元の形 {P(y['worst'].min())}・版2 {P(x['worst'].min())}", "",
           "| 監査 | 元の形 | 版2 | 差 | 版2 の最大下落 平均・最悪 |", "|---|---|---|---|---|"]
     for w in AUDITS:
         a, b = T["元の形", w], T["版2", w]

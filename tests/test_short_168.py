@@ -302,6 +302,22 @@ def test_daily_training_uses_one_model_per_set_on_every_day():
     assert V.Form(days=1) != V.Form() and V.Form().days == 3
 
 
+def test_the_two_small_stock_audits_change_only_small_stocks():
+    """小さい銘柄の往復1.0% は、小さい銘柄の売買にだけかかる。「1億円以上だけを買う」は、小さい銘柄を1つも買わない。"""
+    d, m = _random_table(N=50)
+    m.turn20[:, :25] = 5e7
+    sc, el = S.to_wide(d, d["X"][:, 3], m), np.ones((len(m.cal), 50), bool)
+    r = replace(V.NIGHT, n=3, keep=10, depth=10, small=0.002)
+    run = lambda e, q: V.simulate(m, sc, e, q, "2012-03-01", "2012-12-20")  # noqa: E731
+    both, big = run(el, r), run(el & (m.turn20 >= V.SMALL), r)
+    assert (both["trades"]["j"] < 25).any() and (big["trades"]["j"] >= 25).all() and len(big["trades"]) > 20
+    dear = run(el, replace(r, small=0.01 - r.cost))
+    k = dear["trades"].set_index(["j", "i0", "i1"]).join(both["trades"].set_index(["j", "i0", "i1"]), rsuffix="_", how="inner")
+    small = k.index.get_level_values("j") < 25
+    assert small.any() and (~small).any()
+    np.testing.assert_allclose((k["e"] / k["e_"]).to_numpy(), np.where(small, 1.005 / 1.0015, 1.0), rtol=1e-12)                 # 片道 0.15% → 0.5%
+
+
 def test_a_missed_night_places_no_order():
     """見られない晩: その晩は売りも買いも出さない（次の寄付で売買が起きない）。選ぶ晩は組の番号だけで決まる。"""
     d, m = _random_table(N=50)
@@ -350,7 +366,7 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     got = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=replace(V.WIDE, n=10, keep=20, depth=20)), workers=1)
     monkeypatch.setattr(V, "WIDE", replace(V.WIDE, n=10, keep=20, depth=20))
     back = json.loads(json.dumps(got, ensure_ascii=False))
-    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 13 and back["cols"] == 3
+    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 15 and back["cols"] == 3
     row = lambda side, way: next(r["rows"] for r in back["rows"] if (r["side"], r["way"]) == (side, way))  # noqa: E731
     assert row("元の形", "そのまま") == row("版2", "そのまま")
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])
@@ -370,13 +386,17 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
             r["month"] = [(k, v + 0.004 + 0.001 * (q % 2)) for q, (k, v) in enumerate(r["month"])]
     assert "過去の計算では版2 の方が強い" in V.ref_table([back], 0.02) and "強くなったとは言えない" in V.ref_table([back], 0.06)
     more = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=V.WIDE), workers=1, also=("c5",))              # 段2: 案5 だけの形を並べる
-    assert [r["way"] for r in more["rows"] if r["side"] == "案5 だけ"] == ["そのまま", "25銘柄"] and len(more["rows"]) == 2 * 13 + 2
+    assert [r["way"] for r in more["rows"] if r["side"] == "案5 だけ"] == ["そのまま", "25銘柄"] and len(more["rows"]) == 2 * 15 + 2
     old = lambda x: [r["rows"] for r in x["rows"] if r["side"] != "案5 だけ" and (r["side"], r["way"]) != ("元の形", "25銘柄")]     # 並べても、元の形と版2 の数字は変わらない（WIDE は、このテストの途中で変えた）  # noqa: E731
     np.testing.assert_equal(old(more), old(got))
     two = V.ref_table([json.loads(json.dumps(more, ensure_ascii=False))], 0.02)
     assert two.count("案5 だけ") == 3 and two.count("→ 25銘柄の口座（物差し B）") == 2 and "| 案5 だけ（25銘柄の口座） |" in two
     with pytest.raises(RuntimeError, match="2019年以降は"):
         V.ref_set({}, [0], "2019-01-04", "2019-12-30", also=("c5",))
+    for r in back["rows"]:                                    # 広げた分を除くと負ける形なら、「強い」とは書かない
+        if (r["side"], r["way"]) == ("版2", V.BIG):
+            r["rows"] = [{**x, "after_tax": x["after_tax"] - 0.2} for x in r["rows"]]
+    assert "小さい銘柄の分だけ" in V.ref_table([back], 0.02) and "強くなったとは言えない" in V.ref_table([back], 0.06)
     with pytest.raises(SystemExit, match="元の形のまま"):         # 版2 を固定する前は、2019年以降を計算できない
         monkeypatch.setattr(V, "V2", V.Form())
         V.main(["ref", "--set", "0", "--out", str(tmp_path)])

@@ -470,7 +470,9 @@ ALSO = {"c5": ("案5 だけ", Form(low=True, five=LOW, wide=LOW_WIDE))}         
 MISS = "5晩に1晩は注文しない"                      # 手で注文する人が、見られない晩。その晩は売りも買いも出さず、次に見る晩まで待つ
 WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
 LATE = "売れた代金を使えるのが次の晩から"
-AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", MISS, LATE, WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+TINY = "売買代金1億円未満の銘柄は往復 1.0%"           # 案5 の得は小さい銘柄のコストしだい（段1 では往復 約0.9% で元の形に並ぶ）
+BIG = "売買代金1億円以上の銘柄だけを買う（同じ点数）"  # 広げた分（案5）を除いて、残りの直しだけの差を見る
+AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", TINY, BIG, MISS, LATE, WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
 
 
 def missed(score: np.ndarray, k: int, share: float = 0.2) -> np.ndarray:
@@ -502,7 +504,7 @@ def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | 
         for k, sc in zip(ks, scs):
             out["edge"].append(dict(side=name, k=int(k), day=[[str(t.date()), round(float(x), 6)] for t, x in edge_daily(q, m, sc, el, start, end).dropna().items()]))
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
-            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), LATE: (m, sc, el, replace(five, late=True)), WARN: (free, sc, el & calm, five),
+            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), TINY: (m, sc, el, replace(five, small=0.01 - five.cost)), BIG: (m, sc, el & (m.turn20 >= SMALL), five), MISS: (m, missed(sc, int(k)), el, five), LATE: (m, sc, el, replace(five, late=True)), WARN: (free, sc, el & calm, five),
                     **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
                     "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
             if name not in ("元の形", "版2"):
@@ -539,7 +541,9 @@ def ref_table(parts: list[dict], line: float) -> str:
     q = (M["版2", "そのまま"] - M["元の形", "そのまま"]).dropna().iloc[1:]
     x, y = T["版2", "そのまま"], T["元の形", "そのまま"]
     gap, t_, deep = float(x["after_tax"].mean() - y["after_tax"].mean()), S.nw_t(q), float(x["dd"].mean() - y["dd"].mean())
-    say = "マイナスなので、使わない" if gap < 0 else "過去の計算では版2 の方が強い（本当の判定は前向き）" if gap >= line and t_ >= 1.0 and deep >= -0.03 else "強くなったとは言えない"
+    big = float(T["版2", BIG]["after_tax"].mean() - T["元の形", BIG]["after_tax"].mean())
+    say = ("マイナスなので、使わない" if gap < 0 else "強くなったとは言えない" if gap < line or t_ < 1.0 or deep < -0.03
+           else "過去の計算では版2 の方が強い（本当の判定は前向き）" if big >= 0 else "強いのは、対象を広げた小さい銘柄の分だけ（案5 は 2019年以降の数字を見て出た案なので、割り引く）")
     L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
           *(f"→ 25銘柄の口座（物差し B）: {a} − 元の形 = 税引後 {100 * (T[a, '25銘柄']['after_tax'].mean() - T['元の形', '25銘柄']['after_tax'].mean()):+.1f}pt、"
             f"月ごとの差の t = {S.nw_t((M[a, '25銘柄'] - M['元の形', '25銘柄']).dropna().iloc[1:]):+.2f}" for a in ("版2", *more)),

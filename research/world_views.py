@@ -26,6 +26,21 @@ def two(rs: list[dict], key) -> dict:
     return dict(old=float(a.mean()), new=float(b.mean()), t=float((b.mean() - a.mean()) / np.hypot(se(a), se(b))))
 
 
+def unseen(cc: str, x: pd.Series) -> pd.Series:
+    """国1つの月ごとの値から、もう見たことのある期間（米国の 2010〜18年）を外す。国の平均（W.pool）だけでなく、「プラスの国の数」もこれで数える。"""
+    for c, q in W.SEEN:
+        x = x.drop(W.cut(x, q).index) if c == cc else x
+    return x
+
+
+def second(rs: list[dict]) -> str:
+    """読み2 の数え直し: 線は同じで、「プラスの国の数」からも、見たことのある期間と最初の月を外す（world_170.verdict は、国の平均からだけ外していた）。"""
+    d = lambda r: W.col(r, "v2_acc25") - W.col(r, "base_acc25")  # noqa: E731
+    t, pos = float(S.nw_t(W.pool(rs, d).iloc[1:], 2)), [r["name"] for r in rs if unseen(r["cc"], d(r).iloc[1:]).mean() > 0]
+    ok = t >= 2 and len(pos) >= 0.75 * len(rs)
+    return f"- 読み2 の数え直し（t={t:.2f}、プラスの国 {len(pos)}/{len(rs)}: {'・'.join(pos)}）→ **{'版2 の直しは、海外でも効く' if ok else '版2 の直しは、海外では効いたとは言えない'}**"
+
+
 def added(r: dict) -> pd.Series:
     """版2 で足した分 = 版2 の選ぶ力 − 元の形の選ぶ力。"""
     return W.col(r, "v2_edge") - W.col(r, "base_edge")
@@ -65,7 +80,7 @@ def yearly(rs: list[dict]) -> pd.DataFrame:
 
 def text(rs: list[dict]) -> str:
     p = lambda v: f"{100 * v:+.2f}%"  # noqa: E731
-    L = ["### 参考1: 弱くなったのは、元の選ぶ力か、足した分か（国の平均、2019〜24年 → 2025〜26年）"]
+    L = [second(rs), "", "### 参考1: 弱くなったのは、元の選ぶ力か、足した分か（国の平均、2019〜24年 → 2025〜26年）"]
     for n, k in (("元の形", "base_edge"), ("版2", "v2_edge"), ("足した分", added)):
         g = two(rs, k)
         L.append(f"- {n}: {p(g['old'])} → {p(g['new'])}（差の t={g['t']:.1f}）")

@@ -1,0 +1,52 @@
+# 研究用（作業ブランチだけ・読むだけ）。上場廃止に伴う極端な株式併合（2997・3676）が学習と研究に入ったかの調べ（JOURNAL §156）。
+# キャッシュは写しを読むだけで、保存しない（restore だけ）。
+name: lab-rsplit
+
+on:
+  push:
+    branches: ["claude/project-thread-tu6sk7"]
+    paths: [".github/workflows/lab_rsplit.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONWARNINGS: ignore
+
+jobs:
+  run:
+    strategy:
+      max-parallel: 7  # 別の研究（lab-manual、同時4本）と合わせて8本までにする
+      fail-fast: false
+      matrix:
+        include:
+          - {key: "51583223281", cmd: "a2"}
+          - {key: "51583223281", cmd: "b1"}
+          - {key: "51583223281", cmd: "watch"}
+          - {key: "51583223281", cmd: "hold 42 hyp"}
+    name: ${{ matrix.cmd }} ${{ matrix.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 .github/scripts/research_gate.py --minutes 75
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - name: 当時のコードで動かすとき（rebuild1211）だけ、作業のファイルを当時の版の上に重ねる
+        if: matrix.ref
+        run: |
+          cp research/reverse_split_156.py requirements.lock /tmp/
+          git fetch -q --depth 1 origin ${{ matrix.ref }} && git checkout -q --detach FETCH_HEAD
+          cp /tmp/reverse_split_156.py research/ && cp /tmp/requirements.lock . && git log --oneline -1
+      - name: 直した後の learner.py を取り出す（checkprod だけ）
+        if: startsWith(matrix.cmd, 'checkprod')
+        run: |
+          git fetch -q --depth 1 origin claude/project-thread-tu6sk7-fix && git show FETCH_HEAD:kabuscout/learner.py > /tmp/learner_after.py
+          git fetch -q --depth 1 origin main && git diff --exit-code FETCH_HEAD -- kabuscout autotrade && git log --oneline -1 FETCH_HEAD
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements.lock}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.key }}", fail-on-cache-miss: true}
+      - run: python research/reverse_split_156.py ${{ matrix.cmd }}

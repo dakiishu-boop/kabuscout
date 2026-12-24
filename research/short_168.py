@@ -10,7 +10,7 @@ import logging
 import multiprocessing as mp
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -321,6 +321,62 @@ def scores(d: dict, m: S.Mkt, k: int, y0: int, y1: int, want=("base", "c1", "c3"
     if "c8" in want:
         e = add_features(d, RESID, residual_features(d, m))
         add("c8", S.to_wide(e, three(e, "y5", H, cols + RESID), m))
+    return out
+
+
+@dataclass(frozen=True)
+class Form:
+    """通った案を組んだ形。既定は元の形（凍結した形）。"""
+    label: str = "rank"             # 学ぶ答え: rank（元）か res（案1）
+    pool: bool = False              # 案2: その組を除いた全部の組のモデルの平均にする
+    kinds: tuple = ("boost",)       # 案3: ("boost", "forest", "line") の、日ごとの順位の平均
+    horizons: tuple = (H,)          # 案4: (5, 20) の、日ごとの順位の平均
+    low: bool = False               # 案5: 対象を売買代金 3,000万円以上に広げる
+    extra: bool = False             # 案8: 残りの騰落を特徴量に足す
+    five: Rule = field(default_factory=lambda: OLD)         # 5銘柄の口座（案6 は TEN、案7 は NIGHT）
+    wide: Rule = field(default_factory=lambda: WIDE)        # 25銘柄の口座（案7 は NIGHT_WIDE）
+
+
+def widen(d: dict, m: S.Mkt, horizons=(H,), floor: float = 100.0) -> dict:
+    """案5: 買ってよい印と、答え（対象の中での順位）と、その先の騰落だけを、売買代金 3,000万円以上に広げる。
+    特徴量の順位は、元から 3,000万円以上の銘柄の中で付けている（autotrade.data.Universe.score_turnover）ので、表の行も値も変わらない。"""
+    ii, jj = d["ii"], d["jj"]
+    el = np.nan_to_num((m.c * m.fac)[ii, jj], nan=0.0) >= floor
+    if not (el | ~d["elig"]).all():
+        raise RuntimeError("元の対象の銘柄が、広げた対象に入っていません")
+    fr = lambda x: pd.DataFrame(x, m.cal, m.codes)  # noqa: E731
+    out = {**d, "elig": el}
+    for hz in horizons:
+        f = S.forward_total_return(fr(m.o), fr(np.where(m.seen, m.c, np.nan)), fr(m.div), hz).to_numpy("float64")[ii, jj]
+        r = np.where(el, f, np.nan)
+        out[f"r{hz}"], out[f"y{hz}"] = r.astype("float32"), pd.Series(r).groupby(ii).rank(pct=True).to_numpy("float32")
+    return out
+
+
+def form_scores(d: dict, m: S.Mkt, f: Form, ks, y0: int, y1: int, cols: list[str] | None = None, groups=range(7)) -> list[np.ndarray]:
+    """形 f の点数（種の組 ks の順に T×N）。案を1つだけ入れた形は、scores() の同じ案と同じ値になる（tests で確かめる）。
+    案2 では、groups の全部の組のモデルを作り、その組を除いた残りの平均を使う。"""
+    cols = list(cols or d["names"])
+    if f.extra:
+        d, cols = add_features(d, RESID, residual_features(d, m)), cols + RESID
+    raw, t = {}, time.time()
+
+    def pred(kind, hz, seed):
+        if (kind, hz, seed) not in raw:
+            y = ys[hz]
+            raw[kind, hz, seed] = S.walk_forward(d, m, y, hz, y0, y1, seed, B.EVERY, cols) if kind == "boost" else walk(d, m, y, hz, y0, y1, seed, {"forest": forest, "line": line}[kind], cols)
+            log.info("%s %d日先 種%d: %.0f秒", kind, hz, seed, time.time() - t)
+        return raw[kind, hz, seed]
+    ys = {hz: S.label(d, f.label, hz, m.sector) for hz in f.horizons}
+
+    def part(kind, hz, k):
+        use = [g for g in groups if g != k] if f.pool else [k]
+        seeds = [3 * g + z for g in use for z in range(3)] if kind == "boost" else use
+        return S.to_wide(d, np.mean([pred(kind, hz, x) for x in seeds], axis=0), m)
+    out = []
+    for k in ks:
+        by_h = [S.rank_mean(q) if len(q) > 1 else q[0] for q in ([part(kind, hz, k) for kind in f.kinds] for hz in f.horizons)]
+        out.append(S.rank_mean(by_h) if len(by_h) > 1 else by_h[0])
     return out
 
 

@@ -104,7 +104,7 @@ def _table(T=900, N=60, seed=0):
 
 def test_walk_learns_from_the_same_rows_as_the_original():
     from autotrade.model import make_model
-    d, m = _table()
+    d, m = _table(N=50)
     y = int(m.cal[-1].year)
     a = S.walk_forward(d, m, "y5", 5, y - 1, y, 4, 3)
     b = V.walk(d, m, d["y5"] - np.float32(0.5), 5, y - 1, y, 4, lambda s: make_model(None, s))
@@ -115,7 +115,7 @@ def test_walk_learns_from_the_same_rows_as_the_original():
 
 @pytest.mark.parametrize("make", [V.forest, V.line])
 def test_other_models_find_the_signal(make):
-    d, m = _table()
+    d, m = _table(N=50)
     y = int(m.cal[-1].year)
     p = V.walk(d, m, d["y5"] - np.float32(0.5), 5, y, y, 0, make)
     te = m.cal.year.to_numpy()[d["ii"]] == y
@@ -123,7 +123,7 @@ def test_other_models_find_the_signal(make):
 
 
 def test_top_daily_picks_by_score_without_peeking():
-    d, m = _table()
+    d, m = _table(N=50)
     sc = S.to_wide(d, d["X"][:, 1], m)
     e = np.ones(sc.shape, bool)
     d["r5"] = np.where(d["jj"] == 3, np.nan, d["r5"])                            # 騰落の無い銘柄は、選んだ後に平均から外す
@@ -207,3 +207,46 @@ def test_one_set_and_table_run_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "cal", m.cal + pd.DateOffset(years=9))
     with pytest.raises(RuntimeError, match="2019年以降"):                          # 設計の期間の計算に、後の株価が混じっていたら止まる
         V.one_set({}, 0, "2012-01-04", "2018-12-31", workers=1)
+
+
+def _table(T=780, N=140, seed=3):
+    m = _market(T=T, N=N)[2]
+    rng = np.random.default_rng(seed)
+    ii, jj = (x.ravel().astype("int32") for x in np.indices((T, N)))
+    X = rng.random((len(ii), 4)).astype("float32")
+    d = dict(X=X, names=["vol60", "beta120", "turn_log", "x"], ii=ii, jj=jj, elig=np.ones(len(ii), bool), fixes=[])
+    for hz in (5, 20):
+        r = 0.02 * (X[:, 3] - 0.5) + rng.normal(0, 0.02, len(ii))
+        d[f"r{hz}"], d[f"y{hz}"] = r.astype("float32"), pd.Series(r).groupby(ii).rank(pct=True).to_numpy("float32")
+    return d, m
+
+
+def test_combined_form_with_one_change_equals_that_trial(monkeypatch):
+    """組んだ形の道具に案を1つだけ入れると、案ごとの計算と同じ点数になる。何も入れなければ元の形と同じ。"""
+    monkeypatch.setattr(V, "forest", V.line)
+    d, m = _table(N=50)
+    one = V.scores(d, m, 1, 2012, 2012)
+    for name, f in {"base": V.Form(), "c1": V.Form(label="res"), "c3": V.Form(kinds=("boost", "forest", "line")), "c4": V.Form(horizons=(5, 20)), "c8": V.Form(extra=True)}.items():
+        got = V.form_scores(d, m, f, [1], 2012, 2012)[0]
+        np.testing.assert_allclose(got, one[name], rtol=0, atol=1e-6, err_msg=name)
+    pool = V.form_scores(d, m, V.Form(pool=True), [0, 1], 2012, 2012, groups=range(3))              # 案2: その組を除いた残りの平均
+    each = [S.walk_forward(d, m, "y5", 5, 2012, 2012, q, 3, d["names"]) for q in range(9)]
+    np.testing.assert_allclose(pool[1], S.to_wide(d, np.mean([each[q] for q in (0, 1, 2, 6, 7, 8)], axis=0), m), rtol=0, atol=1e-6)
+
+
+def test_wider_universe_adds_only_small_stocks():
+    d, m = _table(T=300, N=60)
+    small = d["jj"] < 20                                     # 20銘柄を、元の対象の外（売買代金が小さい）にする
+    d["elig"] = ~small
+    for hz in (5,):
+        d[f"r{hz}"] = np.where(small, np.nan, d[f"r{hz}"]).astype("float32")
+    w = V.widen(d, m, (5,))
+    assert w["elig"].all() and not d["elig"].all() and w["X"] is d["X"]
+    f = S.forward_total_return(pd.DataFrame(m.o), pd.DataFrame(np.where(m.seen, m.c, np.nan)), pd.DataFrame(m.div), 5).to_numpy()[d["ii"], d["jj"]]
+    np.testing.assert_allclose(w["r5"], f.astype("float32"), equal_nan=True)
+    g = pd.Series(f).groupby(d["ii"]).rank(pct=True).to_numpy("float32")
+    np.testing.assert_allclose(w["y5"], g, equal_nan=True)
+    d["elig"] = np.ones(len(small), bool)
+    m2 = replace(m, fac=m.fac * 1e-9)                        # 株価が100円に届かない銘柄は入らない
+    with pytest.raises(RuntimeError):
+        V.widen(d, m2, (5,))

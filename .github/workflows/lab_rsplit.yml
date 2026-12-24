@@ -21,16 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51279417046", cmd: "plans cut3 2026-12-19"}
+          - {key: "51279417046", cmd: "rowlist"}
+          - {key: "51279417046", cmd: "plans asis 2026-12-19"}
+          - {key: "51279417046", cmd: "plans cut 2026-12-19"}
           - {key: "51279417046", cmd: "plans cut2 2026-12-19"}
-          - {key: "51279417046", cmd: "watch"}
-          - {key: "51279417046", cmd: "jb 42 cutr"}
-          - {key: "51279417046", cmd: "jb 43 cutr"}
-          - {key: "51279417046", cmd: "jb 44 cutr"}
-          - {key: "51279417046", cmd: "jb 45 cutr"}
-          - {key: "51279417046", cmd: "jb 46 cutr"}
-          - {key: "51279417046", cmd: "jb 47 cutr"}
-          - {key: "51279417046", cmd: "jb 48 cutr"}
+          - {key: "51279417046", cmd: "plans cut3 2026-12-19"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 75

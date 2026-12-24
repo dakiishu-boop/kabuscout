@@ -1208,6 +1208,32 @@ def jb(seed: int, arm: str) -> None:
                            max_up=[str(mv.idxmax().date()), float(mv.max())], max_down=[str(mv.idxmin().date()), float(mv.min())]))
 
 
+def rowlist() -> None:
+    """段差にかかる行の一覧（学習の行・売買ルールの研究の行・シグナルの前の200本に段差がある行）と、本物の4件が今の見分け方でどう扱われるか。
+    成績は出さない。"""
+    cfg = load_config()
+    store = PriceStore(cfg["data"]["price_dir"])
+    ev, ec, cl = _errors(store)
+    codes = _stocks(store)
+    rs, cs = _steps(store.load(fields=["close"], codes=codes)["close"]), _steps(cl)
+    for k in ("8105", "6072", "9201", "9204", "8227", "8714"):
+        f = lambda t: [[str(a.date()), str(b.date()), round(float(q_), 4)] for a, b, q_ in t.loc[t["code"] == k, ["prev_date", "date", "ratio"]].itertuples(index=False)]  # noqa: E731
+        out("RL_KEEP", dict(code=k, raw=f(rs), clean=f(cs), used=f(ec)))
+    pl = pool_of(cfg, "asis")
+    ds = pipeline.dataset(cfg, pl)
+    z = learner.with_plan_outcomes(ds, cfg)
+    H = float(learner.plan_horizon(cfg))
+    cross = _cross(ds, ec, cl.index, np.maximum(z["exit_plan"].fillna(H).to_numpy("float64"), ds["exit_days"].fillna(0).to_numpy("float64")))
+    prev = _before(ds, ec, cl.index, 200) & ~cross
+    m60 = _cross(pl, ec, cl.index, np.full(len(pl), float(max(cfg["research"]["plan_grid"]["horizon_days"]))))
+    out("RL_N", dict(events=len(ec), cross=int(cross.sum()), before=int(prev.sum()), pool60=int(m60.sum())))
+    for name, t in (("cross", ds[cross]), ("before", ds[prev]), ("pool60", pl[m60])):
+        for k, g in t.groupby("code"):
+            out("RL_ROWS", dict(kind=name, code=k, dates=[str(x.date()) for x in g["date"]]))
+    for r in ec.itertuples():
+        out("RL_EV", dict(code=r.code, prev_date=str(r.prev_date.date()), date=str(r.date.date()), prev=r.prev, close=r.close, ratio=round(r.ratio, 6)))
+
+
 def jledger() -> None:
     """12/19 の研究が台帳に書いた「戦略の条件」の試行を、今の表と終値のまま／段差をまたぐ行を除いて計算し直し、台帳の Sharpe と V を比べる。台帳には書かない。"""
     from kabuscout.strategies import STRATEGIES
@@ -1419,6 +1445,8 @@ if __name__ == "__main__":
         px2270()
     elif a[0] == "jumps":
         jumps()
+    elif a[0] == "rowlist":
+        rowlist()
     elif a[0] == "watch":
         watch()
     elif a[0] == "px":

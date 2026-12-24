@@ -141,3 +141,14 @@ def test_after_clean():
     r = W.after_clean(raw, clean_panel({"close": raw})["close"])
     assert r[r["code"] == "2"]["left"].tolist() == [True]
     assert not r[r["code"] == "1"]["left"].any() and len(r) == 3
+
+
+def test_restated_disclosure_with_an_old_unit_value_is_listed_once():
+    idx = pd.to_datetime(["2025-09-29", "2026-03-30", "2026-09-29"])
+    div, sp = pd.DataFrame({"1": [11, 12, 60.0]}, index=idx), pd.DataFrame({"1": [5.0]}, index=[idx[2]])
+    d = pd.DataFrame([dict(code="1", rec=pd.Timestamp("2026-09-30"), dps=12.0, disc=pd.Timestamp("2026-11-10"), kind="実績")])
+    none = W.price_steps(pd.DataFrame(), pd.DataFrame())
+    o = W.build_list(W.dividend_rows(div, sp, d), [("1", idx[2], 60.0, 12.0)], none)          # 見本の決まりにも当たる
+    assert len(o) == 1 and o["扱いの案"][0] == "迷う" and o["直した値"][0] == 12 and "書き直し後の単位" in o["根拠"][0]
+    early = W.dividend_rows(div, sp, d.assign(disc=pd.Timestamp("2026-09-01")))               # 分割の前に出た実績なら、書き直しとはみない
+    assert early["status"].tolist() == ["合わない"]

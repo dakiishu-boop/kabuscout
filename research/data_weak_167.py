@@ -15,6 +15,8 @@ list は research/slow_167.py（PR 104）の repair_prices・repair_dividends �
   前後それぞれ4回までの配当（保存データの値 = 分割の後の単位。同じ判定で誤りとみたものは除く）とも比べ、直した額が前後のどれかと 1.6倍以内で、しかも今の値より前後に近いときだけ「直す」。
   近さは |ln(額 ÷ 前後の配当)| の一番小さいもの。同じ近さ・離れている・前後の配当が無いものは「迷う」に入れ、理由を書く。1.6倍は見本の repair_dividends と同じ幅。
   その期の実績が分割の前に出ていれば、書き直しは起こらないので、前後とは比べない。
+- 逆に、今の値が分割前の単位のままで、開示だけが書き直されていることもある（今の値60円・開示12円・5分割）。分割の後に出た開示か予想で、今の値 ÷ 開示の額が分割の比率と 3% 以内で合うものは「書き直し」とし、
+  開示の額そのものを直した値の候補にして「迷う」に入れる（自動では直さない）。
 - 開示を1つずつ読んで確かめたものは CONFIRMED に書き、前後との比べより優先する。
 - 段差の一覧の「掃除の後にも残る」: clean_panel を通した終値で、同じ足から始まる3倍以上・3分の1以下の段差が残るか。残らないものは「掃除で消える」とし、またぐ行を除く対象にしない。
 - 開示の無い古い配当は repair_dividends の決まりに従う。開示と食い違うときは開示を取る。
@@ -97,10 +99,13 @@ def check_dividend(x: float, dps: float, ratios: list[float]) -> tuple[str, floa
     r = x / right
     if abs(r - 1) <= SAME:
         return "正しい", right, r
+    return ("誤り" if is_split(r, ratios) else "合わない"), right, r
+
+
+def is_split(r: float, ratios: list[float]) -> bool:
+    """倍率 r が、分割の比率（1つか、続けて起きた分の積）と合うか。"""
     runs = {float(np.prod(ratios[a:b])) for a in range(len(ratios)) for b in range(a + 1, len(ratios) + 1)}
-    if r > 1.1 and any(abs(r / k - 1) <= HIT for k in runs if k > 1.1):
-        return "誤り", right, r
-    return "合わない", right, r
+    return r > 1.1 and any(abs(r / k - 1) <= HIT for k in runs if k > 1.1)
 
 
 def split_list(splits: pd.DataFrame, code: str) -> pd.Series:
@@ -127,10 +132,12 @@ def dividend_rows(div: pd.DataFrame, splits: pd.DataFrame, disc: pd.DataFrame) -
             aft = sp[sp.index >= t]
             st, right, r = check_dividend(x, float(dps), list(aft))
             later = kind == "予想" or bool((aft.index <= when).any())          # 分割の後に出た開示（書き直されているかもしれない）
+            if st == "合わない" and later and is_split(x / float(dps), list(aft)):
+                st, right, r = "書き直し", float(dps), x / float(dps)
             rows.append((code, t, x, right, r, st, kind, later, CONFIRMED.get((code, f"{rec:%Y-%m}"), "")))
     out = pd.DataFrame(rows, columns=cols)
     out["note"] = ""
-    wrong = {(c, t) for c, t, st in out[["code", "ex", "status"]].itertuples(index=False) if st == "誤り"}
+    wrong = {(c, t) for c, t, st in out[["code", "ex", "status"]].itertuples(index=False) if st in ("誤り", "書き直し")}
     for i, a in out[(out["status"] == "誤り") & out["later"].astype(bool) & (out["ok"] == "")].iterrows():
         s = div[a["code"]]
         s = s[s > 0]
@@ -180,9 +187,11 @@ def build_list(checked: pd.DataFrame, ruled: list, steps: pd.DataFrame) -> pd.Da
     for a in checked[checked["status"] == "誤り"].itertuples(index=False):
         why = f"開示の{a.kind}" + ("（分割の後か予想）" if a.later else "") + ("＋見本の決まり" if (a.code, a.ex) in rule else "")
         out.append(("配当", a.code, a.ex, a.x, a.right, a.r, "", "。".join(w for w in (why, a.ok, a.note) if w), "迷う" if a.note else "直す"))
+    for a in checked[checked["status"] == "書き直し"].itertuples(index=False):
+        out.append(("配当", a.code, a.ex, a.x, a.right, a.r, "", f"開示の{a.kind}が書き直し後の単位とみられる" + ("＋見本の決まり" if (a.code, a.ex) in rule else ""), "迷う"))
     for (c, t), (x, y) in rule.items():
         st, right, kd = known.get((c, t), (None, None, None))
-        if st == "誤り":
+        if st in ("誤り", "書き直し"):
             continue
         if st == "正しい":
             out.append(("配当", c, t, x, x, 1.0, "", f"見本の決まりでは誤り、開示の{kd}とは一致", "直さない"))

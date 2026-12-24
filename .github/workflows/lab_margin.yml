@@ -1,0 +1,26 @@
+# 研究用（作業ブランチだけ・読むだけ）。JPX の銘柄別信用残の PDF を、今の読み方と直した読み方で読み比べる（件数だけ）。
+# 毎晩の収集（kabuscout/flows.py）が、買残が増えた銘柄と変わらない銘柄の行を落としている疑いの確かめ。何も保存しない。
+name: lab-margin
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_margin.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認
+        run: python3 .github/scripts/research_gate.py --minutes 15
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - run: python research/margin_check.py

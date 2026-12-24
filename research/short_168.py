@@ -499,7 +499,15 @@ def ref_table(parts: list[dict], line: float) -> str:
     say = "マイナスなので、使わない" if gap < 0 else "過去の計算では版2 の方が強い（本当の判定は前向き）" if gap >= line and t_ >= 1.0 and deep >= -0.03 else "強くなったとは言えない"
     L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
           f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}",
-          f"→ 最悪の年（{n}組 × {len(OFFS)}通りの中で一番悪いもの、税の前）: 元の形 {P(y['worst'].min())}・版2 {P(x['worst'].min())}", "",
+          f"→ 最悪の年（{n}組 × {len(OFFS)}通りの中で一番悪いもの、税の前）: 元の形 {P(y['worst'].min())}・版2 {P(x['worst'].min())}"]
+    ew, sp12 = ser(next(p["ew"] for p in parts)), ser(sp["month"])
+    for a in ("元の形", "版2"):                   # 前向きの見直しの線は、§167 の凍結と同じ決め方（上乗せを年 +5% と低く見て、そこから、ぶれの2倍を引く）
+        g = (M[a, "そのまま"] - ew).dropna().iloc[1:]
+        yr12 = pd.concat([M[a, "そのまま"], sp12], axis=1, keys=["a", "s"]).dropna().iloc[1:].add(1).rolling(12).apply(np.prod, raw=True).dropna()
+        swing = float(g.std() * np.sqrt(12))
+        L.append(f"→ {a}と等金額の差（月ごと、税の前）: 年 {P(12 * g.mean())}、t={S.nw_t(g):.2f}、ぶれ 年 {swing:.1%} → 前向きの見直しの線（年 +5% − ぶれの2倍）= 12か月で {100 * (0.05 - 2 * swing):+.0f}pt。"
+                 f"12か月ごとに見て S&P500 を上回った割合 {(yr12['a'] > yr12['s']).mean():.0%}（{len(yr12)}通り）")
+    L += ["",
           "| 監査 | 元の形 | 版2 | 差 | 版2 の最大下落 平均・最悪 |", "|---|---|---|---|---|"]
     for w in AUDITS:
         a, b = T["元の形", w], T["版2", w]

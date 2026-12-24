@@ -285,6 +285,8 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])
     txt = V.ref_table([back], 0.02)
     assert "→ 最悪の年（1組 × 5通りの中で一番悪いもの、税の前）" in txt
+    g = (pd.Series(dict(next(r["month"] for r in back["rows"] if (r["side"], r["way"]) == ("版2", "そのまま")))) - pd.Series(dict(back["ew"]))).dropna().iloc[1:]
+    assert f"12か月で {100 * (0.05 - 2 * g.std() * np.sqrt(12)):+.0f}pt" in txt and txt.count("前向きの見直しの線") == 2
     assert "強くなったとは言えない" in txt and "| S&P500（円建て・配当込み） |" in txt and all(f"| {w} | " in txt for w in V.AUDITS)
     for r in back["rows"]:                                    # 版2 を良くすると、文が変わる
         if r["side"] == "版2":

@@ -464,7 +464,7 @@ def table(sets: list[dict], split: int = 2014) -> str:
 
 
 # ---------------------------------------------------------------- 参考の計算（2019年以降。版2 を固定して commit した後に1回だけ）
-V2 = Form(label="res", low=True, five=replace(NIGHT, small=0.002), wide=replace(NIGHT_WIDE, small=0.002))      # 案1＋案5＋案7 を組んだ形（候補。段1・2005〜2007年・段2 を通ったら固定する）
+V2 = Form(label="res", low=True, five=replace(NIGHT, small=0.002), wide=replace(NIGHT_WIDE, small=0.002))      # 案1＋案5＋案7 を組んだ形。2026-12-25 に固定した（JOURNAL §168「版2 の凍結」）。変えない
 REF_START = B.START
 ALSO = {"c5": ("案5 だけ", Form(low=True, five=LOW, wide=LOW_WIDE))}                    # 段2 でだけ並べる形（2019年以降は計算しない）
 MISS = "5晩に1晩は注文しない"                      # 手で注文する人が、見られない晩。その晩は売りも買いも出さず、次に見る晩まで待つ

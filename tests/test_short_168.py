@@ -20,6 +20,16 @@ def _with_dividends(seed=0, T=420):
     return m, score, elig
 
 
+def test_version_2_stays_frozen():
+    """版2 は 2026-12-25 に固定した（JOURNAL §168）。前向きの記録が続く間は変えない。直す案は、別の名前の形にする。"""
+    small = dict(small=0.002)
+    assert V.V2 == V.Form(label="res", pool=False, kinds=("boost",), horizons=(5,), low=True, extra=False, days=3, five=replace(V.OLD, every=1, keep=50, refill=True, **small),
+                          wide=replace(V.WIDE, every=1, keep=125, refill=True, **small))
+    r = V.V2.five
+    assert (r.n, r.every, r.keep, r.depth, r.cost, r.small, r.lot, r.capital, r.reserve, r.buy, r.swap, r.late, r.each) == (5, 1, 50, 25, 0.001, 0.002, 1, 1_000_000, True, "next_open", 0, False, False)
+    assert V.DROP == ("earn_surprise",) and V.SMALL == 1e8
+
+
 def test_the_starting_form_is_the_frozen_one():
     assert V.OLD.to_dict() == {**replace(A.RULE, reserve=True).to_dict(), "each": False, "refill": False, "small": 0.0, "swap": 0, "late": False}
     assert {k: v for k, v in V.SLOW.to_dict().items() if k in S.FINAL.rule.to_dict()} == S.FINAL.rule.to_dict()

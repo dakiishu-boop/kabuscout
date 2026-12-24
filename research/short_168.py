@@ -438,8 +438,14 @@ def table(sets: list[dict], split: int = 2014) -> str:
 # ---------------------------------------------------------------- 参考の計算（2019年以降。版2 を固定して commit した後に1回だけ）
 V2 = Form()                                       # 段1・段2 で通った案を入れて固定する
 REF_START = B.START
+MISS = "5晩に1晩は注文しない"                      # 手で注文する人が、見られない晩。その晩は売りも買いも出さず、次に見る晩まで待つ
 WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
-AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", "往復コスト 0.5%", MISS, WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+
+
+def missed(score: np.ndarray, k: int, share: float = 0.2) -> np.ndarray:
+    """でたらめに選んだ share の晩の点数を、全部の銘柄で無しにする（simulate は、点数の無い晩には注文を出さない）。選ぶ晩は種の組 k だけで決まる。"""
+    return np.where(np.random.default_rng(1680 + k).random(len(score))[:, None] < share, np.nan, score)
 
 
 def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | None = None, workers: int = 4) -> dict:
@@ -462,7 +468,7 @@ def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | 
         top5 = S.top_by_turnover(m, el, 500)
         for k, sc in zip(ks, scs):
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
-            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), WARN: (free, sc, el & calm, five),
+            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), WARN: (free, sc, el & calm, five),
                     **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
                     "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
             for way, (mk, sq, eq, r) in ways.items():

@@ -247,6 +247,22 @@ def test_daily_training_uses_one_model_per_set_on_every_day():
     assert V.Form(days=1) != V.Form() and V.Form().days == 3
 
 
+def test_a_missed_night_places_no_order():
+    """見られない晩: その晩は売りも買いも出さない（次の寄付で売買が起きない）。選ぶ晩は組の番号だけで決まる。"""
+    d, m = _random_table(N=50)
+    sc = S.to_wide(d, d["X"][:, 3], m)
+    a = V.missed(sc, 3)
+    off = ~np.isfinite(a).any(axis=1)
+    np.testing.assert_array_equal(a, V.missed(sc, 3))
+    assert 0.15 < off.mean() < 0.25 and np.isfinite(a[~off]).all() and (off != ~np.isfinite(V.missed(sc, 4)).any(axis=1)).any()
+    el = np.ones(sc.shape, bool)
+    q = replace(V.NIGHT, n=3, keep=10, depth=10)
+    full, less = (V.simulate(m, x, el, q, "2012-03-01", "2012-12-20") for x in (sc, a))
+    bad = set(np.nonzero(off)[0] + 1)
+    t = less["trades"]
+    assert len(t) and not (set(t["i0"]) | set(t["i1"])) & bad and less["orders"] < full["orders"]
+
+
 def test_wider_universe_adds_only_small_stocks():
     d, m = _random_table(T=300, N=60)
     small = d["jj"] < 20                                     # 20銘柄を、元の対象の外（売買代金が小さい）にする
@@ -279,7 +295,7 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
     got = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=replace(V.WIDE, n=10, keep=20, depth=20)), workers=1)
     monkeypatch.setattr(V, "WIDE", replace(V.WIDE, n=10, keep=20, depth=20))
     back = json.loads(json.dumps(got, ensure_ascii=False))
-    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 11 and back["cols"] == 3
+    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 12 and back["cols"] == 3
     row = lambda side, way: next(r["rows"] for r in back["rows"] if (r["side"], r["way"]) == (side, way))  # noqa: E731
     assert row("元の形", "そのまま") == row("版2", "そのまま")
     assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])

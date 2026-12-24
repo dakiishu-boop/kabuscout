@@ -118,6 +118,7 @@ function draw(){
   else $('read').textContent=`読めました: 候補 ${L.list.length}銘柄、持ち続けてよい ${L.keep.length}銘柄`;
   let h=`<header><b>${L.date?esc(L.date)+' の晩の注文':'今夜の注文'}</b>`;
   if(ok&&L.date&&L.date!==want)h+=`<span class="warn">一覧の日付が、今夜（${want}）と違います。古い一覧なら、注文しないでください（祝日をはさんだだけなら、そのままで大丈夫です）。</span>`;
+  else if(ok&&!L.date)h+='<span class="warn">貼った文に日付がありません。今夜の一覧かを、ページの日付で確かめてください。</span>';
   else h+=`<span class="hint">次の営業日の朝 7:00 までに出す</span>`;
   h+='</header>';
   if(ok&&L.late)h+='<p class="none warn">このページに「一覧がまだありません」とあります。今夜は注文しないでください。</p>';

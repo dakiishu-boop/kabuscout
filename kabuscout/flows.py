@@ -21,7 +21,11 @@ BASE = "https://www.jpx.co.jp"
 MARGIN_PAGE = BASE + "/markets/statistics-equities/margin/01.html"
 SHORT_PAGE = BASE + "/markets/public/short-selling/index.html"
 NUM = r"([\d,]+)"
-ROW = re.compile(r"(\d{4}[0-9A-Z])\s+JP[0-9A-Z]{10}\s+株数\s*Shs\.\s*" + NUM + r"\s+(▲\s*)?" + NUM + r"\s+([\d.]+)%\s+"
+MARGIN_MIN = 3000  # 1日に読めるはずの銘柄数の下限（株数で載る銘柄は約3,560〜。これより少ない日は、読み落としとみなす。ジャーナル §172）
+# コンマの後ろが3桁に足りないときの、続きの数字との間の空白（"38,3 00"・"38,30 0"）。割れていない隣の列（"162,600 1,200"・"162,600 0"）には当たらない
+SPLIT = re.compile(r"(?<=,\d) (?=\d{2}(?!\d))|(?<=,\d\d) (?=\d(?!\d))")
+# 2024年からの英字入りのコード（例: 130A0）も読む
+ROW = re.compile(r"(\d[0-9A-Z]{3}[0-9A-Z])\s+JP[0-9A-Z]{10}\s+株数\s*Shs\.\s*" + NUM + r"\s+(▲\s*)?" + NUM + r"\s+([\d.]+)%\s+"
                  + NUM + r"\s+(▲\s*)?" + NUM + r"\s+([\d.]+)%")
 
 
@@ -43,35 +47,43 @@ def _num(s: str) -> float:
 def parse_margin_pdf(content: bytes) -> pd.DataFrame:
     from pypdf import PdfReader
     text = "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(content)).pages)
-    text = re.sub(r"(?<=\d) (?=\d{1,2}[,\s%])", "", text)  # PDF の改行位置で数字が割れるのを補修（例: "38,3 00"）
+    return parse_margin_text(text)
+
+
+def parse_margin_text(text: str) -> pd.DataFrame:
+    text = SPLIT.sub("", text)  # PDF の改行位置で数字が割れるのを補修
     rows = []
     for m in ROW.finditer(text):
         code5, sell, _, _sd, sell_pct, buy, _, _bd, buy_pct = m.groups()
         rows.append(dict(code=code5[:4], sell=_num(sell), buy=_num(buy),
                          sell_pct=float(sell_pct) / 100, buy_pct=float(buy_pct) / 100))
-    return pd.DataFrame(rows).drop_duplicates("code")
+    return pd.DataFrame(rows, columns=["code", "sell", "buy", "sell_pct", "buy_pct"]).drop_duplicates("code")
 
 
 def collect_margin(cfg: dict) -> int:
+    """まだ無い日と、保存済みでも銘柄数が MARGIN_MIN に足りない日を読む（足りない日は、PDF が残っていれば入れ替える）。足した・入れ替えた日数を返す。"""
     path = _dir(cfg) / "margin.parquet"
     old = pd.read_parquet(path) if path.exists() else pd.DataFrame()
-    have = set(old["date"].dt.strftime("%Y%m%d")) if len(old) else set()
+    counts = old.groupby(old["date"].dt.strftime("%Y%m%d")).size().to_dict() if len(old) else {}
     added = []
     for href in _links(MARGIN_PAGE, r"_mtall\.pdf"):
         d = re.search(r"(\d{8})_mtall", href).group(1)
-        if d in have:
+        if counts.get(d, 0) >= MARGIN_MIN:
             continue
         try:
             df = parse_margin_pdf(requests.get(BASE + href, timeout=60).content)
         except Exception as e:
             log.warning("信用残PDFの読み取り失敗 %s: %s", d, e)
             continue
-        if len(df) < 500:  # 読み取りがおかしい日は捨てる
+        if len(df) < MARGIN_MIN:  # 読み取りがおかしい日は捨てる（保存済みの行があれば、そのまま残す）
             log.warning("信用残PDFの読み取り件数が少なすぎます %s: %d", d, len(df))
             continue
         df["date"] = pd.Timestamp(d)
         added.append(df)
+        log.info("信用残 %s: %d銘柄%s", d, len(df), f"（{counts[d]}銘柄だけだった記録と入れ替え）" if d in counts else "")
     if added:
+        if len(old):
+            old = old[~old["date"].isin([df["date"].iloc[0] for df in added])]
         old = pd.concat([old] + added, ignore_index=True)
         old.to_parquet(path)
     return len(added)

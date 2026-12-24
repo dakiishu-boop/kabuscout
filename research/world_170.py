@@ -1,4 +1,4 @@
-"""§170: まだ誰も見ていない国の株で、短期の AI の「版2」をそのまま試す（決まりと読み方は docs/JOURNAL.md §170。成績を見る前に commit）。
+"""§171: まだ誰も見ていない国の株で、短期の AI の「版2」をそのまま試す（決まりと読み方は docs/JOURNAL.md §171。成績を見る前に commit）。
 
 学び方・口座の決まりは short_168.py と同じものを使い、国ごとに変えるのは、通貨の線（売買代金・値段の下限）と暦（指数）だけ。
 株価は実行の中でだけ使い、画面・成果物・リポジトリには残さない（残すのは、国ごとの集計だけ）。
@@ -340,7 +340,7 @@ def one(r: dict) -> str:
     return "\n".join(L)
 
 
-# ---------------------------------------------------------------- まとめ（読み方は §170 で先に決めたもの）
+# ---------------------------------------------------------------- まとめ（読み方は §171 で先に決めたもの）
 def pool(rs: list[dict], key, part: str | None = None, least: int = 4) -> pd.Series:
     """国の月ごとの値の、単純な平均（その月に least か国以上ある月だけ）。key は列の名前か、国の結果から列を作る関数。見たことのある期間（SEEN）は外す。"""
     f = key if callable(key) else (lambda r: col(r, key))
@@ -360,7 +360,7 @@ def gap(rs: list[dict]) -> dict:
 
 
 def verdict(rs: list[dict]) -> list[str]:
-    """先に決めた読み方（§170）。"""
+    """先に決めた読み方（§171）。"""
     n = len(rs)
     e = pd.concat([pool(rs, "v2_edge", q) for q in ("2019〜24", "2025〜26")])
     pos = sum(pd.concat([cut(col(r, "v2_edge"), q) for q in ("2019〜24", "2025〜26")]).mean() > 0 for r in rs)
@@ -386,7 +386,7 @@ def japan(cfg: dict) -> str:
 
 def table(out: Path) -> str:
     rs = sorted((json.loads(f.read_text()) for f in out.glob("*.json")), key=lambda r: list(CC).index(r["cc"]))
-    L = [f"# §170 の結果: {len(rs)}か国（{'・'.join(r['name'] for r in rs)}）", "| 国 | " + " | ".join(PARTS) + " | 組 |", "|---|" + "---|" * (len(PARTS) + 1)]
+    L = [f"# §171 の結果: {len(rs)}か国（{'・'.join(r['name'] for r in rs)}）", "| 国 | " + " | ".join(PARTS) + " | 組 |", "|---|" + "---|" * (len(PARTS) + 1)]
     for r in rs:
         L.append(f"| {r['name']} | " + " | ".join(f"{100 * cut(col(r, 'v2_edge'), q).mean():+.2f}%（元 {100 * cut(col(r, 'base_edge'), q).mean():+.2f}%）" for q in PARTS) + f" | {r['sets']} |")
     L.append("| **平均** | " + " | ".join(f"**{100 * (x := pool(rs, 'v2_edge', q)).mean():+.2f}%**（t={S.nw_t(x, 2):.1f}。元 {100 * pool(rs, 'base_edge', q).mean():+.2f}%）" for q in PARTS) + " | |")

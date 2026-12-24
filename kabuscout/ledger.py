@@ -214,8 +214,54 @@ def n_trials(cfg: dict | None = None, rows: list[dict] | None = None, con=None) 
     return dict(historical=h, ledger=len(rows), account_after_cutoff=acc, not_counted=skipped, N=h + len(rows) + acc)
 
 
+# ---------------------------------------------------------------- V だけが読まない行（ジャーナル §165、ユーザーの決定 2026-12-23）
+# 壊れた行の id の一覧（research/ledger_exclusions/*.json）。行は台帳に残し、N には今までどおり数える。
+# 一覧が読めない・形がおかしいときは判定を止める（VExclusionError）。一覧にあって台帳に無い id はエラーにしない（数を記録する）。
+V_EXCLUDE_DIR = ROOT / "research" / "ledger_exclusions"
+
+
+class VExclusionError(RuntimeError):
+    """V から外す行の一覧が読めない。G7 の判定を止める。"""
+
+
+def _exclude_dir() -> Path:
+    return Path(os.environ.get("KABUSCOUT_V_EXCLUDE_DIR") or V_EXCLUDE_DIR)
+
+
+def v_exclusions() -> tuple[set[str], list[str]]:
+    """V から外す行の id と、読んだファイル名。フォルダかファイルが読めない・count と id の数が合わないときは VExclusionError。"""
+    d = _exclude_dir()
+    files = sorted(d.glob("*.json")) if d.is_dir() else []
+    if not files:
+        raise VExclusionError(f"V から外す行の一覧が見つかりません: {d}")
+    ids: set[str] = set()
+    for f in files:
+        try:
+            j = json.loads(f.read_text(encoding="utf-8"))
+            got = [str(x) for x in j["ids"]]
+        except Exception as e:
+            raise VExclusionError(f"V から外す行の一覧が読めません: {f.name}: {e}") from e
+        if int(j.get("count", -1)) != len(got) or len(set(got)) != len(got):
+            raise VExclusionError(f"V から外す行の一覧の数が合いません: {f.name}（count={j.get('count')}、id {len(got)} 個）")
+        ids.update(got)
+    return ids, [f.name for f in files]
+
+
+def v_exclusion_info(rows: list[dict]) -> dict:
+    """判定の記録に書く: 一覧の id の数・台帳で外した行の数・一覧にあって台帳に無い数。"""
+    ids, files = v_exclusions()
+    have = {str(r.get("id")) for r in rows}
+    found = len(ids & have)
+    if found < len(ids):
+        log.warning("V から外す一覧の id のうち %d 個が台帳にありません（エラーにはしない）", len(ids) - found)
+    return dict(files=files, listed=len(ids), excluded=found, missing=len(ids) - found)
+
+
 def sharpe_variance(rows: list[dict]) -> tuple[float | None, int]:
-    """台帳の全試行の「日次 Sharpe」の分散（年率は混ぜない）と、その計算に使った行数。"""
+    """台帳の全試行の「日次 Sharpe」の分散（年率は混ぜない）と、その計算に使った行数。
+    V から外す一覧（§165）の行は読まない（N には数える）。一覧が読めなければ VExclusionError で止まる。"""
+    ex, _ = v_exclusions()
+    rows = [r for r in rows if str(r.get("id")) not in ex]
     x = np.array([r["sharpe_daily"] for r in rows if r.get("sharpe_daily") is not None and counted(r)], dtype="float64")
     x = x[np.isfinite(x)]
     if len(x) < 2:

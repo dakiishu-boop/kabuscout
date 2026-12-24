@@ -233,7 +233,7 @@ def run(c: Candidate, cfg: dict | None = None, out_dir: Path | None = None, con=
     rerun = kind in ledger.NOT_COUNTED
     N = n["N"] + (0 if rerun else 1)  # この判定の分（バグ修正のやり直しは新しい試行ではないので数えない）
     res = evaluate(c, N, V, th)
-    res["N_detail"] = dict(n, this_trial=0 if rerun else 1, V_rows=nv)
+    res["N_detail"] = dict(n, this_trial=0 if rerun else 1, V_rows=nv, V_exclusion=ledger.v_exclusion_info(rows))
     res.update(kind=kind, original_id=original_id)
     st = dict(sharpe_daily=res["sharpe_daily"], sharpe_annual=res["sharpe_annual"], t_stat=res["t_stat"], n_days=res["T"])
     row = ledger.trial_row(c.name, c.params, res["data_range"], res["n_trades"], st, verdict=res["verdict"],

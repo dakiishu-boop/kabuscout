@@ -5,9 +5,11 @@ slow_167・short_167 の既定は変えない。口座の計算は、何も変�
 """
 from __future__ import annotations
 
+import json
 import logging
 import multiprocessing as mp
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -40,6 +42,10 @@ def rule(r: S.Rule, **kw) -> Rule:
 
 OLD = rule(B.FORMS[B.MAIN], reserve=True)                                  # 元の形（凍結した形）: 5銘柄・5営業日ごと・30位以内・25位まで・往復0.1%
 WIDE = replace(OLD, n=25, keep=75, depth=60, capital=3_000_000)            # 物差し B: 運のぶれを減らした25銘柄の口座
+TEN = replace(OLD, n=10, keep=60, depth=50, each=True, refill=True)         # 案6: 10銘柄を、銘柄ごとに買ってから5営業日ごとに見直す
+NIGHT = replace(OLD, every=1, keep=50, refill=True)                         # 案7: 毎晩見直し、50位以内なら持つ
+NIGHT_WIDE = replace(WIDE, every=1, keep=125, refill=True)
+DROP = ("earn_surprise",)                                                   # 凍結した形で抜いた特徴量（晩には正しく見えない）
 
 
 # ---------------------------------------------------------------- 口座
@@ -167,6 +173,31 @@ def simulate(m: S.Mkt, score: np.ndarray, elig: np.ndarray, r: Rule, start: str,
                 nights=nights / weeks, orders=orders / weeks)
 
 
+# ---------------------------------------------------------------- 足す特徴量（案8）
+RESID = ["res_ret1", "res_ret5", "res_ret20", "sector_ret5"]
+
+
+def residual_features(d: dict, m: S.Mkt) -> np.ndarray:
+    """行 × 4本（その日の中での順位）: 過去1日・5日・20日の騰落から、業種・値動きの大きさ・ベータ・売買代金で説明できる分を引いた残りと、業種の過去5日の騰落の平均。
+    引き方は、答えの「残り」（slow_167.label の res）と同じ。使うのは、その日の引けまでの株価だけ。"""
+    ii, jj, n = d["ii"], d["jj"], len(d["ii"])
+    lc = np.log(np.where(m.seen, m.c, np.nan))
+    out, whole = np.full((n, 4), np.nan, dtype="float32"), {**d, "elig": np.ones(n, bool)}
+    past = {}
+    for q, k in enumerate((1, 5, 20)):
+        r = np.full(lc.shape, np.nan)
+        r[k:] = lc[k:] - lc[:-k]
+        past[k] = r[ii, jj]
+        out[:, q] = S.label({**whole, "rpast": past[k]}, "res", "past", m.sector) + np.float32(0.5)
+    x = pd.DataFrame({"i": ii, "s": pd.factorize(m.sector)[0][jj], "r": past[5]})
+    out[:, 3] = x.groupby(["i", "s"])["r"].transform("mean").groupby(x["i"]).rank(pct=True).to_numpy("float32")
+    return out
+
+
+def add_features(d: dict, names: list[str], X: np.ndarray) -> dict:
+    return {**d, "X": np.column_stack([d["X"], X]), "names": list(d["names"]) + list(names)}
+
+
 # ---------------------------------------------------------------- 点数
 def walk(d: dict, m: S.Mkt, y: np.ndarray, horizon: int, y0: int, y1: int, seed: int, make, cols=None, every: int = B.EVERY, min_days: int = 500) -> np.ndarray:
     """slow_167.walk_forward と同じ学び方で、モデルだけを make(seed) に変えたもの。欠けた値は真ん中の順位（0.5）にする。"""
@@ -255,3 +286,117 @@ def compare(a: dict, b: dict, split: int = 2014, lag: int = 10, line: float = 1.
     out["ok"] = bool(out["t"] >= line and min(out["first"], out["second"]) >= 0 and out["wide"] >= 0)
     out["ok_turn"] = bool(out["wide_t"] >= line and min(out["wide_first"], out["wide_second"]) >= 0 and out["wide"] >= 0)
     return out
+
+
+# ---------------------------------------------------------------- 種の組1つの計算（クラウド）と、まとめ
+NAMES = {"base": "元の形（凍結した形）", "c1": "案1 答えを「残り」の順位に", "c3": "案3 種類の違うモデルの平均", "c4": "案4 5日先と20日先の平均",
+         "c8": "案8 短い期間の「残りの騰落」を足す", "c6": "案6 10銘柄を毎晩少しずつ", "c7": "案7 毎晩見直す"}
+MAIN_B = ("c4", "c7")                             # 回転が変わるので、口座（物差し B）の月ごとの差で見る案
+
+
+def scores(d: dict, m: S.Mkt, k: int, y0: int, y1: int, want=("base", "c1", "c3", "c4", "c8"), cols: list[str] | None = None) -> dict[str, np.ndarray]:
+    """種の組 k の点数（案の名前 → T×N）。どれも、学習日の間引き方が違う3つのモデルの平均が基本。"""
+    cols = cols or list(d["names"])
+    three = lambda q, y, hz, c: np.mean([S.walk_forward(q, m, y, hz, y0, y1, 3 * k + z, B.EVERY, c) for z in range(3)], axis=0)  # noqa: E731
+    out, t = {}, time.time()
+
+    def add(name, v):
+        out[name] = v
+        log.info("組%d %s の点数: %.0f秒", k, name, time.time() - t)
+    base = three(d, "y5", H, cols)
+    add("base", S.to_wide(d, base, m))
+    if "c1" in want:
+        add("c1", S.to_wide(d, three(d, S.label(d, "res", H, m.sector), H, cols), m))
+    if "c3" in want:
+        y = d["y5"] - np.float32(0.5)
+        add("c3", S.rank_mean([out["base"]] + [S.to_wide(d, walk(d, m, y, H, y0, y1, k, f, cols), m) for f in (forest, line)]))
+    if "c4" in want:
+        add("c4", S.rank_mean([out["base"], S.to_wide(d, three(d, "y20", 20, cols), m)]))
+    if "c8" in want:
+        e = add_features(d, RESID, residual_features(d, m))
+        add("c8", S.to_wide(e, three(e, "y5", H, cols + RESID), m))
+    return out
+
+
+def forms(name: str) -> tuple[Rule, Rule]:
+    """案の口座（5銘柄か10銘柄の口座, 25銘柄の口座）。"""
+    return {"c6": (TEN, WIDE), "c7": (NIGHT, NIGHT_WIDE)}.get(name, (OLD, WIDE))
+
+
+def one_set(cfg: dict, k: int, start: str, end: str, events: bool = True, workers: int = 4) -> dict:
+    d, m = S.build(cfg, horizons=(H, 20), end=end, events=events, fund=False)
+    if pd.Timestamp(end) <= pd.Timestamp(DESIGN_END) and m.cal[-1] > pd.Timestamp(DESIGN_END):
+        raise RuntimeError("設計の期間の計算に、2019年以降の株価が入っています")
+    elig, cols = S.elig_wide(d, m), [c for c in d["names"] if c not in DROP]
+    ew = S.ew_monthly(m, elig, start, end)
+    sc = scores(d, m, k, pd.Timestamp(start).year, pd.Timestamp(end).year, cols=cols)
+    out = dict(k=k, start=start, end=end, last=str(m.cal[-1].date()), cols=len(cols), rows={}, ew=S._ser(ew))
+    for name in NAMES:
+        v = sc.get(name, sc["base"])
+        five, wide = (accounts(m, [v], elig, r, start, end, ew, workers) for r in forms(name))
+        keep = [c for c in five.columns if c not in ("k", "month")]
+        out["rows"][name] = dict(top=[None if x != x else round(float(x), 6) for x in top_daily(d, m, v, elig, start, end)],
+                                 **{n: dict(rows=t[keep].astype(float).round(5).to_dict("records"), month=S._ser(month_mean(t))) for n, t in (("five", five), ("wide", wide))})
+        log.info("組%d %s: 5銘柄 税引後 %.1f%%、25銘柄 %.1f%%", k, name, 100 * five["after_tax"].mean(), 100 * wide["after_tax"].mean())
+    out["days"] = [str(x.date()) for x in m.cal[(m.cal >= start) & (m.cal <= end)]]
+    return out
+
+
+def gather(sets: list[dict], name: str) -> dict:
+    """組ごとの結果を、compare に渡す形にまとめる。"""
+    ser = lambda q: pd.Series({pd.Period(k[:7], "M"): v for k, v in q})  # noqa: E731
+    tab = lambda n: pd.concat([pd.DataFrame(s["rows"][name][n]["rows"]).assign(k=s["k"], month=[ser(s["rows"][name][n]["month"])] * len(OFFS)) for s in sets], ignore_index=True)  # noqa: E731
+    return dict(top=[pd.Series(s["rows"][name]["top"], index=pd.DatetimeIndex(s["days"]), dtype=float) for s in sets], five=tab("five"), wide=tab("wide"))
+
+
+def table(sets: list[dict], split: int = 2014) -> str:
+    sets = sorted(sets, key=lambda s: s["k"])
+    if len({(s["start"], s["end"], s["last"], s["cols"]) for s in sets}) != 1:
+        raise ValueError("組によって、期間か特徴量の数が違います")
+    R = {n: gather(sets, n) for n in sets[0]["rows"]}
+    P, base = lambda x: f"{x:+.1%}", R["base"]  # noqa: E731
+    by = lambda t: t.groupby("k")["after_tax"].mean()  # noqa: E731
+    L = [f"期間 {sets[0]['start']}〜{sets[0]['last']}、特徴量 {sets[0]['cols']}本、種の組 {len(sets)} × ずらし {len(OFFS)}、特定口座・税引後・往復0.1%", "",
+         "| 形 | 上位25の5日の騰落（A） | 25銘柄の口座（B） | 5銘柄（案6は10銘柄）の口座 | 最大下落 平均・最悪 | 1年の買い付け | 注文する晩・件数（1週間） |", "|---|---|---|---|---|---|---|"]
+    for n, q in R.items():
+        f = q["five"]
+        L.append(f"| {NAMES[n]} | {np.nanmean([x.mean() for x in q['top']]):+.3%} | {P(q['wide']['after_tax'].mean())} | {P(f['after_tax'].mean())}（組ごと {P(by(f).min())}〜{P(by(f).max())}） | "
+                 f"{f['dd'].mean():.0%}・{f['dd'].min():.0%} | {f['turnover'].mean():.0f}倍 | {f['nights'].mean():.1f}晩・{f['orders'].mean():.1f}件 |")
+    L += ["", f"何も変えない比べ（7組の平均どうしの差の標準偏差）: 5銘柄 {100 * luck(by(base['five'])):.2f}pt、25銘柄 {100 * luck(by(base['wide'])):.2f}pt", "",
+          f"| 元の形との差 | A（t） | A 前半（〜{split - 1}）・後半 | B 税引後 | B 月ごとの差の t | B 前半・後半（年） | 5銘柄の口座 | 最大下落 |", "|---|---|---|---|---|---|---|---|"]
+    for n in R:
+        if n != "base":
+            c = compare(base, R[n], split)
+            L.append(f"| {NAMES[n]} | {c['top']:+.3%}（{c['t']:+.2f}） | {c['first']:+.3%}・{c['second']:+.3%} | {100 * c['wide']:+.1f}pt | {c['wide_t']:+.2f} | {100 * c['wide_first']:+.1f}・{100 * c['wide_second']:+.1f}pt | "
+                     f"{100 * c['five']:+.1f}pt | {100 * c['five_dd']:+.1f}pt |")
+    return "\n".join(L)
+
+
+def main(argv=None) -> int:
+    import argparse
+
+    from kabuscout.config import load_config
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    p = argparse.ArgumentParser()
+    p.add_argument("cmd", choices=["seed", "table"])
+    p.add_argument("--set", type=int, default=0, dest="k")
+    p.add_argument("--out", default="out")
+    p.add_argument("--start", default="2012-01-04")
+    p.add_argument("--end", default=DESIGN_END)
+    p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
+    p.add_argument("--no-events", action="store_true")
+    a = p.parse_args(argv)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if a.cmd == "table":
+        print("=====168=====\n" + table([json.loads(f.read_text()) for f in sorted(out.rglob("v2_*.json"))]) + "\n=====168=====")
+        return 0
+    cfg = load_config()
+    if a.data:
+        cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
+    (out / f"v2_{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, a.end, not a.no_events), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

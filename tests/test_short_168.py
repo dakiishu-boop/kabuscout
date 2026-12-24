@@ -135,3 +135,55 @@ def test_accounts_give_the_same_rows_in_parallel():
     a = V.accounts(m, [score, -score], elig, V.OLD, "2010-02-01", "2030-01-01", ew, workers=1)
     b = V.accounts(m, [score, -score], elig, V.OLD, "2010-02-01", "2030-01-01", ew, workers=2)
     assert len(a) == 10 and a["after_tax"].tolist() == b["after_tax"].tolist() and a[["k", "offset"]].values.tolist() == b[["k", "offset"]].values.tolist()
+
+
+def test_residual_features_remove_the_sector_move_and_use_only_the_past():
+    m = _market(T=300, N=60)[2]
+    rng = np.random.default_rng(1)
+    m.sector = np.array([str(j % 6) for j in range(60)])
+    keep = rng.random((300, 60)) < 0.9
+    ii, jj = (x.astype("int32") for x in np.nonzero(keep))
+    names = ["vol60", "beta120", "turn_log"]
+    d = dict(X=rng.random((len(ii), 3)).astype("float32"), names=names, ii=ii, jj=jj, elig=rng.random(len(ii)) < 0.5)
+    a = V.residual_features(d, m)
+    assert a.shape == (len(ii), 4) and np.isfinite(a[ii >= 20]).mean() > 0.99 and np.nanmin(a) > 0 and np.nanmax(a) <= 1
+    move = np.where(np.arange(60) % 6 == 2, 0.3, 0.0)                             # 200日目に、業種2だけがそろって 30% 上がる
+    up = replace(m, c=m.c * np.exp(np.where(np.arange(300)[:, None] >= 200, move, 0.0)))
+    b = V.residual_features(d, up)
+    t = ii == 200
+    np.testing.assert_allclose(a[t][:, :3], b[t][:, :3], atol=0.12)               # 銘柄だけの残りは、ほとんど変わらない（両端を切る分だけ動く）
+    assert b[t & (jj % 6 == 2)][:, 3].min() > 0.8                                 # 業種の騰落は、その業種が一番上になる
+    np.testing.assert_array_equal(a[ii < 200], b[ii < 200])                       # 先の値段が変わっても、前の日の値は変わらない
+    e = V.add_features(d, V.RESID, a)
+    assert e["names"] == names + V.RESID and e["X"].shape[1] == 7 and d["X"].shape[1] == 3
+
+
+def test_one_set_and_table_run_end_to_end(monkeypatch, tmp_path):
+    """作り物の表で、組1つの計算 → JSON → まとめの表まで通す。強い手がかりを1本入れ、どの案の口座も動くことと、表に全部の案が並ぶことを見る。"""
+    import json
+    T, N = 780, 140
+    m = _market(T=T, N=N)[2]
+    rng = np.random.default_rng(3)
+    ii, jj = (x.ravel().astype("int32") for x in np.indices((T, N)))
+    names = ["vol60", "beta120", "turn_log", "x", "earn_surprise"]
+    X = rng.random((len(ii), 5)).astype("float32")
+    d = dict(X=X, names=names, ii=ii, jj=jj, elig=np.ones(len(ii), bool), fixes=[])
+    for hz in (5, 20):
+        r = 0.02 * (X[:, 3] - 0.5) + rng.normal(0, 0.02, len(ii))
+        d[f"r{hz}"] = r.astype("float32")
+        d[f"y{hz}"] = pd.Series(r).groupby(ii).rank(pct=True).to_numpy("float32")
+    monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
+    monkeypatch.setattr(V, "forest", V.line)                                     # 速くするため（木の集まりは上のテストで見た）
+    sets = [V.one_set({}, k, "2012-03-01", "2012-12-20", workers=1) for k in (0, 1)]
+    assert sets[0]["cols"] == 4                                                  # earn_surprise は使わない
+    for s in sets:
+        (tmp_path / f"v2_{s['k']}.json").write_text(json.dumps(s, ensure_ascii=False))
+    back = [json.loads(f.read_text()) for f in sorted(tmp_path.glob("v2_*.json"))]
+    txt = V.table(back, split=2013)
+    assert all(f"| {V.NAMES[n]} | " in txt for n in V.NAMES) and "何も変えない比べ" in txt
+    a = V.gather(back, "base")
+    assert len(a["top"]) == 2 and len(a["five"]) == 10 and np.nanmean(a["top"][0]) > 0.004
+    assert V.main(["table", "--out", str(tmp_path)]) == 0
+    monkeypatch.setattr(m, "cal", m.cal + pd.DateOffset(years=9))
+    with pytest.raises(RuntimeError, match="2019年以降"):                          # 設計の期間の計算に、後の株価が混じっていたら止まる
+        V.one_set({}, 0, "2012-01-04", "2018-12-31", workers=1)

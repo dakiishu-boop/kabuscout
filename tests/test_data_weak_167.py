@@ -54,13 +54,15 @@ def test_check_dividend():
 
 def test_dividend_rows_and_list():
     idx = pd.to_datetime(["2026-03-30", "2026-08-28", "2026-09-29", "2026-11-27"])
-    div = pd.DataFrame({"8766": [7.5, np.nan, 122.5, np.nan], "8011": [np.nan, 76, np.nan, np.nan], "4616": [np.nan, np.nan, np.nan, 150]}, index=idx)
+    div = pd.DataFrame({"8766": [7.5, np.nan, 122.5, np.nan], "8011": [23.33, 76, np.nan, np.nan], "4616": [np.nan, np.nan, np.nan, 150]}, index=idx)
     sp = pd.DataFrame({"8766": [np.nan, 15, np.nan], "8011": [3, np.nan, np.nan], "4616": [np.nan, np.nan, 3]}, index=pd.to_datetime(["2026-08-28", "2026-09-29", "2026-11-27"]))
     r = W.dividend_rows(div, sp, W.disclosed(None, _facts()))
     got = {(a.code, f"{a.ex:%m-%d}"): (a.status, round(a.right, 2)) for a in r.itertuples()}
     assert got == {("8766", "03-30"): ("正しい", 7.5), ("8766", "09-29"): ("誤り", 8.17), ("8011", "08-28"): ("誤り", 25.33), ("4616", "11-27"): ("誤り", 50.0)}
     rule = [("8766", pd.Timestamp("2026-09-29"), 122.5, 8.1667), ("8766", pd.Timestamp("2026-03-30"), 7.5, 1.0), ("9999", pd.Timestamp("2015-09-28"), 30, 10)]
     o = W.build_list(r, rule, W.price_steps(pd.DataFrame(), pd.DataFrame()))
+    assert r["note"].eq("").all() and r.set_index("code").loc[["8011"], "later"].all()       # 分割の後の開示でも、前後の配当に近い方へ直す
+    assert "株式分割前の株式数を基準" in o[o["銘柄"] == "4616"]["根拠"].iloc[0]
     assert o["扱いの案"].value_counts().to_dict() == {"直す": 4, "直さない": 1}
     assert "見本の決まり" in o[(o["銘柄"] == "8766") & (o["扱いの案"] == "直す")]["根拠"].iloc[0]
 
@@ -96,12 +98,46 @@ def test_with_now_drops_rows_that_no_strategy_picks():
 
 
 def test_merge_keeps_the_fixable_price_and_reads_the_log():
-    ours = pd.DataFrame([["株価", "8227", "2026-02-18", 11040, 3713, 2.97, "分割", "直す"], ["配当", "0123", "2026-09-29", 10, 5, 2, "開示", "直す"]], columns=W.COLS)
+    ours = pd.DataFrame([["株価", "8227", "2026-02-18", 11040, 3713, 2.97, "", "分割", "直す"], ["配当", "0123", "2026-09-29", 10, 5, 2, "", "開示", "直す"]], columns=W.COLS)
     log = "\n".join(f"2026-12-28T13:40:00.1234567Z {x}" for x in ["前", "#####CSV", *ours.to_csv(index=False).strip().split("\n"), "#####END"])
     got = W.from_log(log)
     assert got["銘柄"].tolist() == ["8227", "0123"]
-    steps = pd.DataFrame({"銘柄": ["8227", "9201", "2323"], "段差の日": ["2026-02-18", "2010-01-12", "2005-09-01"], "前の終値": [1.0, 2, 3], "段差の日の終値": [3.0, 1, 30],
-                          "比": [3, 0.3, 10], "近くの分割の記録": [None, None, "x"], "本物とみたもの(推測)": [None, "日本航空", None]})
-    m = W.merge(got, steps)
-    assert len(m) == 4 and (m["銘柄"] == "8227").sum() == 1
-    assert m.set_index("銘柄").loc["9201", "扱いの案"].startswith("残す") and m.set_index("銘柄").loc["2323", "扱いの案"].startswith("またぐ行")
+    steps = pd.DataFrame({"銘柄": ["8227", "9201", "2323", "1783"], "段差の日": ["2026-02-18", "2010-01-13", "2005-09-01", "2008-07-01"], "前の終値": [1.0, 2, 3, 8],
+                          "段差の日の終値": [3.0, 1, 30, 67], "比": [3, 0.3, 10, 8.4], "近くの分割の記録": [None, None, "x", None], "本物とみたもの(推測)": [None, "日本航空", None, None]})
+    left = pd.DataFrame({"code": ["9201", "2323", "1783", "7777"], "d0": "2000-01-04", "d1": ["2010-01-13", "2005-09-01", "2008-07-01", "2026-12-25"],
+                         "c0": [2, 3, 8, 10], "c1": [1, 30, 67, 40], "r": [0.3, 10, 8.4, 4.0], "left": [True, True, False, True]})
+    m = W.merge(got, steps, left)
+    assert len(m) == 6 and (m["銘柄"] == "8227").sum() == 1 and list(m.columns) == W.COLS
+    how = m.set_index("銘柄")["扱いの案"]
+    assert how["9201"].startswith("残す") and how["2323"].startswith("またぐ行") and how["1783"] == "掃除で消える" and how["7777"].startswith("またぐ行")
+
+
+def _one(x, dps, ratio, others, disc="2026-11-10", kind="実績"):
+    idx = pd.to_datetime(["2025-09-29", "2026-03-30", "2026-09-29"])
+    div = pd.DataFrame({"1": [*others, x]}, index=idx)
+    sp = pd.DataFrame({"1": [float(ratio)]}, index=[idx[2]])
+    d = pd.DataFrame([dict(code="1", rec=pd.Timestamp("2026-09-30"), dps=dps, disc=pd.Timestamp(disc), kind=kind)])
+    r = W.dividend_rows(div, sp, d)
+    return W.build_list(r, [], W.price_steps(pd.DataFrame(), pd.DataFrame()))["扱いの案"].tolist(), r["note"].iloc[0]
+
+
+def test_restated_disclosure_is_not_fixed():
+    how, note = _one(12, 12, 5, [11, 12])                       # 正しい12円・開示も12円（分割後の単位）・5分割
+    assert how == ["迷う"] and "前後の配当に近い" in note
+    assert _one(60, 60, 5, [11, 12])[0] == ["直す"]              # 本当に分割前の単位のまま
+    assert _one(60, 60, 5, [3, 2])[0] == ["迷う"]                # 直しても前後から離れている
+    assert _one(60, 60, 5, [np.nan, np.nan])[1].startswith("前後の配当が無く")
+    assert _one(50, 50, 2, [25, 50])[0] == ["迷う"]              # どちらとも言えない2分割
+    assert _one(12, 12, 5, [11, 12], disc="2026-09-01")[0] == ["直す"]          # 実績が分割の前に出ていれば、書き直しは無い
+    assert _one(12, 12, 5, [11, 12], disc="2026-09-01", kind="予想")[0] == ["迷う"]
+
+
+def test_after_clean():
+    from kabuscout.data import clean_panel
+    idx = pd.bdate_range("2026-01-05", periods=40)
+    spike, step = np.full(40, 100.0), np.where(np.arange(40) < 20, 100.0, 1000.0)
+    spike[20] = 1000.0
+    raw = pd.DataFrame({"1": spike, "2": step}, index=idx)
+    r = W.after_clean(raw, clean_panel({"close": raw})["close"])
+    assert r[r["code"] == "2"]["left"].tolist() == [True]
+    assert not r[r["code"] == "1"]["left"].any() and len(r) == 3

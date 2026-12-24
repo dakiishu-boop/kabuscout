@@ -369,6 +369,14 @@ def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_
             r["rows"] = [{**x, "after_tax": x["after_tax"] + 0.05} for x in r["rows"]]
             r["month"] = [(k, v + 0.004 + 0.001 * (q % 2)) for q, (k, v) in enumerate(r["month"])]
     assert "過去の計算では版2 の方が強い" in V.ref_table([back], 0.02) and "強くなったとは言えない" in V.ref_table([back], 0.06)
+    more = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=V.WIDE), workers=1, also=("c5",))              # 段2: 案5 だけの形を並べる
+    assert [r["way"] for r in more["rows"] if r["side"] == "案5 だけ"] == ["そのまま", "25銘柄"] and len(more["rows"]) == 2 * 13 + 2
+    old = lambda x: [r["rows"] for r in x["rows"] if r["side"] != "案5 だけ" and (r["side"], r["way"]) != ("元の形", "25銘柄")]     # 並べても、元の形と版2 の数字は変わらない（WIDE は、このテストの途中で変えた）  # noqa: E731
+    np.testing.assert_equal(old(more), old(got))
+    two = V.ref_table([json.loads(json.dumps(more, ensure_ascii=False))], 0.02)
+    assert two.count("案5 だけ") == 3 and two.count("→ 25銘柄の口座（物差し B）") == 2 and "| 案5 だけ（25銘柄の口座） |" in two
+    with pytest.raises(RuntimeError, match="2019年以降は"):
+        V.ref_set({}, [0], "2019-01-04", "2019-12-30", also=("c5",))
     with pytest.raises(SystemExit, match="元の形のまま"):         # 版2 を固定する前は、2019年以降を計算できない
         monkeypatch.setattr(V, "V2", V.Form())
         V.main(["ref", "--set", "0", "--out", str(tmp_path)])

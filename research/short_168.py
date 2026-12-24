@@ -50,6 +50,7 @@ NIGHT_WIDE = replace(WIDE, every=1, keep=125, refill=True)
 CALM, CALM_WIDE = replace(NIGHT, swap=1), replace(NIGHT_WIDE, swap=5)       # §169 の案B: 毎晩見直すが、1晩に売るのは1銘柄まで（25銘柄の口座は5銘柄まで）
 SLOW = rule(S.FINAL.rule)                                                   # ゆっくり持つ AI（§167 の最終版）の口座
 SLOW_N1 = replace(SLOW, depth=60)                                           # N1: 上位60の中から、短期の点数の高い順に買う（order に短期の点数を渡す）
+LOW, LOW_WIDE = replace(OLD, small=0.002), replace(WIDE, small=0.002)       # 案5 の口座: 売買代金1億円未満の銘柄は、往復のコストを 0.2% 上乗せする
 DROP = ("earn_surprise",)                                                   # 凍結した形で抜いた特徴量（晩には正しく見えない）
 
 
@@ -463,8 +464,9 @@ def table(sets: list[dict], split: int = 2014) -> str:
 
 
 # ---------------------------------------------------------------- 参考の計算（2019年以降。版2 を固定して commit した後に1回だけ）
-V2 = Form()                                       # 段1・段2 で通った案を入れて固定する
+V2 = Form(label="res", low=True, five=replace(NIGHT, small=0.002), wide=replace(NIGHT_WIDE, small=0.002))      # 案1＋案5＋案7 を組んだ形（候補。段1・2005〜2007年・段2 を通ったら固定する）
 REF_START = B.START
+ALSO = {"c5": ("案5 だけ", Form(low=True, five=LOW, wide=LOW_WIDE))}                    # 段2 でだけ並べる形（2019年以降は計算しない）
 MISS = "5晩に1晩は注文しない"                      # 手で注文する人が、見られない晩。その晩は売りも買いも出さず、次に見る晩まで待つ
 WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
 LATE = "売れた代金を使えるのが次の晩から"
@@ -476,30 +478,35 @@ def missed(score: np.ndarray, k: int, share: float = 0.2) -> np.ndarray:
     return np.where(np.random.default_rng(1680 + k).random(len(score))[:, None] < share, np.nan, score)
 
 
-def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | None = None, workers: int = 4) -> dict:
-    """元の形と版2 を、同じデータ・同じ種の組で並べて計算する。監査（遅れ・コスト・株価の誤り・元手）は両方に同じように当てる。"""
+def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | None = None, workers: int = 4, also=()) -> dict:
+    """元の形と版2 を、同じデータ・同じ種の組で並べて計算する。監査（遅れ・コスト・株価の誤り・元手）は両方に同じように当てる。
+    also（段2 だけ）: 並べて見る形の名前（ALSO）。そのままの口座と25銘柄の口座だけを計算する。"""
+    if also and pd.Timestamp(end) > pd.Timestamp(DESIGN_END):
+        raise RuntimeError("2019年以降は、元の形と版2 だけを計算する")
     from research import short_167_audit as A
     f = f or V2
     d, m = S.build(cfg, horizons=sorted({H, *f.horizons}), end=end, events=events, fund=False)
     cols, y0, y1 = [c for c in d["names"] if c not in DROP], pd.Timestamp(start).year, pd.Timestamp(end).year
-    d2 = widen(d, m, f.horizons) if f.low else d
-    side = {"元の形": (S.elig_wide(d, m), form_scores(d, m, Form(), ks, y0, y1, cols), OLD, WIDE),
-            "版2": (S.elig_wide(d2, m), form_scores(d2, m, f, ks, y0, y1, cols), f.five, f.wide)}
+    use = {"元の形": Form(five=OLD, wide=WIDE), "版2": f, **dict(ALSO[n] for n in also)}
+    d2 = widen(d, m, f.horizons) if any(g.low for g in use.values()) else d
+    side = {n: (q, S.elig_wide(q, m), form_scores(q, m, g, ks, y0, y1, cols), g.five, g.wide) for n, g in use.items() for q in [d2 if g.low else d]}
     op, cl = A.moves(m)
     with np.errstate(invalid="ignore"):
         odd, stuck = (np.abs(op) > A.OVER) | (np.abs(cl) > A.OVER), np.abs(op) >= A.STUCK
     calm, free = ~A.soon(odd), replace(m, can=m.can & ~stuck)
-    ew = S.ew_monthly(m, side["元の形"][0], start, end)
+    ew = S.ew_monthly(m, side["元の形"][1], start, end)
     keep = lambda t: t[[c for c in t.columns if c not in ("k", "month")]].astype(float).round(5).to_dict("records")  # noqa: E731
     out = dict(ks=list(ks), start=start, end=end, last=str(m.cal[-1].date()), cols=len(cols), form=repr(f), rows=[], edge=[], ew=S._ser(ew))
-    for name, (el, scs, five, wide) in side.items():
+    for name, (q, el, scs, five, wide) in side.items():
         top5 = S.top_by_turnover(m, el, 500)
         for k, sc in zip(ks, scs):
-            out["edge"].append(dict(side=name, k=int(k), day=[[str(t.date()), round(float(x), 6)] for t, x in edge_daily(d2 if name == "版2" else d, m, sc, el, start, end).dropna().items()]))
+            out["edge"].append(dict(side=name, k=int(k), day=[[str(t.date()), round(float(x), 6)] for t, x in edge_daily(q, m, sc, el, start, end).dropna().items()]))
             late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
             ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), MISS: (m, missed(sc, int(k)), el, five), LATE: (m, sc, el, replace(five, late=True)), WARN: (free, sc, el & calm, five),
                     **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003, 0.005)},
                     "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
+            if name not in ("元の形", "版2"):
+                ways = {w: ways[w] for w in ("そのまま", "25銘柄")}
             for way, (mk, sq, eq, r) in ways.items():
                 t = accounts(mk, [sq], eq, r, start, end, ew, workers)
                 out["rows"].append(dict(side=name, way=way, k=int(k), rows=keep(t), month=S._ser(month_mean(t))))
@@ -524,7 +531,8 @@ def ref_table(parts: list[dict], line: float) -> str:
     L = [f"期間 {parts[0]['start']}〜{parts[0]['end']}、特徴量 {parts[0]['cols']}本、種の組 {n} × ずらし {len(OFFS)}、元手100万円、往復0.1%", f"版2 の形: {parts[0]['form']}", "",
          "| 比べるもの | NISA | 特定口座・税引後 | 最大下落 平均・最悪 | 1年の買い付け | 注文（1週間） |", "|---|---|---|---|---|---|"]
     L += [f"| {n_} | {P(v['cagr'])} | {P(v['taxed'])} | {v['dd']:.0%} | — | — |" for n_, v in ix.items()]
-    for a, b in (("元の形", "そのまま"), ("版2", "そのまま"), ("元の形", "25銘柄"), ("版2", "25銘柄")):
+    more = [a for a in dict.fromkeys(r["side"] for r in R) if a not in ("元の形", "版2")]      # 段2 でだけ並べる形
+    for a, b in ((a, b) for b in ("そのまま", "25銘柄") for a in ("元の形", "版2", *more)):
         t = T[a, b]
         by = t.groupby("k")["after_tax"].mean()
         L.append(f"| {a}{'（25銘柄の口座）' if b == '25銘柄' else ''} | — | {P(t['after_tax'].mean())}（組ごと {P(by.min())}〜{P(by.max())}） | {t['dd'].mean():.0%}・{t['dd'].min():.0%} | {t['turnover'].mean():.0f}倍 | {t['nights'].mean():.1f}晩・{t['orders'].mean():.1f}件 |")
@@ -533,6 +541,8 @@ def ref_table(parts: list[dict], line: float) -> str:
     gap, t_, deep = float(x["after_tax"].mean() - y["after_tax"].mean()), S.nw_t(q), float(x["dd"].mean() - y["dd"].mean())
     say = "マイナスなので、使わない" if gap < 0 else "過去の計算では版2 の方が強い（本当の判定は前向き）" if gap >= line and t_ >= 1.0 and deep >= -0.03 else "強くなったとは言えない"
     L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
+          *(f"→ 25銘柄の口座（物差し B）: {a} − 元の形 = 税引後 {100 * (T[a, '25銘柄']['after_tax'].mean() - T['元の形', '25銘柄']['after_tax'].mean()):+.1f}pt、"
+            f"月ごとの差の t = {S.nw_t((M[a, '25銘柄'] - M['元の形', '25銘柄']).dropna().iloc[1:]):+.2f}" for a in ("版2", *more)),
           f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}",
           f"→ 最悪の年（{n}組 × {len(OFFS)}通りの中で一番悪いもの、税の前）: 元の形 {P(y['worst'].min())}・版2 {P(x['worst'].min())}"]
     day = lambda q: pd.Series([v for _, v in q], index=pd.DatetimeIndex([t for t, _ in q]), dtype=float)  # noqa: E731
@@ -574,6 +584,7 @@ def main(argv=None) -> int:
     p.add_argument("--end", default=DESIGN_END)
     p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
     p.add_argument("--no-events", action="store_true")
+    p.add_argument("--also", nargs="*", default=[], choices=list(ALSO), help="段2 でだけ並べる形")
     a = p.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -589,7 +600,7 @@ def main(argv=None) -> int:
     if a.cmd == "ref":
         if V2 == Form():
             raise SystemExit("版2 の形（V2）が、まだ元の形のままです")
-        (out / f"ref_{'_'.join(map(str, a.k))}.json").write_text(json.dumps(ref_set(cfg, a.k, a.start, a.end, not a.no_events), ensure_ascii=False))
+        (out / f"ref_{'_'.join(map(str, a.k))}.json").write_text(json.dumps(ref_set(cfg, a.k, a.start, a.end, not a.no_events, also=a.also), ensure_ascii=False))
         return 0
     a.k = a.k[0]
     (out / f"v2_{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, a.end, not a.no_events), ensure_ascii=False))

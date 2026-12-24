@@ -250,3 +250,33 @@ def test_wider_universe_adds_only_small_stocks():
     m2 = replace(m, fac=m.fac * 1e-9)                        # 株価が100円に届かない銘柄は入らない
     with pytest.raises(RuntimeError):
         V.widen(d, m2, (5,))
+
+
+def test_reference_run_puts_both_forms_through_the_same_audits(monkeypatch, tmp_path):
+    """参考の計算: 元の形と版2 を同じ監査に通し、決めた線で文を選ぶ。版2 が元の形と同じなら、差は 0。"""
+    import json
+    d, m = _table(N=60)
+    d = {**d, "names": ["vol60", "beta120", "turn_log", "earn_surprise"]}         # 抜く特徴量が、手がかりそのもの → 元の形は当たらない
+    monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
+    cal = m.cal[(m.cal >= "2012-03-01") & (m.cal <= "2012-12-20")]
+    flat = pd.Series(np.linspace(1, 1.1, len(cal)), index=cal)
+    monkeypatch.setattr(S, "indices", lambda cfg, c: {"S&P500（円建て・配当込み）": flat, "TOPIX（1306、配当込み）": flat})
+    small = replace(V.OLD, n=3, keep=15, depth=12)
+    monkeypatch.setattr(V, "OLD", small)
+    got = V.ref_set({}, [0], "2012-03-01", "2012-12-20", f=V.Form(five=small, wide=replace(V.WIDE, n=10, keep=20, depth=20)), workers=1)
+    monkeypatch.setattr(V, "WIDE", replace(V.WIDE, n=10, keep=20, depth=20))
+    back = json.loads(json.dumps(got, ensure_ascii=False))
+    assert {r["way"] for r in back["rows"]} >= set(V.AUDITS) and len(back["rows"]) == 2 * 10 and back["cols"] == 3
+    row = lambda side, way: next(r["rows"] for r in back["rows"] if (r["side"], r["way"]) == (side, way))  # noqa: E731
+    assert row("元の形", "そのまま") == row("版2", "そのまま")
+    assert np.mean([x["after_tax"] for x in row("版2", "往復コスト 0%")]) > np.mean([x["after_tax"] for x in row("版2", "往復コスト 0.3%")])
+    txt = V.ref_table([back], 0.02)
+    assert "強くなったとは言えない" in txt and "| S&P500（円建て・配当込み） |" in txt and all(f"| {w} | " in txt for w in V.AUDITS)
+    for r in back["rows"]:                                    # 版2 を良くすると、文が変わる
+        if r["side"] == "版2":
+            r["rows"] = [{**x, "after_tax": x["after_tax"] + 0.05} for x in r["rows"]]
+            r["month"] = [(k, v + 0.004 + 0.001 * (q % 2)) for q, (k, v) in enumerate(r["month"])]
+    assert "過去の計算では版2 の方が強い" in V.ref_table([back], 0.02) and "強くなったとは言えない" in V.ref_table([back], 0.06)
+    with pytest.raises(SystemExit, match="元の形のまま"):         # 版2 を固定する前は、2019年以降を計算できない
+        monkeypatch.setattr(V, "V2", V.Form())
+        V.main(["ref", "--set", "0", "--out", str(tmp_path)])

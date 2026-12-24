@@ -434,14 +434,89 @@ def table(sets: list[dict], split: int = 2014) -> str:
     return "\n".join(L)
 
 
+# ---------------------------------------------------------------- 参考の計算（2019年以降。版2 を固定して commit した後に1回だけ）
+V2 = Form()                                       # 段1・段2 で通った案を入れて固定する
+REF_START = B.START
+WARN = "起こりえない動きを除き、張り付いた寄付では売買しない"
+AUDITS = ("1営業日遅れ", "往復コスト 0%", "往復コスト 0.2%", "往復コスト 0.3%", WARN, "売買代金の上位500だけ", "元手30万円", "元手300万円")
+
+
+def ref_set(cfg: dict, ks, start: str, end: str, events: bool = True, f: Form | None = None, workers: int = 4) -> dict:
+    """元の形と版2 を、同じデータ・同じ種の組で並べて計算する。監査（遅れ・コスト・株価の誤り・元手）は両方に同じように当てる。"""
+    from research import short_167_audit as A
+    f = f or V2
+    d, m = S.build(cfg, horizons=sorted({H, *f.horizons}), end=end, events=events, fund=False)
+    cols, y0, y1 = [c for c in d["names"] if c not in DROP], pd.Timestamp(start).year, pd.Timestamp(end).year
+    d2 = widen(d, m, f.horizons) if f.low else d
+    side = {"元の形": (S.elig_wide(d, m), form_scores(d, m, Form(), ks, y0, y1, cols), OLD, WIDE),
+            "版2": (S.elig_wide(d2, m), form_scores(d2, m, f, ks, y0, y1, cols), f.five, f.wide)}
+    op, cl = A.moves(m)
+    with np.errstate(invalid="ignore"):
+        odd, stuck = (np.abs(op) > A.OVER) | (np.abs(cl) > A.OVER), np.abs(op) >= A.STUCK
+    calm, free = ~A.soon(odd), replace(m, can=m.can & ~stuck)
+    ew = S.ew_monthly(m, side["元の形"][0], start, end)
+    keep = lambda t: t[[c for c in t.columns if c not in ("k", "month")]].astype(float).round(5).to_dict("records")  # noqa: E731
+    out = dict(ks=list(ks), start=start, end=end, last=str(m.cal[-1].date()), cols=len(cols), form=repr(f), rows=[], ew=S._ser(ew))
+    for name, (el, scs, five, wide) in side.items():
+        top5 = S.top_by_turnover(m, el, 500)
+        for k, sc in zip(ks, scs):
+            late = np.vstack([np.full((1, sc.shape[1]), np.nan, sc.dtype), sc[:-1]])
+            ways = {"そのまま": (m, sc, el, five), "25銘柄": (m, sc, el, wide), "1営業日遅れ": (m, late, el, five), WARN: (free, sc, el & calm, five),
+                    **{f"往復コスト {c:.1%}".replace("0.0%", "0%"): (m, sc, el, replace(five, cost=c)) for c in (0.0, 0.002, 0.003)},
+                    "売買代金の上位500だけ": (m, np.where(top5 | ~el, sc, np.nan), top5, five), "元手30万円": (m, sc, el, replace(five, capital=300_000)), "元手300万円": (m, sc, el, replace(five, capital=3_000_000))}
+            for way, (mk, sq, eq, r) in ways.items():
+                t = accounts(mk, [sq], eq, r, start, end, ew, workers)
+                out["rows"].append(dict(side=name, way=way, k=int(k), rows=keep(t), month=S._ser(month_mean(t))))
+            log.info("組%d %s: 税引後 %.1f%%", k, name, 100 * np.mean([x["after_tax"] for x in out["rows"][-len(ways)]["rows"]]))
+    if 0 in ks:
+        ix = S.indices(cfg, m.cal[(m.cal >= start) & (m.cal <= end)])
+        out["index"] = {n: dict(cagr=S.cagr(v), taxed=B.taxed_once(v), dd=float((v / v.cummax() - 1).min()), month=S._ser(S.monthly(v))) for n, v in ix.items()}
+    return out
+
+
+def ref_table(parts: list[dict], line: float) -> str:
+    """line: 「過去の計算では版2 の方が強い」と書く、税引後の年率の差（JOURNAL §168 の L）。"""
+    if len({(p["start"], p["end"], p["last"], p["cols"], p["form"]) for p in parts}) != 1:
+        raise ValueError("組によって、期間か形が違います")
+    R = [r for p in parts for r in p["rows"]]
+    ser = lambda q: pd.Series({pd.Period(k[:7], "M"): v for k, v in q})  # noqa: E731
+    T = {(a, b): pd.concat([pd.DataFrame(r["rows"]).assign(k=r["k"]) for r in R if (r["side"], r["way"]) == (a, b)]) for a, b in {(r["side"], r["way"]) for r in R}}
+    M = {q: pd.concat([ser(r["month"]) for r in R if (r["side"], r["way"]) == q], axis=1).mean(axis=1) for q in T}
+    ix = next(p["index"] for p in parts if "index" in p)
+    sp = next(v for n, v in ix.items() if n.startswith("S&P500"))
+    P, n = lambda x: f"{x:+.1%}", T["版2", "そのまま"]["k"].nunique()  # noqa: E731
+    L = [f"期間 {parts[0]['start']}〜{parts[0]['end']}、特徴量 {parts[0]['cols']}本、種の組 {n} × ずらし {len(OFFS)}、元手100万円、往復0.1%", f"版2 の形: {parts[0]['form']}", "",
+         "| 比べるもの | NISA | 特定口座・税引後 | 最大下落 平均・最悪 | 1年の買い付け | 注文（1週間） |", "|---|---|---|---|---|---|"]
+    L += [f"| {n_} | {P(v['cagr'])} | {P(v['taxed'])} | {v['dd']:.0%} | — | — |" for n_, v in ix.items()]
+    for a, b in (("元の形", "そのまま"), ("版2", "そのまま"), ("元の形", "25銘柄"), ("版2", "25銘柄")):
+        t = T[a, b]
+        by = t.groupby("k")["after_tax"].mean()
+        L.append(f"| {a}{'（25銘柄の口座）' if b == '25銘柄' else ''} | — | {P(t['after_tax'].mean())}（組ごと {P(by.min())}〜{P(by.max())}） | {t['dd'].mean():.0%}・{t['dd'].min():.0%} | {t['turnover'].mean():.0f}倍 | {t['nights'].mean():.1f}晩・{t['orders'].mean():.1f}件 |")
+    q = (M["版2", "そのまま"] - M["元の形", "そのまま"]).dropna().iloc[1:]
+    x, y = T["版2", "そのまま"], T["元の形", "そのまま"]
+    gap, t_, deep = float(x["after_tax"].mean() - y["after_tax"].mean()), S.nw_t(q), float(x["dd"].mean() - y["dd"].mean())
+    say = "マイナスなので、使わない" if gap < 0 else "過去の計算では版2 の方が強い（本当の判定は前向き）" if gap >= line and t_ >= 1.0 and deep >= -0.03 else "強くなったとは言えない"
+    L += ["", f"→ 読み方: 版2 − 元の形 = 税引後 {100 * gap:+.1f}pt（線 L = {100 * line:.1f}pt）、月ごとの差の t = {t_:+.2f}（線 1.0）、最大下落の平均の差 {100 * deep:+.1f}pt（線 −3pt）。**{say}**",
+          f"→ 版2 と S&P500: 税引後 {P(x['after_tax'].mean())} 対 特定口座 {P(sp['taxed'])}・NISA {P(sp['cagr'])}", "",
+          "| 監査 | 元の形 | 版2 | 差 | 版2 の最大下落 平均・最悪 |", "|---|---|---|---|---|"]
+    for w in AUDITS:
+        a, b = T["元の形", w], T["版2", w]
+        L.append(f"| {w} | {P(a['after_tax'].mean())} | {P(b['after_tax'].mean())} | {100 * (b['after_tax'].mean() - a['after_tax'].mean()):+.1f}pt | {b['dd'].mean():.0%}・{b['dd'].min():.0%} |")
+    yr = lambda s: (1 + s).groupby(s.index.year).prod() - 1  # noqa: E731
+    Y = pd.DataFrame({"元の形": yr(M["元の形", "そのまま"]), "版2": yr(M["版2", "そのまま"]), "S&P500": yr(ser(sp["month"]))})
+    L += ["", "| 年（税の前） | " + " | ".join(Y.columns) + " |", "|---" * (len(Y.columns) + 1) + "|"] + [f"| {a} | " + " | ".join(P(v) for v in row) + " |" for a, row in zip(Y.index, Y.to_numpy())]
+    return "\n".join(L)
+
+
 def main(argv=None) -> int:
     import argparse
 
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["seed", "table"])
-    p.add_argument("--set", type=int, default=0, dest="k")
+    p.add_argument("cmd", choices=["seed", "table", "ref", "ref_table"])
+    p.add_argument("--set", type=int, nargs="*", default=[0], dest="k")
+    p.add_argument("--line", type=float, default=0.02, help="参考の計算の線 L（JOURNAL §168）")
     p.add_argument("--out", default="out")
     p.add_argument("--start", default="2012-01-04")
     p.add_argument("--end", default=DESIGN_END)
@@ -453,9 +528,18 @@ def main(argv=None) -> int:
     if a.cmd == "table":
         print("=====168=====\n" + table([json.loads(f.read_text()) for f in sorted(out.rglob("v2_*.json"))]) + "\n=====168=====")
         return 0
+    if a.cmd == "ref_table":
+        print("=====168REF=====\n" + ref_table([json.loads(f.read_text()) for f in sorted(out.rglob("ref_*.json"))], a.line) + "\n=====168REF=====")
+        return 0
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
+    if a.cmd == "ref":
+        if V2 == Form():
+            raise SystemExit("版2 の形（V2）が、まだ元の形のままです")
+        (out / f"ref_{'_'.join(map(str, a.k))}.json").write_text(json.dumps(ref_set(cfg, a.k, a.start, a.end, not a.no_events), ensure_ascii=False))
+        return 0
+    a.k = a.k[0]
     (out / f"v2_{a.k}.json").write_text(json.dumps(one_set(cfg, a.k, a.start, a.end, not a.no_events), ensure_ascii=False))
     return 0
 

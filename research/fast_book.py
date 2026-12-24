@@ -1,0 +1,173 @@
+"""§168 の版2（短期の AI × S株）の、毎晩の一覧と前向きの記録（ペーパー）。形は research/short_168.py の V2。
+
+  python research/fast_book.py due --book book                      # 今夜することがあるか（ワークフロー用）
+  python research/fast_book.py decide --out book --end 2026-12-25   # その晩の一覧を1つ書き出す
+  python research/fast_book.py report --book book --out out         # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す
+
+決まり（docs/JOURNAL.md §168）:
+- 一覧は毎晩1つ。決めた晩のものを後から書き換えない（1つの晩に1ファイル）。口座は、一覧と株価から毎回計算し直す。
+- 口座は、種の組ごとの7つと、人が使う「平均」（7組の日ごとの順位の平均）の8つ。一覧の無い晩は、注文を出さない晩として数える。
+- 夜に注文し、翌朝の寄付で約定する（S株の 14:00〜翌7:00 の注文）。空いた枠の買いは、売れた日の晩の一覧で決める。
+- 本番の口座・通知・キャッシュには触れない（読むだけ）。注文は出さない。
+"""
+from __future__ import annotations
+
+import logging
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from research import short_168 as V  # noqa: E402
+from research import slow_167 as S  # noqa: E402
+from research import slow_book as B  # noqa: E402
+
+log = logging.getLogger("fast_book")
+AVG = B.AVG
+COLS = [f"s{k}" for k in V.SETS] + [AVG]
+KEEP_ROWS = 200                                   # 一覧に残す深さ（買ってよい銘柄の中の順位）。持ち続ける幅（50位）より広く
+
+
+# ---------------------------------------------------------------- その晩の一覧
+def decide(cfg: dict, end: str | None = None, f: V.Form | None = None) -> tuple[pd.DataFrame, dict]:
+    """最後の日（株価が揃っている日）の引け後の一覧と、その情報。点数の作り方は short_168.ref_set の版2 と同じ。"""
+    f = f or V.V2
+    d, m = S.build(cfg, horizons=sorted({V.H, *f.horizons}), end=end, events=True, fund=False)
+    i, cols = B.last_full_day(m.seen), [c for c in d["names"] if c not in V.DROP]
+    q, day = V.widen(d, m, f.horizons) if f.low else d, m.cal[i]
+    raw = [x[i:i + 1].copy() for x in V.form_scores(q, m, f, list(V.SETS), day.year, day.year, cols)]
+    sc = {f"s{k}": x[0] for k, x in zip(V.SETS, raw)}
+    sc[AVG] = S.rank_mean(raw)[0]
+    elig, bad = S.elig_wide(q, m)[i], B.do_not_buy(cfg, day)
+    ok = elig & ~np.isin(m.codes, list(bad))
+    t = B.shortlist(sc, ok, m.codes, KEEP_ROWS)
+    at, nm = pd.Index(m.codes).get_indexer(t["code"]), B.names(cfg)
+    t.insert(1, "name", [nm.get(c, "") for c in t["code"]])
+    t.insert(2, "small", (~(m.turn20[i, at] >= V.SMALL)).astype(int))              # 売買代金1億円未満（コストを上乗せする）。株価と売買代金の数字は、公開の一覧に残さない
+    info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()), cols=len(cols),
+                skipped={c: w for c, w in bad.items() if c in set(m.codes[elig])}, form=repr(f))
+    return t, info
+
+
+# ---------------------------------------------------------------- 口座（一覧と株価から毎回計算し直す）
+def matrices(m: S.Mkt, lists: dict, col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """一覧を「日 × 銘柄」の点数・買ってよい印・売買代金（小さい銘柄かどうかだけが分かる仮の値）に直す。一覧の無い晩は点数が無いので、注文も出ない。"""
+    sc, ok, tv = np.full(m.c.shape, np.nan, "float32"), np.zeros(m.c.shape, bool), np.full(m.c.shape, np.nan)
+    at = pd.Index(m.codes)
+    for day, (t, _) in lists.items():
+        i, j = int(m.cal.searchsorted(day)), at.get_indexer(t["code"])
+        if i >= len(m.cal) or m.cal[i] != day:
+            raise ValueError(f"{day.date()} の一覧の日が、株価の暦にありません")
+        o = t[col].to_numpy()
+        k = (j >= 0) & (o >= 0)
+        sc[i, j[k]], ok[i, j[k]], tv[i, j[k]] = -o[k], t["elig"].to_numpy()[k] == 1, np.where(t["small"].to_numpy()[k] == 1, 0.0, 2 * V.SMALL)
+    return sc, ok, pd.DataFrame(tv).ffill().to_numpy()             # 持っているうちに一覧から外れた銘柄は、最後に載っていた晩の印のまま
+
+
+def replay(m: S.Mkt, lists: dict, col: str, rule: V.Rule | None = None) -> dict:
+    """最初の一覧の晩から最後の株価の日までの口座と、今夜の注文（最後の株価の日の一覧があるときだけ）。"""
+    x, n = B.add_days(m, 1), len(m.cal)
+    sc, ok, tv = matrices(x, lists, col)
+    res = V.simulate(replace(x, turn20=tv), sc, ok, rule or V.V2.five, str(min(lists).date()), str(x.cal[-1].date()))
+    tr, pos = res["trades"], res["open"]
+    real = lambda u, j: u / x.fac[n - 1, j]  # noqa: E731
+    return dict(eq=res["eq"].iloc[:-1], trades=tr[tr["i1"] < n],
+                sell=[(m.codes[t.j], real(t.u, t.j)) for t in tr[tr["i1"] == n].itertuples()], buy=[(m.codes[j], real(p[0], j)) for j, p in pos.items() if p[2] == n],
+                held={m.codes[j]: real(p[0], j) for j, p in pos.items() if p[2] < n} | {m.codes[t.j]: real(t.u, t.j) for t in tr[(tr["i1"] == n) & (tr["i0"] < n)].itertuples()})
+
+
+def due(lists, day: pd.Timestamp) -> str:
+    """その晩にすること: decide=一覧を作る / none=何もしない（休みの日と、もう一覧のある晩）。"""
+    from kabuscout.pipeline import is_trading_day
+    return "decide" if is_trading_day(day) and day not in lists else "none"
+
+
+def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG) -> list[str]:
+    """自分の口座で回す人のための一覧（ペーパーの口座と持ち高が違っていても使える）。px: その晩の終値。"""
+    ok = t[(t[col] >= 0) & (t["elig"] == 1)].sort_values(col).reset_index(drop=True)
+    keep = t[(t[col] >= 0) & (t[col] <= ok[col].iloc[min(r.keep, len(ok)) - 1])].sort_values(col)["code"]
+    one = r.capital / r.n
+    L = [f"**自分の口座で回すとき**（{r.n}銘柄。注文は翌朝 7:00 まで）",
+         "1. 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る。",
+         f"2. 空いている枠（{r.n} − 今持っている数。今夜売りに出した銘柄は、まだ持っている方に数える）の数だけ、候補の上から、まだ持っていないものを買う。{r.depth}位までに無ければ、その枠は休む。",
+         "3. 今朝売れた代金が買付余力に入っているかを、注文の前に見る。足りない分は次の晩に回す。", "",
+         f"新しく買う候補（元手 {r.capital / 1e4:,.0f}万円なら1銘柄 {one:,.0f}円、その半分なら {one / 2:,.0f}円）",
+         f"| 順 | コード | 銘柄 | 終値 | 株数（{one:,.0f}円） | 要る余力 | 株数（{one / 2:,.0f}円） | 要る余力 |", "|---|---|---|---|---|---|---|---|"]
+    cell = lambda yen, px: f"{B.shares(yen // px)} | {B.held(yen // px, px):,.0f}円" if yen >= px else "0 | —"  # noqa: E731
+    L += [f"| {i + 1} | {w.code} | {w.name_}{'（小さい）' if w.small else ''} | {px[w.code]:,.0f}円 | {cell(one, px[w.code])} | {cell(one / 2, px[w.code])} |"
+          for i, w in enumerate(ok.rename(columns={"name": "name_"}).head(r.depth).itertuples())]
+    return L + ["", "（小さい）= 1日の売買代金が1億円未満。100株以上をふつうの成行で出すと、自分の注文で値段が動くことがある。", "", f"持ち続けてよい銘柄（{r.keep}位以内、上から順）: " + " ".join(keep), ""]
+
+
+def report(cfg: dict, folder: Path, end: str | None = None) -> str:
+    lists, r = B.read_lists(folder), V.V2.five
+    if not lists:
+        raise SystemExit("一覧が1つもありません")
+    first, newest = min(lists), max(lists)
+    m = B.market(cfg, str((first - pd.Timedelta(days=B.PAST_DAYS)).date()), end)
+    R, day = {c: replay(m, lists, c) for c in COLS}, m.cal[-1]
+    a, nm, px = R[AVG], B.names(cfg), dict(zip(m.codes, m.c[-1] * m.fac[-1]))
+    nights = [x for x in m.cal if first <= x <= day]
+    L = [f"## 短期の AI の版2（§168）の前向きの記録（ペーパー、元手{r.capital / 1e4:,.0f}万円）　株価 {day.date()} まで",
+         f"最初の晩 {first.date()}、一覧 {len(lists)}回、一覧の無い晩 {sum(x not in lists for x in nights)}回", ""]
+    if newest != day:
+        L += [f"**注意: {day.date()} の晩の一覧がまだありません（一番新しい一覧は {newest.date()}）。古い一覧で注文しないこと。**", ""]
+    for title, rows, buy in (("今夜の売り（翌朝の寄付）", a["sell"], False), ("今夜の買い（翌朝の寄付）", a["buy"], True)):
+        if rows:
+            L += [f"**{title}**（{len(rows)}件）", "| コード | 銘柄 | 株数 | 終値 | 金額 |" + (" 要る余力 |" if buy else ""), "|---|---|---|---|---|" + ("---|" if buy else "")]
+            L += [f"| {c} | {nm.get(c, '')} | {B.shares(k)} | {px[c]:,.0f}円 | {k * px[c]:,.0f}円 |" + (f" {B.held(k, px[c]):,.0f}円 |" if buy else "") for c, k in rows] + [""]
+    if not (a["sell"] or a["buy"]):
+        L += ["今夜の注文はありません（ペーパーの口座）。", ""]
+    L += ["| 口座 | 資産 | 始めてから | 最大下落 | 持っている数 | 終わった取引 |", "|---|---|---|---|---|---|"]
+    for c in [AVG] + COLS[:-1]:
+        e = R[c]["eq"]
+        L.append(f"| {c} | {e.iloc[-1]:,.0f}円 | {e.iloc[-1] / e.iloc[0] - 1:+.2%} | {(e / e.cummax() - 1).min():.1%} | {len(R[c]['held'])} | {len(R[c]['trades'])} |")
+    if len(a["eq"]) > 1:
+        L += B.since_start(cfg, a["eq"].index)
+    if newest == day:
+        L += ["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], px, r)]
+    return "\n".join(L + ["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.1%（売買代金1億円未満の銘柄は0.3%）のコストを引いています。"])
+
+
+def main(argv=None) -> int:
+    import argparse
+    import os
+
+    from kabuscout.config import load_config
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    p = argparse.ArgumentParser()
+    p.add_argument("cmd", choices=["due", "decide", "report"])
+    p.add_argument("--book", default="book")
+    p.add_argument("--out", default="out")
+    p.add_argument("--end", default=None)
+    p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
+    a = p.parse_args(argv)
+    if a.cmd == "due":
+        day = pd.Timestamp(a.end) if a.end else B.night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
+        print(f"work={due(B.read_lists(Path(a.book)), day)}\nday={day.date()}")
+        return 0
+    cfg = load_config()
+    if a.data:
+        cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
+    if a.cmd == "decide":
+        t, info = decide(cfg, a.end)
+        if a.end and info["day"] != str(pd.Timestamp(a.end).date()):
+            raise SystemExit(f"{a.end} の株価がまだ揃っていません（揃っているのは {info['day']} まで）。一覧は作りません")
+        info.update(made_at=pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M JST"), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
+        f = B.write_list(t, info, Path(a.out))
+        print(f"=====FASTBOOK {f.name}=====\n{f.read_text(encoding='utf-8')}=====END=====")
+        return 0
+    txt = report(cfg, Path(a.book), a.end)
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    (Path(a.out) / "fast_book.md").write_text(txt, encoding="utf-8")
+    print(txt)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

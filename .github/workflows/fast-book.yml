@@ -18,7 +18,7 @@ permissions:
 
 env:
   BOOK_BRANCH: fast-book
-  BOOK_DIR: ""
+  BOOK_DIR: research/fast_book     # main に入っている最初の一覧（12/24 の晩）
 
 jobs:
   book:

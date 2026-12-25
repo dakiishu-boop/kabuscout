@@ -79,7 +79,7 @@ def test_lines_are_a_share_of_the_design_period(end, level, hit):
     ahead = [_part(k, "2026-12-25", end, lambda t: 0.9 if t.year == 2026 else level + (0.01 if k else -0.01), two) for k in (0, 1)]
     txt = W.table(base + ahead)
     assert "+0.0125" in txt and "+0.0250" in txt and "平均 +0.0500" in txt
-    assert ("力が消えた疑い" in txt) is hit and ("線には当たらない" in txt) is not hit
+    assert ("弱った疑い" in txt) is hit and ("線には当たらない" in txt) is not hit
     assert "これで決めない" in txt and "+0.100%" in txt and "5.0 → 6.0件" in txt
 
 
@@ -91,5 +91,4 @@ def test_short_record_and_mixed_parts():
         W.table([base, base])
     with pytest.raises(SystemExit):
         W.table([_part(0, "2026-12-25", "2027-06-30", 0.0, two)])
-    x, y = W.chance(1.09, 12, 0.5)
-    assert round(x, 2) == 0.03 and round(y, 2) == 0.97
+    assert [round(W.chance(1.09, 12, 0.5, x), 2) for x in (1, 0.45, 0)] == [0.03, 0.57, 0.97]

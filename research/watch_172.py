@@ -28,6 +28,7 @@ log = logging.getLogger("watch_172")
 FREEZE = pd.Timestamp("2026-12-25")               # 版3 の候補を固定した日。版2 の最初の寄付もこの日
 FIRST = pd.Period("2027-01", "M")                 # 読む月の始まり（2026年12月は4日しか無いので入れない）
 LINES = {6: 0.25, 12: 0.50}                       # 6か月の平均が基準の25%以下／12か月の平均が基準の50%以下 → 力が消えた疑い
+LEVELS = (1, 0.8, 0.45, 0)                        # 今の水準（基準を1とする）。0.8 = 海外の 2019〜26年くらい、0.45 = 日本の選ぶ力の直近2年の落ち方、0 = 力が消えた
 LEAST = 125                                       # 相関を出す、その晩の銘柄の数の下限（world_170 と同じ）
 
 
@@ -78,10 +79,9 @@ def monthly(parts: list[dict], name: str, key: str) -> pd.Series:
     return x.groupby(x.index.to_period("M")).mean()
 
 
-def chance(ratio: float, n: int, share: float) -> tuple[float, float]:
-    """月ごとの 平均÷ばらつき が ratio のとき、n か月の平均が「基準 × share」以下になる確率（力が続いているとき, 力が0になったとき）。"""
-    p = lambda z: 0.5 * (1 + erf(z / sqrt(2)))  # noqa: E731
-    return p(-(1 - share) * ratio * sqrt(n)), p(share * ratio * sqrt(n))
+def chance(ratio: float, n: int, share: float, level: float) -> float:
+    """基準の月ごとの 平均÷ばらつき が ratio で、今の水準が基準の level 倍のとき、n か月の平均が「基準 × share」以下になる確率（ばらつきは基準と同じと置く）。"""
+    return 0.5 * (1 + erf((share - level) * ratio * sqrt(n) / sqrt(2)))
 
 
 def table(parts: list[dict]) -> str:
@@ -95,10 +95,9 @@ def table(parts: list[dict]) -> str:
     r = float(b.mean() / b.std())
     L = [f"### 基準（版2、{base[0]['start']}〜{base[0]['end']}、{len(base)}組、{len(b)}か月）",
          f"順位の相関の平均 {b.mean():+.4f}、月ごとのばらつき {b.std():.4f}、平均÷ばらつき {r:.2f}、前の月との相関 {b.autocorr():+.2f}、プラスの月 {(b > 0).mean():.0%}", "",
-         "| 線 | 値 | 力が続いているのに当たる | 力が消えたときに当たる |", "|---|---|---|---|"]
+         "| 線（参考） | 値 | " + " | ".join(f"今の水準が基準の{x}倍なら当たる" for x in LEVELS) + " |", "|---|---|" + "---|" * len(LEVELS)]
     for n, share in LINES.items():
-        x, y = chance(r, n, share)
-        L.append(f"| {n}か月の平均が基準の{share:.0%}以下 | {share * b.mean():+.4f} | {x:.0%} | {y:.0%} |")
+        L.append(f"| {n}か月の平均が基準の{share:.0%}以下 | {share * b.mean():+.4f} | " + " | ".join(f"{chance(r, n, share, x):.0%}" for x in LEVELS) + " |")
     if not ahead:
         return "\n".join(L)
     v = monthly(ahead, "版2", "ic")
@@ -108,7 +107,7 @@ def table(parts: list[dict]) -> str:
     if len(v) < 6:
         return "\n".join(L + [f"→ まだ {len(v)}か月。6か月に満たないので読まない。"])
     now, line = float(v.iloc[:n].mean()), LINES[n] * float(b.mean())
-    L.append(f"→ {n}か月の平均 {now:+.4f}、線 {line:+.4f} → **{'力が消えた疑い。金額を増やさず、止めて調べる' if now <= line else '線には当たらない'}**（選ぶ力の12か月平均の線は、§168 のとおり別に読む）")
+    L.append(f"→ {n}か月の平均 {now:+.4f}、線 {line:+.4f} → **{'力が消えたか、大きく弱った疑い（参考。やめる線ではない）' if now <= line else '線には当たらない'}**（選ぶ力の12か月平均の線は、§168 のとおり別に読む）")
     e = monthly(ahead, "版3 の候補", "edge") - monthly(ahead, "版2", "edge")
     w = [pd.concat([pd.Series({k[:7]: x for k, x in p["month"][q]["wide"]}) for p in ahead], axis=1).mean(axis=1) for q in ("版2", "版3 の候補")]
     o = [np.mean([p["month"][q]["orders"] for p in ahead]) for q in ("版2", "版3 の候補")]

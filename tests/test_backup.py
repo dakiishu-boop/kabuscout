@@ -29,6 +29,7 @@ def _fill(cfg):
     pd.DataFrame({"date": ["2026-10-29"] * 3, "code": ["1", "2", "3"], "ai_score": [0.1, 0.5, 0.9]}).to_parquet(d / "scored" / "2026-10-29_x.parquet")
     (d / "flows").mkdir(exist_ok=True)
     pd.DataFrame({"code": ["1001"], "rate": [2.5]}).to_parquet(d / "flows" / "lending.parquet")
+    pd.DataFrame({"pubdate": [pd.Timestamp("2026-10-29 15:00")], "code": ["1001"], "title": ["決算短信"], "events": ["earnings"]}).to_parquet(d / "tdnet.parquet")
     (d / "strategy_params.json").write_text(json.dumps({"params": {}, "shadow": []}))
     return d
 
@@ -45,7 +46,7 @@ def test_round_trip_restores_identical_data(cfg, tmp_path):
     src = _fill(cfg)
     snap = tmp_path / "snap"
     man = backup.snapshot(cfg, snap)
-    assert set(man["files"]) >= {"kabuscout.db", "scored/2026-10-29_x.parquet", "flows/lending.parquet", "strategy_params.json"}
+    assert set(man["files"]) >= {"kabuscout.db", "scored/2026-10-29_x.parquet", "flows/lending.parquet", "tdnet.parquet", "strategy_params.json"}
     assert man["db"]["paper_positions"] == 1 and man["latest"]["runs"] == "2026-10-29"
     assert backup.verify(snap)["ok"]
     dr = backup.drill(snap)

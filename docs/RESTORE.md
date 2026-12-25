@@ -10,6 +10,7 @@
     - scored/（全候補の予測）
     - flows/（信用残・空売り・品貸料）
     - tdnet_xbrl/（決算短信の数値）
+    - tdnet.parquet（適時開示の題名）
     - jquants/
     - strategy_params.json（研究ループが採用した設定・影の候補）
     - 小さい結果の JSON

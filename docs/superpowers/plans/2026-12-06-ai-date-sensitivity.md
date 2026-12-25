@@ -66,7 +66,7 @@
   1. `git clone -b latest git@github.com:dakiishu-boop/kabuscout-backup.git data/research_cache/date_sens/backup`
   2. `SNAP/config.yaml` を、main（PR #44 を含む）の config.yaml から、データの場所だけ `SNAP/data` に向けて作る（`tests/conftest.make_cfg` と同じ書き換え）。
   3. `backup.restore(load_config(SNAP/"config.yaml"), backup_dir)` を呼ぶ。
-  4. 株価（`prices/`）とほかの parquet（`tdnet*.parquet`・`macro.parquet`・`forecast.parquet`・`core_indices.parquet` など、pool 以外）・`edinet/` は、この Mac の `/Users/enomotodaiki/claude株学習/data/` から写す（バックアップに入っていないため）。
+  4. 株価（`prices/`）とほかの parquet（`tdnet*.parquet`・`macro.parquet`・`forecast.parquet`・`core_indices.parquet` など、pool 以外）・`edinet/` は、この Mac の `/Users/ユーザー/claude株学習/data/` から写す（バックアップに入っていないため）。
 - [ ] **Step 6: 確かめる**
   - backup の `backtest.json` が PR #44 の後のものか。違えば、ここで止めてユーザーに伝える（research.yml の backtest を手で走らせるかどうかはユーザーが決める）。
   - `freeze(SNAP)` を実行し、frozen.json の中身を表示する。

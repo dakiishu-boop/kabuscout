@@ -1,4 +1,5 @@
-"""Webページ生成。DB の中身を1枚の静的 HTML（site/index.html）に書き出す。
+"""Webページ生成。トップ（site/index.html）は版2 の注文票・しくみ・記録（front.html をそのまま置く。一覧は、開いた人のブラウザが
+fast-book ブランチから読む）。前の AI の画面は、DB の中身を1枚の静的 HTML（site/old.html）に書き出す。
 GitHub Actions がこれを GitHub Pages に公開する。外部ライブラリなしで、スマホでも軽く表示できる。"""
 from __future__ import annotations
 
@@ -15,7 +16,8 @@ from .config import ROOT
 from .risk import stop_lines
 from .strategies import STRATEGIES
 
-TEMPLATE = Path(__file__).with_name("site_template.html")
+TEMPLATE = Path(__file__).with_name("site_template.html")  # 前の AI の画面
+FRONT = Path(__file__).with_name("front.html")              # トップ（版2）
 
 
 def _records(df: pd.DataFrame) -> list[dict]:
@@ -125,8 +127,9 @@ def build(con, cfg: dict, out_dir: Path | None = None) -> Path:
     data = json.dumps(collect(con, cfg), ensure_ascii=False, default=str, separators=(",", ":"))
     data = data.replace("</", "<\\/")  # <script> 内に安全に埋め込む
     html = TEMPLATE.read_text().replace("/*__DATA__*/null", data)
+    (out_dir / "old.html").write_text(html)
     path = out_dir / "index.html"
-    path.write_text(html)
+    path.write_text(FRONT.read_text())
     (out_dir / ".nojekyll").write_text("")
     write_status(con, out_dir)
     return path

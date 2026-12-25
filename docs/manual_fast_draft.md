@@ -6,7 +6,7 @@
 
 **夜の10分でやること**: ① 一覧の日付が今日か見る → ② 「持ち続けてよい銘柄」に無いものを売る注文 → ③ 空いている枠の数だけ、候補の上から買う注文（どれも成行・S株、翌朝 7:00 まで）。くわしくは 3。
 
-「ゆっくり持つ AI」の手順は [manual_slow_draft.md](manual_slow_draft.md)、今の kabuscout の形（M1・M2）の手順は [manual_start_draft.md](manual_start_draft.md)。
+「カメ」（ゆっくり持つ AI）の手順は [manual_slow_draft.md](manual_slow_draft.md)、今の kabuscout の形（M1・M2）の手順は [manual_start_draft.md](manual_start_draft.md)。
 
 印: 【公式】＝SBI証券のページの文（2026-12-24〜25 に閲覧）。【推測】＝推し量ったこと。【未確認】＝確かめられていない。
 

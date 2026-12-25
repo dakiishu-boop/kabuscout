@@ -1,4 +1,4 @@
-"""Webページ生成。トップ（site/index.html）は版2 の注文票・しくみ・記録（front.html をそのまま置く。一覧は、開いた人のブラウザが
+"""Webページ生成。トップ（site/index.html）はフクロウ（版2）の注文票・しくみ・記録（front.html をそのまま置く。一覧は、開いた人のブラウザが
 fast-book ブランチから読む）。前の AI の画面は、DB の中身を1枚の静的 HTML（site/old.html）に書き出す。
 GitHub Actions がこれを GitHub Pages に公開する。外部ライブラリなしで、スマホでも軽く表示できる。"""
 from __future__ import annotations
@@ -17,7 +17,7 @@ from .risk import stop_lines
 from .strategies import STRATEGIES
 
 TEMPLATE = Path(__file__).with_name("site_template.html")  # 前の AI の画面
-FRONT = Path(__file__).with_name("front.html")              # トップ（版2）
+FRONT = Path(__file__).with_name("front.html")              # トップ（フクロウ＝版2）
 
 
 def _records(df: pd.DataFrame) -> list[dict]:

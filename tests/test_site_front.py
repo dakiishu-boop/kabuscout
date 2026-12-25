@@ -1,4 +1,4 @@
-"""Web ページのトップは版2 の注文票、前の AI の画面は old.html。"""
+"""Web ページのトップはフクロウ（版2）の注文票、前の AI の画面は old.html。"""
 import json
 import re
 

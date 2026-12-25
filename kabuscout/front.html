@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>版2 の夜の注文票</title>
+<title>フクロウの注文票</title>
 <meta name="claude:search" content="毎晩の銘柄一覧と、持っている銘柄・現金から、証券会社の画面に入れる注文を1件ずつ、青い売りと赤い買いの伝票で出すページ。いま注文するといつの値段になるかが上に出る。ほかに、1日の流れ・注文の中身・余力のしくみの図と、記録を読む日・過去の計算の比べの画面がある。注文の計算機、発注メモ、株の注文の手引き。">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet">
@@ -18,7 +18,8 @@ h2{font-size:clamp(22px,3.4vw,28px);line-height:1.3;margin:0 0 10px;font-weight:
 h3{font-size:18px;line-height:1.4;margin:0 0 6px;font-weight:700}
 p{margin:0 0 10px}a{color:var(--sellt)}
 #now{font-size:15px;margin:0 0 20px}#now b{display:block;font-size:clamp(20px,4vw,27px);line-height:1.35;font-weight:700}
-nav{display:flex;gap:4px}nav a{color:#fff;text-decoration:none;font-weight:700;padding:11px 18px;border-radius:8px 8px 0 0;min-height:44px}
+.top .w{position:relative}.owl{position:absolute;right:16px;bottom:0;width:clamp(74px,15vw,128px);height:auto;display:block}
+nav{display:flex;gap:4px;position:relative}nav a{color:#fff;text-decoration:none;font-weight:700;padding:11px 18px;border-radius:8px 8px 0 0;min-height:44px}
 nav a[aria-current]{background:var(--bg);color:var(--ink)}
 .hint{color:var(--soft);font-size:14px;line-height:1.55}
 a:focus-visible,input:focus-visible,textarea:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid light-dark(#0b4f8a,#8cc3f2);outline-offset:2px}
@@ -64,13 +65,14 @@ dl{margin:0;display:grid;gap:14px}dt{font-weight:900;font-size:18px}dd{margin:0}
 .bar{display:flex;font-size:14px;font-weight:700;color:#fff;margin:4px 0 12px;line-height:1.35}.bar span{padding:9px 10px;background:var(--buy)}.bar .x{background:light-dark(#59616e,#3a414d)}
 ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top:3px solid var(--ink);padding-top:10px}
 .slots{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:8px 0}.slots i{font-style:normal;text-align:center;font-weight:700;font-size:14px;padding:9px 0;background:light-dark(#dfe3ea,#2d333e)}.slots .s{background:var(--sell);color:#fff}.slots .y{background:var(--buy);color:#fff}.slots .o{background:none;outline:2px dashed var(--line);outline-offset:-2px;color:var(--soft)}
+@media(max-width:430px){nav a{padding-inline:12px}.owl{width:62px}}
 /* 記録 */
 #record{padding-block:36px 64px}#record>section{margin:0 0 56px}
 .track{position:relative;height:18px;background:light-dark(#dfe3ea,#2d333e);margin:14px 40px 0 28px}.track .past{position:absolute;inset:0 auto 0 0;background:var(--sell);min-width:4px}.track i{position:absolute;top:24px;transform:translateX(-50%);font-style:normal;font-size:14px;line-height:1.35;text-align:center;white-space:nowrap}.track i::before{content:"";position:absolute;left:50%;top:-28px;height:26px;border-left:3px solid var(--ink)}
 .yr{display:grid;gap:12px}.yr div{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:center;gap:0 10px}.yr span{font-weight:700}.yr b{background:light-dark(#59616e,#4a5260);color:#fff;padding:8px;white-space:nowrap;font-size:16px;line-height:1.3}.yr small{grid-column:2;font-size:14px;color:var(--soft)}
 @media(min-width:900px){#order{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:56px}#out{position:sticky;top:20px;align-self:start}.g{grid-template-columns:repeat(2,minmax(0,1fr))}ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style></head><body>
-<header class="top"><div class="w"><h1>版2 の夜の注文票</h1><p id="now" role="status"></p>
+<header class="top"><div class="w"><svg class="owl" viewBox="0 0 120 130" aria-hidden="true"><path d="M0 112h120v7H0z" fill="#07355e"/><path d="M22 20 40 30Q60 22 80 30L98 20Q106 44 104 72 102 112 60 114 18 112 16 72 14 44 22 20Z" fill="#f4f7fb"/><path d="M16 66Q30 78 32 112 18 100 16 72Zm88 0Q90 78 88 112 102 100 104 72Z" fill="#b9cde2"/><path d="M44 78q4 6 8 0 4 6 8 0 4 6 8 0 4 6 8 0M48 91q4 6 8 0 4 6 8 0 4 6 8 0" fill="none" stroke="#8fb0d0" stroke-width="3"/><circle cx="42" cy="51" r="16" fill="#0b4f8a"/><circle cx="78" cy="51" r="16" fill="#0b4f8a"/><circle cx="42" cy="51" r="11" fill="#ffd400"/><circle cx="78" cy="51" r="11" fill="#ffd400"/><circle cx="43" cy="51" r="5.5" fill="#12151b"/><circle cx="77" cy="51" r="5.5" fill="#12151b"/><path d="m60 58 6 7-6 9-6-9Z" fill="#c1121f"/><path d="M45 110v9m7-9v9m16-9v9m7-9v9" stroke="#ffd400" stroke-width="4" stroke-linecap="round"/></svg><h1>フクロウの注文票</h1><p id="now" role="status"></p>
 <nav aria-label="画面"><a href="#order" id="t-order">今夜の注文</a><a href="#how" id="t-how">しくみ</a><a href="#record" id="t-record">記録</a></nav></div></header>
 
 <main class="w" id="order">
@@ -91,10 +93,10 @@ ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top
 </div></div>
 <div class="step"><b>2</b><div><h2>いま持っている銘柄</h2>
 <div id="pend"></div>
-<div class="codes" id="codes"></div><p class="hint" style="margin-top:8px">版2 で買った銘柄のコードだけ、5つまで。無ければ空のままにします。</p></div></div>
+<div class="codes" id="codes"></div><p class="hint" style="margin-top:8px">フクロウで買った銘柄のコードだけ、5つまで。無ければ空のままにします。</p></div></div>
 <div class="step"><b>3</b><div><h2>お金</h2>
 <div class="two"><div><label for="cash">使える現金（円）</label><input id="cash" inputmode="numeric" placeholder="例 100000" autocomplete="off"></div><div><label for="value">持っている株の時価（円）</label><input id="value" inputmode="numeric" placeholder="例 0" autocomplete="off"></div></div>
-<p class="hint" style="margin-top:8px">現金は、SBI の「買付余力」のうち版2 に使う分。時価は、上の2に入れた銘柄の評価額の合計です。入れた内容は、このブラウザの中だけに残ります。</p></div></div>
+<p class="hint" style="margin-top:8px">現金は、SBI の「買付余力」のうちフクロウに使う分。時価は、上の2に入れた銘柄の評価額の合計です。入れた内容は、このブラウザの中だけに残ります。</p></div></div>
 </section>
 <section id="out" aria-live="polite"></section>
 </main>
@@ -102,12 +104,12 @@ ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top
 <main class="w" id="how" hidden>
 <section><h2>夜に出した注文は、次の朝9時の値段で売買される</h2>
 <div class="g"><div class="day" aria-label="1日の流れ">
-<time>14:00</time><div class="b b1"><b>ここで出すと、次の朝9時の値段</b>版2 の注文は、必ずこの時間に出す
+<time>14:00</time><div class="b b1"><b>ここで出すと、次の朝9時の値段</b>フクロウの注文は、必ずこの時間に出す
 <div class="e" style="top:calc(var(--h)*8.25)">22:15ごろ　一覧ができる → 注文を出す</div><div class="e" style="top:calc(var(--h)*14.6)">7:00　締め切り</div></div>
 <time>7:00</time><div class="b b2"><b>昼12時半の値段になる</b>9:00 に、夜の注文が売買される</div>
-<time>10:30</time><div class="b b3"><b>夕方の終わりの値段になる</b>版2 では使わない</div>
+<time>10:30</time><div class="b b3"><b>夕方の終わりの値段になる</b>フクロウでは使わない</div>
 <time>14:00</time><div></div><div id="mark" hidden><span></span></div></div>
-<div><p>版2 の成績の計算は「夜に決めて、次の朝の始値で売買する」形です。<b>朝7時を過ぎたら、その日は出しません。</b>昼や夕方の値段になり、計算とずれるためです。</p>
+<div><p>フクロウの成績の計算は「夜に決めて、次の朝の始値で売買する」形です。<b>朝7時を過ぎたら、その日は出しません。</b>昼や夕方の値段になり、計算とずれるためです。</p>
 <p>一覧が 22:15ごろにできるのは、時間どおりに起動する設定をした後です（見込み）。設定の前は、明け方の4〜6時ごろになります。朝7時に間に合わない晩は、休みます。</p>
 <p>この票は計算だけをします。<b>注文は、自分で SBI の画面に入れるまで出ません。</b></p>
 <p class="hint">時刻は SBI証券の「S株の取引の決まり」（2026年12月24日に確認）。取引の無い日に出した注文は、次の取引の日の朝になります。</p></div></div></section>
@@ -133,21 +135,21 @@ ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top
 </main>
 
 <main class="w" id="record" hidden>
-<section><h2>版2 に力があるかは、2027年の記録で決める</h2>
+<section><h2>フクロウに力があるかは、2027年の記録で決める</h2>
 <div class="g"><div><div class="track" id="track" aria-label="記録の期間"><span class="past"></span><i style="left:0">12月25日<br>始まり</i><i style="left:50%">6月末<br>1回目</i><i style="left:100%">12月末<br>2回目</i></div>
 <p id="days" style="margin-top:58px"></p><p id="count"></p></div>
-<div><p>版2 は、2026年12月25日の形で固定しました。毎晩の一覧を貯め、後から結果と比べます。</p><p>読むのは6月末と12月末の後の2回だけです。途中の損益では決めません。短い間の良し悪しは、運の影響が大きいからです。</p><p><a href="https://github.com/dakiishu-boop/kabuscout/tree/fast-book">これまでの一覧</a>（最初の一覧ができると開けます）</p></div></div></section>
+<div><p>フクロウは、2026年12月25日の形で固定しました。毎晩の一覧を貯め、後から結果と比べます。研究の記録には「版2」という名前で書いてあります。</p><p>読むのは6月末と12月末の後の2回だけです。途中の損益では決めません。短い間の良し悪しは、運の影響が大きいからです。</p><p><a href="https://github.com/dakiishu-boop/kabuscout/tree/fast-book">これまでの一覧</a>（最初の一覧ができると開けます）</p></div></div></section>
 
 <section><h2>過去の計算では強かった。この先は、大きく割り引いて見る</h2>
 <div class="g"><div class="yr">
-<div><span>版2</span><b style="width:100%;background:var(--buy)">＋39.5%</b><small>いちばん深い下落 −48%</small></div>
+<div><span>フクロウ</span><b style="width:100%;background:var(--buy)">＋39.5%</b><small>いちばん深い下落 −48%</small></div>
 <div><span>S&amp;P500</span><b style="width:49.9%">＋19.7%</b><small>−34%</small></div>
 <div><span>TOPIX</span><b style="width:33.7%">＋13.3%</b><small>−30%</small></div>
 <div><span>前の AI</span><b style="width:22.3%">＋8.8%</b><small>−25%</small></div></div>
-<div><p class="hint">1年あたり。2019年1月〜2026年12月、特定口座・税引後の計算。</p><p>版2 の数字は、たくさん試した中から選んだ形の過去の計算です。<b>この先に見込めるのは、年 ＋10% くらい（＋5〜＋16%）</b>と見ています。推し量った数字です。</p><p>選ぶ力は、2025年と2026年に約半分に落ちています。元手が半分近くまで減ることもあります。</p></div></div></section>
+<div><p class="hint">1年あたり。2019年1月〜2026年12月、特定口座・税引後の計算。</p><p>フクロウの数字は、たくさん試した中から選んだ形の過去の計算です。<b>この先に見込めるのは、年 ＋10% くらい（＋5〜＋16%）</b>と見ています。推し量った数字です。</p><p>選ぶ力は、2025年と2026年に約半分に落ちています。元手が半分近くまで減ることもあります。</p></div></div></section>
 
 <section><h2>いま動いているもの</h2>
-<dl class="g g3"><div><dt>データ集め</dt><dd>株価・決算・会社の発表・信用残などを、平日の夕方と夜に集めている。</dd></div><div><dt>版2 の一覧</dt><dd>平日の夜に、約2,200の銘柄へ順位を付けて残す。</dd></div><div><dt>前の AI</dt><dd>改良は終わり。毎日の候補と仮想の売買は、まだ動いている。<a id="old" href="https://dakiishu-boop.github.io/kabuscout/old.html">前の画面を開く</a></dd></div></dl>
+<dl class="g g3"><div><dt>データ集め</dt><dd>株価・決算・会社の発表・信用残などを、平日の夕方と夜に集めている。</dd></div><div><dt>フクロウの一覧</dt><dd>平日の夜に、約2,200の銘柄へ順位を付けて残す。</dd></div><div><dt>前の AI</dt><dd>改良は終わり。毎日の候補と仮想の売買は、まだ動いている。<a id="old" href="https://dakiishu-boop.github.io/kabuscout/old.html">前の画面を開く</a></dd></div></dl>
 <p class="hint" style="margin-top:24px">記録と計算のためのページです。投資をすすめるものではなく、成績を約束するものでもありません。</p></section>
 </main>
 <script>
@@ -220,7 +222,7 @@ function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}}
 function put(){for(const k of['list','cash','value'])$(k).value=S[k];S.codes.forEach((c,i)=>$('c'+i).value=c)}
 function head(){
   const c=clock(),[d,w,good]=c.fill;
-  $('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}で売買</b>`+(good?'':'版2 の注文は、今日の14:00 を過ぎてから出します。');
+  $('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}で売買</b>`+(good?'':'フクロウの注文は、今日の14:00 を過ぎてから出します。');
   $('mark').hidden=!c.t;$('mark').style.top=`calc(var(--h)*${(c.h+10)%24})`;$('mark').firstElementChild.textContent=`いま ${Math.floor(c.h)}:${String(Math.floor(c.h%1*60)).padStart(2,'0')}`;
 }
 // 記録の画面: 期間の進み具合と、一覧の数（成績は読む日まで出さない）

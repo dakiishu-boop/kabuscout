@@ -136,7 +136,7 @@ bash scripts/install_launchd.sh
 4. Actions タブで `daily-screening` を手動実行（初回は全履歴取得で20分程度）
 
 以後、平日15:53に起動し、Yahooのデータが確定する15:55頃まで待ってから実行、通知とWebページ更新が行われます（GitHubの混雑で遅れることがあります）。学習状態はキャッシュで引き継がれます。
-結果は Web ページでも見られます（トップは版2 の注文票 https://dakiishu-boop.github.io/kabuscout/ 、毎日の候補は old.html）。A と B を両方動かすと通知が二重になるのでどちらかに。
+結果は Web ページでも見られます（トップはフクロウ＝短期の AI の版2 の注文票 https://dakiishu-boop.github.io/kabuscout/ 、毎日の候補は old.html）。A と B を両方動かすと通知が二重になるのでどちらかに。
 
 ## 自己保守（時代の変化に置いていかれないための点検と修復・docs/JOURNAL.md §105）
 外の世界（Yahoo・JPX・TDnet の仕様、ライブラリ、Python・GitHub Actions の版、相場の性質）は予告なく変わる。

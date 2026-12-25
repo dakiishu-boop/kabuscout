@@ -1,4 +1,4 @@
-"""§168 の版2（短期の AI × S株）の、毎晩の一覧と前向きの記録（ペーパー）。形は research/short_168.py の V2。
+"""§168 の版2（短期の AI × S株。2026-12-26 からの呼び名は「フクロウ」）の、毎晩の一覧と前向きの記録（ペーパー）。形は research/short_168.py の V2。
 
   python research/fast_book.py due --book book                      # 今夜することがあるか（ワークフロー用）
   python research/fast_book.py decide --out book --end 2026-12-25   # その晩の一覧を1つ書き出す
@@ -135,7 +135,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     R, day = {c: replay(m, lists, c) for c in COLS}, m.cal[-1]
     a, nm, px = R[AVG], B.names(cfg), dict(zip(m.codes, m.c[-1] * m.fac[-1]))
     nights = [x for x in m.cal if first <= x <= day]
-    L = [f"## 短期の AI の版2（§168）の前向きの記録（ペーパー、元手{r.capital / 1e4:,.0f}万円）　株価 {day.date()} まで",
+    L = [f"## フクロウ（短期の AI の版2、§168）の前向きの記録（ペーパー、元手{r.capital / 1e4:,.0f}万円）　株価 {day.date()} まで",
          f"最初の晩 {first.date()}、一覧 {len(lists)}回、一覧の無い晩 {sum(x not in lists for x in nights)}回", ""]
     if newest != day:
         L += [f"**注意: {day.date()} の晩の一覧がまだありません（一番新しい一覧は {newest.date()}）。古い一覧で注文しないこと。**", ""]
@@ -167,7 +167,7 @@ def report_next(cfg: dict, folder: Path, peer: Path, end: str | None = None) -> 
     if not mine:
         raise SystemExit("版3 の候補の一覧が1つもありません")
     both, first = sorted(set(mine) & set(base)), min(mine)
-    L = ["**候補の控えです。この一覧で注文しないでください。** 注文に使うのは fast-book ブランチ（版2）の一覧だけです。", "",
+    L = ["**候補の控えです。この一覧で注文しないでください。** 注文に使うのは fast-book ブランチ（フクロウ＝版2）の一覧だけです。", "",
          "## 版3 の候補（§172）の控え（ペーパー）", f"最初の晩 {first.date()}、一覧 {len(mine)}回、版2 の一覧もある晩 {len(both)}回", ""]
     if both:
         m = B.market(cfg, str((both[0] - pd.Timedelta(days=B.PAST_DAYS)).date()), end)
@@ -189,7 +189,7 @@ def notice(t: pd.DataFrame, day: pd.Timestamp, url: str, col: str = AVG) -> tupl
         due_ += pd.Timedelta(days=1)
     say = lambda d: f"{d.month}/{d.day}（{'月火水木金土日'[d.weekday()]}）"  # noqa: E731
     ok = t[(t[col] >= 0) & (t["elig"] == 1)].sort_values(col).head(5)
-    return f"🌙 版2 の一覧ができました　{say(day)}の晩", "\n".join([
+    return f"🦉 フクロウの一覧ができました　{say(day)}の晩", "\n".join([
         f"注文は {say(due_)} の**朝7:00 まで**。過ぎたら、その日は出しません。",
         f"今夜の注文を見る: {url}",
         "上の5つ: " + "、".join(f"{c} {n}" for c, n in zip(ok["code"], ok["name"])),

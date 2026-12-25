@@ -1,4 +1,4 @@
-"""§167 の「ゆっくり持つ AI」の前向きの記録（ペーパー）。判定した最終版（research/slow_167.py の FINAL）を、これからの株価で試す。
+"""§167 の「ゆっくり持つ AI」（2026-12-26 からの呼び名は「カメ」）の前向きの記録（ペーパー）。判定した最終版（research/slow_167.py の FINAL）を、これからの株価で試す。
 
   python research/slow_book.py decide --out out                             # 点数を付けて、その晩の一覧を1つ書き出す（クラウドで約6分）
   python research/slow_book.py report --book research/slow_book --out out   # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す（約1分）
@@ -327,7 +327,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     R = {c: replay(m, lists, c) for c in cols}
     a, nm, px = R[AVG], names(cfg), dict(zip(m.codes, m.c[-1] * m.fac[-1]))
     day = m.cal[-1]
-    L = [f"## ゆっくり持つ AI（§167）の前向きの記録（ペーパー、元手100万円）　株価 {day.date()} まで",
+    L = [f"## カメ（ゆっくり持つ AI、§167）の前向きの記録（ペーパー、元手100万円）　株価 {day.date()} まで",
          f"最初の晩 {first.date()}、一覧 {len(lists)}回、次の入れ替えの晩 {next_decision(first, day, every)[1].date()}（その次の晩に買う）", ""]
     if gone:                                                       # 上場廃止の銘柄の列は保存データに残る。消えるのは、保存データを一から作り直したときだけ
         L += [f"**注意: 一覧にあるのに株価のデータに無い銘柄が {len(gone)}件あります（{' '.join(gone[:20])}）。この銘柄を買った分が計算から消えるので、下の口座の数字は正しくありません。**", ""]

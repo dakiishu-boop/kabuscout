@@ -7,7 +7,10 @@
 4. 研究用のジョブが、このジョブを除いて既に --max-research 本（既定 8）以上動いている（本番用の枠を残す。無料の枠は同時 20 本）。
 3・4 は GitHub の API を読むので、ワークフローに permissions: actions: read が要る。読めないときは止める側に倒す。
 
-  python3 .github/scripts/research_gate.py --minutes 90 [--max-research 8] [--now 2026-12-09T15:00]
+例外（--after-daily。毎晩の一覧 fast-book だけが使う。ユーザーの決定 2026-12-25）: 平日 21:30〜22:30 は、その晩の本番の回
+（21:17 に cron-job.org から起動するもの）が成功で終わっていれば、始めてよい。2 の残り・3・4 はそのまま確かめる。
+
+  python3 .github/scripts/research_gate.py --minutes 90 [--max-research 8] [--after-daily] [--now 2026-12-09T15:00]
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ from zoneinfo import ZoneInfo
 JST = ZoneInfo("Asia/Tokyo")
 WINDOWS = [(time(8, 0), time(8, 45)), (time(15, 40), time(22, 30))]  # 平日の本番の時間帯
 PRODUCTION = {"daily-screening"}
+EVENING = time(21, 30)                              # --after-daily のとき、ここから本番の夜の回が終わっていれば始めてよい
 NOT_RESEARCH = {"daily-screening", "upkeep", "tests", "backup-drill", "us-monthly"}
 
 
@@ -48,6 +52,21 @@ def time_ok(now: datetime, minutes: int) -> tuple[bool, str]:
         return False, f"{now:%m-%d %H:%M} JST は本番の時間帯（{ws:%H:%M}〜{we:%H:%M}）の中です"
     return False, (f"{now:%m-%d %H:%M} JST から {minutes} 分（このジョブの上限）のうちに本番の時間帯（{ws:%m-%d %H:%M}〜）が"
                    f"始まるので始めません")
+
+
+def in_evening(now: datetime) -> bool:
+    """--after-daily の例外が使える時刻（平日 21:30〜22:30）か。"""
+    return now.weekday() < 5 and EVENING <= now.time() < WINDOWS[1][1]
+
+
+def daily_done(now: datetime) -> tuple[bool, str]:
+    """その晩の本番の回（21:00 以降に起動した workflow_dispatch）が成功で終わっているか。定時実行の予備は何もせずに終わることがあるので数えない。"""
+    since = datetime.combine(now.date(), time(21, 0), JST)
+    for r in _api("actions/workflows/daily.yml/runs?event=workflow_dispatch&per_page=20").get("workflow_runs", []):
+        t = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+        if since <= t <= now and r["status"] == "completed" and r["conclusion"] == "success":
+            return True, ""
+    return False, "今夜の本番の回（21:17）が、まだ成功で終わっていません"
 
 
 def _api(path: str):
@@ -81,13 +100,23 @@ def main(argv=None) -> int:
     a.add_argument("--minutes", type=int, required=True)
     a.add_argument("--max-research", type=int, default=8)
     a.add_argument("--now")
+    a.add_argument("--after-daily", action="store_true", help="平日 21:30〜22:30 でも、今夜の本番の回が成功で終わっていれば始める（毎晩の一覧だけ）")
     a.add_argument("--no-api", action="store_true")
     o = a.parse_args(argv)
     now = datetime.fromisoformat(o.now).replace(tzinfo=JST) if o.now else datetime.now(JST)
-    ok, why = time_ok(now, o.minutes)
+    early = o.after_daily and in_evening(now)
+    if early:                                             # 本番の時間帯の残り（〜22:30）だけを除いて、終わりまでを見る
+        we = datetime.combine(now.date(), WINDOWS[1][1], JST)
+        ok, why = time_ok(we, max(0, int((now + timedelta(minutes=o.minutes) - we).total_seconds() // 60)))
+        if ok and o.no_api:
+            ok, why = False, "今夜の本番の回が終わったかを確かめられません"
+    else:
+        ok, why = time_ok(now, o.minutes)
     if ok and not o.no_api:
         try:
-            ok, why = runs_ok(o.max_research)
+            ok, why = daily_done(now) if early else (True, "")
+            if ok:
+                ok, why = runs_ok(o.max_research)
         except Exception as e:  # 読めないときは止める側
             ok, why = False, f"実行の一覧を読めませんでした（{e}）"
     print(("OK: " if ok else "止めます: ") + (why or f"{now:%m-%d %H:%M} JST、上限 {o.minutes} 分は本番の時間帯にかかりません"))

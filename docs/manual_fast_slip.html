@@ -2,7 +2,7 @@
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>版2 の夜の注文票</title>
-<meta name="claude:search" content="毎晩の銘柄一覧と、持っている銘柄・現金から、証券会社の画面に入れる注文を1件ずつ、青い売りと赤い買いの伝票で出すページ。いま注文するといつの値段になるかが上に出る。もう1つの画面では、1日の流れ・注文の中身・余力のしくみを図で説明する。注文の計算機、発注メモ、株の注文の手引き。">
+<meta name="claude:search" content="毎晩の銘柄一覧と、持っている銘柄・現金から、証券会社の画面に入れる注文を1件ずつ、青い売りと赤い買いの伝票で出すページ。いま注文するといつの値段になるかが上に出る。ほかに、1日の流れ・注文の中身・余力のしくみの図と、記録を読む日・過去の計算の比べの画面がある。注文の計算機、発注メモ、株の注文の手引き。">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
@@ -64,10 +64,14 @@ dl{margin:0;display:grid;gap:14px}dt{font-weight:900;font-size:18px}dd{margin:0}
 .bar{display:flex;font-size:14px;font-weight:700;color:#fff;margin:4px 0 12px;line-height:1.35}.bar span{padding:9px 10px;background:var(--buy)}.bar .x{background:light-dark(#59616e,#3a414d)}
 ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top:3px solid var(--ink);padding-top:10px}
 .slots{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin:8px 0}.slots i{font-style:normal;text-align:center;font-weight:700;font-size:14px;padding:9px 0;background:light-dark(#dfe3ea,#2d333e)}.slots .s{background:var(--sell);color:#fff}.slots .y{background:var(--buy);color:#fff}.slots .o{background:none;outline:2px dashed var(--line);outline-offset:-2px;color:var(--soft)}
+/* 記録 */
+#record{padding-block:36px 64px}#record>section{margin:0 0 56px}
+.track{position:relative;height:18px;background:light-dark(#dfe3ea,#2d333e);margin:14px 40px 0 28px}.track .past{position:absolute;inset:0 auto 0 0;background:var(--sell);min-width:4px}.track i{position:absolute;top:24px;transform:translateX(-50%);font-style:normal;font-size:14px;line-height:1.35;text-align:center;white-space:nowrap}.track i::before{content:"";position:absolute;left:50%;top:-28px;height:26px;border-left:3px solid var(--ink)}
+.yr{display:grid;gap:12px}.yr div{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:center;gap:0 10px}.yr span{font-weight:700}.yr b{background:light-dark(#59616e,#4a5260);color:#fff;padding:8px;white-space:nowrap;font-size:16px;line-height:1.3}.yr small{grid-column:2;font-size:14px;color:var(--soft)}
 @media(min-width:900px){#order{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:56px}#out{position:sticky;top:20px;align-self:start}.g{grid-template-columns:repeat(2,minmax(0,1fr))}ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 </style></head><body>
 <header class="top"><div class="w"><h1>版2 の夜の注文票</h1><p id="now" role="status"></p>
-<nav aria-label="画面"><a href="#order" id="t-order">今夜の注文</a><a href="#how" id="t-how">注文のしくみ</a></nav></div></header>
+<nav aria-label="画面"><a href="#order" id="t-order">今夜の注文</a><a href="#how" id="t-how">しくみ</a><a href="#record" id="t-record">記録</a></nav></div></header>
 
 <main class="w" id="order">
 <section aria-label="入力">
@@ -126,6 +130,25 @@ ol.n{margin:0;padding:0;list-style:none;display:grid;gap:14px}ol.n li{border-top
 <section><h2>困ったとき</h2>
 <dl class="g"><div><dt>まちがえて出した</dt><dd>S株は直せません。朝7:00 までに取り消して、出し直します。</dd></div><div><dt>朝9時に売買されなかった</dt><dd>S株は昼の始値に回り、それでもだめなら消えます。その晩の一覧で、もう一度やり直します。</dd></div><div><dt>「買付余力が足りない」と出た</dt><dd>その注文は出さず、次の晩に回します。株数を自分で変えません。</dd></div><div><dt>一覧が出ない・日付が古い</dt><dd>その晩は何もしません。持っているものは、そのまま持ちます。</dd></div><div><dt>買う銘柄に、今日の発表があった</dt><dd><a href="https://www.release.tdnet.info/inbs/I_main_00.html">適時開示</a>に買収・増資・大きな業績の修正が出ていたら、その晩は見送ってかまいません。</dd></div><div><dt>「小さい」の印がある</dt><dd>1日の売買が1億円より少ない銘柄です。始値からずれやすいので、最初の5件は、始値の近くで買えたかを見ます。</dd></div><div><dt>利確や損切はどうする</dt><dd>置きません。売るのは、50位より下がったときだけです。</dd></div><div><dt>いつやめる</dt><dd>選ぶ力の12か月の平均が0以下なら、全部やめて戻りません。元手から30% 減ったら、新しい買いを止めて、次に読む日（6月末・12月末の後）まで待ちます。どちらも案です。</dd></div></dl>
 <p class="hint" style="margin-top:24px">SBI の画面のボタンの名前は、まだ確かめていません。記録と計算のためのページで、投資をすすめるものではなく、成績を約束するものでもありません。</p></section>
+</main>
+
+<main class="w" id="record" hidden>
+<section><h2>版2 に力があるかは、2027年の記録で決める</h2>
+<div class="g"><div><div class="track" id="track" aria-label="記録の期間"><span class="past"></span><i style="left:0">12月25日<br>始まり</i><i style="left:50%">6月末<br>1回目</i><i style="left:100%">12月末<br>2回目</i></div>
+<p id="days" style="margin-top:58px"></p><p id="count"></p></div>
+<div><p>版2 は、2026年12月25日の形で固定しました。毎晩の一覧を貯め、後から結果と比べます。</p><p>読むのは6月末と12月末の後の2回だけです。途中の損益では決めません。短い間の良し悪しは、運の影響が大きいからです。</p><p><a href="https://github.com/dakiishu-boop/kabuscout/tree/fast-book">これまでの一覧</a>（最初の一覧ができると開けます）</p></div></div></section>
+
+<section><h2>過去の計算では強かった。この先は、大きく割り引いて見る</h2>
+<div class="g"><div class="yr">
+<div><span>版2</span><b style="width:100%;background:var(--buy)">＋39.5%</b><small>いちばん深い下落 −48%</small></div>
+<div><span>S&amp;P500</span><b style="width:49.9%">＋19.7%</b><small>−34%</small></div>
+<div><span>TOPIX</span><b style="width:33.7%">＋13.3%</b><small>−30%</small></div>
+<div><span>前の AI</span><b style="width:22.3%">＋8.8%</b><small>−25%</small></div></div>
+<div><p class="hint">1年あたり。2019年1月〜2026年12月、特定口座・税引後の計算。</p><p>版2 の数字は、たくさん試した中から選んだ形の過去の計算です。<b>この先に見込めるのは、年 ＋10% くらい（＋5〜＋16%）</b>と見ています。推し量った数字です。</p><p>選ぶ力は、2025年と2026年に約半分に落ちています。元手が半分近くまで減ることもあります。</p></div></div></section>
+
+<section><h2>いま動いているもの</h2>
+<dl class="g g3"><div><dt>データ集め</dt><dd>株価・決算・会社の発表・信用残などを、平日の夕方と夜に集めている。</dd></div><div><dt>版2 の一覧</dt><dd>平日の夜に、約2,200の銘柄へ順位を付けて残す。</dd></div><div><dt>前の AI</dt><dd>改良は終わり。毎日の候補と仮想の売買は、まだ動いている。<a id="old" href="https://dakiishu-boop.github.io/kabuscout/old.html">前の画面を開く</a></dd></div></dl>
+<p class="hint" style="margin-top:24px">記録と計算のためのページです。投資をすすめるものではなく、成績を約束するものでもありません。</p></section>
 </main>
 <script>
 {
@@ -200,13 +223,21 @@ function head(){
   $('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}で売買</b>`+(good?'':'版2 の注文は、今日の14:00 を過ぎてから出します。');
   $('mark').hidden=!c.t;$('mark').style.top=`calc(var(--h)*${(c.h+10)%24})`;$('mark').firstElementChild.textContent=`いま ${Math.floor(c.h)}:${String(Math.floor(c.h%1*60)).padStart(2,'0')}`;
 }
+// 記録の画面: 期間の進み具合と、一覧の数（成績は読む日まで出さない）
+function record(){
+  const day=Date.parse(clock().day),a=Date.parse('2026-12-25'),m=Date.parse('2027-06-30'),z=Date.parse('2027-12-30'),left=Math.round((day<=m?m-day:z-day)/864e5);
+  $('track').firstElementChild.style.width=Math.min(100,Math.max(0,day<=m?(day-a)/(m-a)*50:50+(day-m)/(z-m)*50))+'%';
+  $('days').textContent=left>=0?`${day<=m?'1回目':'2回目'}に読む日まで、あと${left}日。`:'2回目に読む日を過ぎました。';
+  const c=(auto?.text||S.list||'').match(/一覧 (\d+)回、一覧の無い晩 (\d+)回/);
+  $('count').textContent=c?`貯まった一覧は ${c[1]}回、一覧を作れなかった晩は ${c[2]}回。`:'';
+}
 function drawPend(){
   const p=S.pend,due=p&&p.orders.length&&opened(p.date);
   $('pend').innerHTML=!due?'':`<div class="note pend"><h3>${say(p.date)}の晩に出した注文</h3><p class="hint">SBI の画面で売買できたかを見て、できなかったものはチェックを外します。</p>${p.orders.map((o,i)=>`<label><input type="checkbox" id="p${i}" checked>${o.side==='買'?'買った':'売った'}　${esc(o.code)} ${esc(o.name)} ${o.n==null?'全部':int(o.n)+'株'}</label>`).join('')}<div class="row" style="margin-top:8px"><button class="go" id="apply" type="button">持っている銘柄に入れる</button><button id="drop" type="button">入れずに消す</button></div></div>`;
   return due;
 }
 function draw(){
-  head();
+  head();record();
   const c=clock(),wait=drawPend(),L=demo?DEMO():source(),ok=L&&L.list.length&&L.keep.length,all=heldNow(),bad=all.filter(x=>!/^[0-9][0-9A-Z]{3}$/.test(x));
   const held=demo?DEMOIN.held:all.filter(x=>!bad.includes(x)),cash=demo?DEMOIN.cash:num(S.cash),value=demo?DEMOIN.value:num(S.value),qty=demo?DEMOIN.qty:S.qty;
   if(L&&!demo)for(const x of L.list)if(all.includes(x.code))S.names[x.code]=x.name;
@@ -273,7 +304,9 @@ $('pend').addEventListener('click',e=>{
 $('demo').addEventListener('click',()=>{demo=!demo;draw();if(demo&&innerWidth<900)$('out').scrollIntoView()});
 $('clear').addEventListener('click',()=>{S.list='';put();change()});
 $('copy').addEventListener('click',()=>{const done=()=>$('copied').textContent='コピーしました: '+RAW,no=()=>$('copied').textContent='コピーできませんでした。これを選んでコピーしてください: '+RAW;try{navigator.clipboard.writeText(RAW).then(done,no)}catch{no()}});
-function view(){const how=location.hash==='#how';$('how').hidden=!how;$('order').hidden=how;$('t-how').ariaCurrent=how?'page':null;$('t-order').ariaCurrent=how?null:'page'}
+const WEB=/(^|\.)github\.io$|^localhost$/.test(location.hostname),TABS=['order','how','record'];
+function view(){const h=location.hash.slice(1);if(WEB&&['today','history','paper','ai'].includes(h)){location.replace('old.html#'+h);return}
+  const on=TABS.includes(h)?h:'order';for(const k of TABS){$(k).hidden=k!==on;$('t-'+k).ariaCurrent=k===on?'page':null}}
 addEventListener('hashchange',()=>{view();scrollTo(0,0)});
 // 自動の読み込みは、kabuscout の Web ページに置いたときだけ（アーティファクトの中では、外のページを読めない）
 async function load(){
@@ -282,7 +315,7 @@ async function load(){
   draw();
 }
 const start=d=>{let o=d&&d.codes?d:null;if(!o)try{o=JSON.parse(localStorage.getItem(KEY))}catch{}if(o&&o.codes)S={...S,...o};put();
-  if(/(^|\.)github\.io$|^localhost$/.test(location.hostname)){auto={state:'wait'};load();setInterval(()=>document.hidden||load(),3e5)}else if(!S.list.trim()&&!S.pend)demo=true;
+  if(WEB){$('old').href='old.html';auto={state:'wait'};load();setInterval(()=>document.hidden||load(),3e5)}else if(!S.list.trim()&&!S.pend)demo=true;
   view();draw()};
 let last='';setInterval(()=>{const c=clock(),k=[c.want,c.open,c.h>=9].join();if(last&&k!==last)draw();else head();last=k},2e4);
 const hot=window.claude?.hot;hot?.snapshot?.(()=>S);hot?.ready?hot.ready(start):start(hot?.data);

@@ -56,17 +56,34 @@ jobs:
           cache-dependency-path: |
             requirements.lock
             requirements-upkeep.lock
-      # 本番の失敗が「ライブラリが入らない」ときは同じところで落ちるので、そのときは知らせるのに要る分だけ入れる（修復は試さない）
+      # 本番の失敗が「ライブラリが入らない」ときは同じところで落ちるので、そのときは知らせるのに要る分だけ入れる（修復は試さない）。
+      # その分も版とハッシュを固定した requirements-triage.lock から入れる（版を決めずに入れると、鍵を使う次の手順で新しい版が動くため。§159）。
+      # それも入らなければ、ライブラリを使わずに知らせる（scripts/notify_plain.py、標準ライブラリだけ）
       - name: Install
         id: install
         run: |
           if pip install --require-hashes -r requirements.lock -r requirements-upkeep.lock; then echo "full=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::requirements.txt が入らないので、失敗を知らせるのに要る分だけ入れる"
-            pip install numpy pandas requests pyyaml jpholiday packaging
+          elif pip install --require-hashes -r requirements-triage.lock; then
+            echo "::warning::requirements.lock が入らないので、失敗を知らせるのに要る分（requirements-triage.lock）だけ入れた"
             echo "full=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::requirements-triage.lock も入らない。ライブラリを使わずに知らせる"
+            echo "full=none" >> "$GITHUB_OUTPUT"
           fi
+      - name: Notify without libraries
+        if: steps.install.outputs.full == 'none'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          FAILED_URL: ${{ github.event.workflow_run.html_url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, inputs.run_id) }}
+          SELF_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then echo "dry-run: 知らせない"; exit 1; fi
+          python3 scripts/notify_plain.py "🚨 KabuScout: 本番が失敗し、自己保守もライブラリを入れられない" \
+            "失敗した実行: $FAILED_URL"$'\n'"自己保守の実行: $SELF_URL"$'\n'"lock（requirements.lock・requirements-triage.lock）から入らない。ハッシュの不一致なら、PyPI のファイルが差し替えられたおそれがある。自動では何もしない。ログを人が確かめる（JOURNAL §159）"
+          exit 1
       - name: Triage the failed run
+        if: steps.install.outputs.full != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

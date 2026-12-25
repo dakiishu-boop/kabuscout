@@ -3,8 +3,9 @@
   python research/fast_book.py due --book book                      # 今夜することがあるか（ワークフロー用）
   python research/fast_book.py decide --out book --end 2026-12-25   # その晩の一覧を1つ書き出す
   python research/fast_book.py report --book book --out out         # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す
+  （--form v3 で、版3 の候補の控え。report には版2 の一覧のフォルダを --peer で渡す。注文には使わない。§172）
 
-決まり（docs/JOURNAL.md §168）:
+決まり（PR 104 のブランチ claude/fervent-planck-tap3hg の docs/JOURNAL.md §168。ここの §172 も同じブランチの節。main の JOURNAL に同じ番号の節があっても、別の話）:
 - 一覧は毎晩1つ。決めた晩のものを後から書き換えない（1つの晩に1ファイル）。口座は、一覧と株価から毎回計算し直す。
 - 口座は、種の組ごとの7つと、人が使う「平均」（7組の日ごとの順位の平均）の8つ。一覧の無い晩は、注文を出さない晩として数える。
 - 夜に注文し、翌朝の寄付で約定する（S株の 14:00〜翌7:00 の注文）。空いた枠の買いは、売れた日の晩の一覧で決める。
@@ -30,6 +31,8 @@ from research import slow_book as B  # noqa: E402
 log = logging.getLogger("fast_book")
 AVG = B.AVG
 COLS = [f"s{k}" for k in V.SETS] + [AVG]
+V3 = replace(V.V2, label="front")                 # 版3 の候補（§172）: 学ぶ答えだけを「1〜5営業日後の騰落の平均の残り」に変える。2026-12-25 に固定した。変えない
+LATE = {"v2": pd.Timedelta(hours=6), "v3": pd.Timedelta(hours=6, minutes=45)}      # この時刻より後に始まった回では作らない（計算に約30分、注文は 7:00 まで。版3 の候補は、研究用の時間帯の確認に合わせる）
 KEEP_ROWS = 200                                   # 一覧に残す深さ（買ってよい銘柄の中の順位）。持ち続ける幅（50位）より広く
 
 
@@ -81,6 +84,25 @@ def replay(m: S.Mkt, lists: dict, col: str, rule: V.Rule | None = None) -> dict:
                 held={m.codes[j]: real(p[0], j) for j, p in pos.items() if p[2] < n} | {m.codes[t.j]: real(t.u, t.j) for t in tr[(tr["i1"] == n) & (tr["i0"] < n)].itertuples()})
 
 
+def form_of(name: str) -> V.Form:
+    return {"v2": V.V2, "v3": V3}[name]
+
+
+def read_form(folder: Path, f: V.Form) -> dict:
+    """形 f の一覧だけを読む。ほかの形の一覧が混ざっていたら止める（まちがった一覧で注文を出さないため）。"""
+    lists = B.read_lists(folder)
+    bad = [d for d, (_, i) in lists.items() if i.get("form", repr(f)) != repr(f)]
+    if bad:
+        raise SystemExit(f"{folder}: 別の形の一覧が混ざっています（{min(bad).date()} など {len(bad)}回）")
+    return lists
+
+
+def too_late(now: pd.Timestamp, form: str = "v2") -> bool:
+    """取引のある日の朝おそくから 15:30 まで。このときに「昨夜の一覧」を作っても、寄付の注文に間に合わない（GitHub の定時実行は何時間も遅れることがある）。"""
+    from kabuscout.pipeline import is_trading_day
+    return LATE[form] <= now - now.normalize() < pd.Timedelta(hours=15, minutes=30) and is_trading_day(now.normalize())
+
+
 def due(lists, day: pd.Timestamp) -> str:
     """その晩にすること: decide=一覧を作る / none=何もしない（休みの日と、もう一覧のある晩）。"""
     from kabuscout.pipeline import is_trading_day
@@ -105,7 +127,7 @@ def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG) ->
 
 
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
-    lists, r = B.read_lists(folder), V.V2.five
+    lists, r = read_form(folder, V.V2), V.V2.five
     if not lists:
         raise SystemExit("一覧が1つもありません")
     first, newest = min(lists), max(lists)
@@ -134,6 +156,31 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     return "\n".join(L + ["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.1%（売買代金1億円未満の銘柄は0.3%）のコストを引いています。"])
 
 
+def top(t: pd.DataFrame, k: int, col: str = AVG) -> set[str]:
+    """買ってよい銘柄の、上から k 銘柄。"""
+    return set(t[(t["elig"] == 1) & (t[col] >= 0)].nsmallest(k, col)["code"])
+
+
+def report_next(cfg: dict, folder: Path, peer: Path, end: str | None = None) -> str:
+    """版3 の候補の控え（§172）。版2 との重なりと注文の数だけを見る。注文に使う表は出さない。どちらを使うかも、ここでは決めない。"""
+    mine, base = read_form(folder, V3), read_form(peer, V.V2)
+    if not mine:
+        raise SystemExit("版3 の候補の一覧が1つもありません")
+    both, first = sorted(set(mine) & set(base)), min(mine)
+    L = ["**候補の控えです。この一覧で注文しないでください。** 注文に使うのは fast-book ブランチ（版2）の一覧だけです。", "",
+         "## 版3 の候補（§172）の控え（ペーパー）", f"最初の晩 {first.date()}、一覧 {len(mine)}回、版2 の一覧もある晩 {len(both)}回", ""]
+    if both:
+        m = B.market(cfg, str((both[0] - pd.Timedelta(days=B.PAST_DAYS)).date()), end)
+        R = [replay(m, {d: x[d] for d in both}, AVG, f.five) for x, f in ((base, V.V2), (mine, V3))]
+        same = {k: np.mean([len(top(base[d][0], k) & top(mine[d][0], k)) for d in both]) for k in (5, 25)}
+        L += [f"両方の一覧がある晩だけで、同じ日に始めてくらべる（株価 {m.cal[-1].date()} まで、元手{V3.five.capital / 1e4:,.0f}万円）。", "",
+              "| | 版2 | 版3 の候補 |", "|---|---|---|",
+              "| 約定した注文 | " + " | ".join(f"{2 * len(x['trades']) + len(x['held'])}件" for x in R) + " |",
+              "| 資産 | " + " | ".join(f"{x['eq'].iloc[-1]:,.0f}円" for x in R) + " |", "",
+              f"選ぶ銘柄の重なり（毎晩の平均）: 上位5のうち {same[5]:.1f}、上位25のうち {same[25]:.1f}"]
+    return "\n".join(L + ["", "※ この控えで、版2 と版3 の候補のどちらを使うかは決めません（日本だけの記録で見分けるには約27年以上かかる計算。PR 104 のブランチの docs/JOURNAL.md §172）。記録だけです。注文は出しません。"])
+
+
 def main(argv=None) -> int:
     import argparse
     import os
@@ -142,27 +189,32 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["due", "decide", "report"])
+    p.add_argument("--form", choices=list(LATE), default="v2", help="v2 = 版2（注文に使う一覧）、v3 = 版3 の候補の控え（§172）")
     p.add_argument("--book", default="book")
+    p.add_argument("--peer", default="peer", help="--form v3 の report で使う、版2 の一覧のフォルダ")
     p.add_argument("--out", default="out")
     p.add_argument("--end", default=None)
     p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
     a = p.parse_args(argv)
     if a.cmd == "due":
-        day = pd.Timestamp(a.end) if a.end else B.night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
-        print(f"work={due(B.read_lists(Path(a.book)), day)}\nday={day.date()}")
+        now = pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None)
+        day, late = (pd.Timestamp(a.end), False) if a.end else (B.night_of(now), too_late(now, a.form))
+        if late:
+            log.warning("%s に始まったので、%s の晩の一覧は作りません（寄付の注文に間に合わない）", now.strftime("%H:%M"), day.date())
+        print(f"work={'none' if late else due(B.read_lists(Path(a.book)), day)}\nday={day.date()}")
         return 0
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
     if a.cmd == "decide":
-        t, info = decide(cfg, a.end)
+        t, info = decide(cfg, a.end, form_of(a.form))
         if a.end and info["day"] != str(pd.Timestamp(a.end).date()):
             raise SystemExit(f"{a.end} の株価がまだ揃っていません（揃っているのは {info['day']} まで）。一覧は作りません")
         info.update(made_at=pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M JST"), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
         f = B.write_list(t, info, Path(a.out))
         print(f"=====FASTBOOK {f.name}=====\n{f.read_text(encoding='utf-8')}=====END=====")
         return 0
-    txt = report(cfg, Path(a.book), a.end)
+    txt = report(cfg, Path(a.book), a.end) if a.form == "v2" else report_next(cfg, Path(a.book), Path(a.peer), a.end)
     Path(a.out).mkdir(parents=True, exist_ok=True)
     (Path(a.out) / "fast_book.md").write_text(txt, encoding="utf-8")
     print(txt)

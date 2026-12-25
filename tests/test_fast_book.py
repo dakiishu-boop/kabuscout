@@ -119,3 +119,89 @@ def test_report_shows_orders_and_the_hand_list(monkeypatch, tmp_path):
     (tmp_path / f"{m.cal[119].date()}.csv").unlink()
     late = F.report({}, tmp_path)
     assert "晩の一覧がまだありません" in late and "自分の口座で回すとき" not in late and "一覧の無い晩 1回" in late
+
+
+# ---------------------------------------------------------------- 版2 の凍結・朝おそい回・版3 の候補（§172）
+def test_frozen_form_is_the_one_in_the_first_list():
+    """版2 の形が、最初の一覧（12/24 の晩）に書いた形から変わっていない。版3 の候補は、学ぶ答えだけが違う。"""
+    first = B.read_lists(F.ROOT / "research" / "fast_book")[pd.Timestamp("2026-12-24")][1]
+    assert first["form"] == repr(V.V2) and V.V2.label == "res"
+    assert F.V3 == replace(V.V2, label="front") and F.form_of("v2") is V.V2 and F.form_of("v3") is F.V3
+
+
+@pytest.mark.parametrize("now,form,late", [
+    ("2026-12-25 22:43", "v2", False), ("2026-12-28 04:43", "v2", False), ("2026-12-28 05:59", "v2", False), ("2026-12-28 06:00", "v2", True),
+    ("2026-12-28 08:47", "v2", True), ("2026-12-28 15:29", "v2", True), ("2026-12-28 15:30", "v2", False), ("2026-12-28 06:30", "v3", False), ("2026-12-28 06:45", "v3", True),
+    ("2026-12-26 08:47", "v2", False), ("2027-01-01 09:00", "v2", False)])                       # 土曜と元日の朝は、次の寄付がまだ先
+def test_late_morning_runs_make_no_list(now, form, late):
+    assert F.too_late(pd.Timestamp(now), form) is late
+
+
+def test_due_command_says_none_when_late(monkeypatch, tmp_path, capsys):
+    class Now(pd.Timestamp):
+        at = "2026-12-29 08:47"
+
+        @classmethod
+        def now(cls, tz=None):
+            return pd.Timestamp(cls.at, tz=tz)
+    monkeypatch.setattr(F.pd, "Timestamp", Now)
+    F.main(["due", "--book", str(tmp_path)])
+    assert capsys.readouterr().out == "work=none\nday=2026-12-28\n"
+    Now.at = "2026-12-29 04:43"
+    F.main(["due", "--book", str(tmp_path)])
+    assert capsys.readouterr().out == "work=decide\nday=2026-12-28\n"
+
+
+def test_next_form_learns_the_early_days_and_nothing_else_changes(monkeypatch):
+    """版3 の候補の一覧は、答えだけが 1〜5営業日後の平均の残り。学ぶ行・特徴量・種・対象は版2 と同じ。"""
+    d, m = _random_table(T=780, N=60)
+    m.turn20[:] = np.where(np.arange(60) < 20, 5e7, 5e8)
+    d["elig"] = ~(d["jj"] < 20)
+    got = {}
+
+    def fake(q, mk, y, hz, y0, y1, seed, every, cols):
+        got.setdefault(name, []).append((seed, hz, every, tuple(cols), q["elig"].copy(), y))
+        return q["X"][:, 3].astype("float32")
+    monkeypatch.setattr(S, "walk_forward", fake)
+    monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
+    monkeypatch.setattr(B, "do_not_buy", lambda cfg, day: {})
+    monkeypatch.setattr(B, "names", lambda cfg: {})
+    info = {}
+    for name in ("v2", "v3"):
+        info[name] = F.decide({}, f=F.form_of(name))[1]
+    a, b = got["v2"], got["v3"]
+    assert len(a) == len(b) == 21 and [x[:4] for x in a] == [x[:4] for x in b] and all((x[4] == z[4]).all() for x, z in zip(a, b))
+    want = {n: V.target(V.widen(d, m), m, lab, V.H) for n, lab in (("v2", "res"), ("v3", "front"))}
+    np.testing.assert_array_equal(a[0][5], want["v2"]), np.testing.assert_array_equal(b[0][5], want["v3"])
+    ok = np.isfinite(want["v2"]) & np.isfinite(want["v3"])
+    assert ok.mean() > 0.5 and not np.allclose(want["v2"][ok], want["v3"][ok])
+    assert info["v3"]["form"] == repr(F.V3) != info["v2"]["form"]
+
+
+def test_next_report_compares_common_nights_and_never_shows_an_order_table(monkeypatch, tmp_path):
+    m, score, elig = _data(T=120, seed=2)
+    five = V.Form(five=RULE)
+    monkeypatch.setattr(V, "V2", five)
+    monkeypatch.setattr(F, "V3", replace(five, label="front"))
+    monkeypatch.setattr(B, "market", lambda cfg, start, end: m)
+    mine, base = tmp_path / "mine", tmp_path / "base"
+    rng = np.random.default_rng(0)
+    other = score + rng.normal(0, 0.5 * np.nanstd(score), score.shape).astype(score.dtype)
+    for folder, sc, days, form in ((base, score, range(100, 119), V.V2), (mine, other, range(103, 120), F.V3)):
+        for day, (t, _) in _lists(m, sc, elig, days).items():
+            B.write_list(t, dict(day=str(day.date()), form=repr(form)), folder)
+    txt = F.report_next({}, mine, base)
+    assert txt.startswith("**候補の控えです。この一覧で注文しないでください。**") and "自分の口座で回すとき" not in txt and "今夜の買い" not in txt and "持ち続けてよい" not in txt
+    assert "一覧 17回、版2 の一覧もある晩 16回" in txt
+    nights = [m.cal[i] for i in range(103, 119)]
+    b, a = B.read_lists(base), B.read_lists(mine)
+    x, y = (F.replay(m, {d: q[d] for d in nights}, B.AVG, RULE) for q in (b, a))
+    assert f"| 約定した注文 | {2 * len(x['trades']) + len(x['held'])}件 | {2 * len(y['trades']) + len(y['held'])}件 |" in txt
+    assert f"| 資産 | {x['eq'].iloc[-1]:,.0f}円 | {y['eq'].iloc[-1]:,.0f}円 |" in txt
+    share = np.mean([len(F.top(b[d][0], 5) & F.top(a[d][0], 5)) for d in nights])
+    assert f"上位5のうち {share:.1f}" in txt and 0 < share < 5
+    for f in base.glob("*.csv"):                                          # 版2 の一覧がまだ無くても止まらない
+        f.unlink()
+    assert "版2 の一覧もある晩 0回" in F.report_next({}, mine, base)
+    with pytest.raises(SystemExit, match="別の形"):                         # 版3 の候補の一覧で、注文の表を作らない
+        F.report({}, mine)

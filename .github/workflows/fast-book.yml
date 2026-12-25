@@ -1,8 +1,11 @@
 # 短期の AI の版2（ジャーナル §168）の毎晩の一覧と、前向きの記録（ペーパーだけで、注文は出さない）。
 # 平日の晩に一覧を1つ作り、口座を計算し直した表と一緒に fast-book ブランチに残す。その晩の一覧がもうあれば、何もしない。
+# そのあと、版3 の候補（§172。注文には使わない）の控えを、別の仕事で fast-book-v3 ブランチに残す。
 # 本番のデータ（キャッシュ）は読むだけで保存しない。本番の口座・台帳・Web ページ・通知には触れない。main にも書かない。
+# ここの §168・§172 は、PR 104 のブランチ（claude/fervent-planck-tap3hg）の docs/JOURNAL.md の節（main の JOURNAL に同じ番号の節があっても、別の話）。
 name: fast-book
 
+# 時間どおりの起動は cron-job.org から（平日 21:45 JST。本番の 21:17 の回が終わった後）。GitHub の定時実行は何時間も遅れるので予備
 on:
   schedule:
     - cron: "43 13 * * 1-5"   # 22:43 JST（本番の 21:17 の実行の後）
@@ -36,18 +39,59 @@ jobs:
         run: python research/fast_book.py due --book book | tee -a "$GITHUB_OUTPUT"
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         if: steps.due.outputs.work != 'none'
-        run: python3 .github/scripts/research_gate.py --minutes 75
+        run: python3 .github/scripts/research_gate.py --minutes 75 --after-daily
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       # 本番のデータを読むだけで戻す。保存（save）はしない
-      - uses: actions/cache/restore@v5
+      - id: c
+        uses: actions/cache/restore@v5
         if: steps.due.outputs.work != 'none'
         with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
       - name: 一覧を作る（その日の株価が揃っていなければ失敗で止まり、次の予備の実行でやり直す）
         if: steps.due.outputs.work != 'none'
         run: python research/fast_book.py decide --out book --end ${{ steps.due.outputs.day }}
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}
       - name: 口座を計算し直して表にする
         if: steps.due.outputs.work != 'none'
         run: python research/fast_book.py report --book book --out out && cat out/fast_book.md >> "$GITHUB_STEP_SUMMARY"
       - name: fast-book ブランチに残す
         if: steps.due.outputs.work != 'none'
         run: bash .github/scripts/slow_book_branch.sh write book out/fast_book.md
+
+  # 版3 の候補（ジャーナル §172）の控え。注文には使わない。版2 の一覧ができた後に、別の機械・別のブランチで動かす。ここが失敗しても、版2 の一覧には触れない
+  next:
+    needs: book
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      BOOK_BRANCH: fast-book-v3
+      BOOK_DIR: research/fast_book_v3     # main に入っている最初の一覧（12/25 の晩）
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - name: これまでの一覧を読む（版3 の候補と、くらべる版2）
+        run: |
+          bash .github/scripts/slow_book_branch.sh read book
+          BOOK_BRANCH=fast-book BOOK_DIR=research/fast_book bash .github/scripts/slow_book_branch.sh read peer
+      - id: due
+        name: 今夜することがあるか
+        run: python research/fast_book.py due --form v3 --book book | tee -a "$GITHUB_OUTPUT"
+      - name: 研究用の時間帯の確認（§130）
+        if: steps.due.outputs.work != 'none'
+        run: python3 .github/scripts/research_gate.py --minutes 75 --after-daily
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - id: c
+        uses: actions/cache/restore@v5
+        if: steps.due.outputs.work != 'none'
+        with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - name: 候補の一覧を作り、版2 とくらべる表を書いて、fast-book-v3 ブランチに残す
+        if: steps.due.outputs.work != 'none'
+        run: |
+          python research/fast_book.py decide --form v3 --out book --end ${{ steps.due.outputs.day }}
+          python research/fast_book.py report --form v3 --book book --peer peer --out out
+          cat out/fast_book.md >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/slow_book_branch.sh write book out/fast_book.md
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}

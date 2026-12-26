@@ -66,7 +66,7 @@ def reason(jobs: list[dict]) -> str:
     for j in jobs:
         for s in j.get("steps") or []:
             if j.get("name") == "book" and s.get("conclusion") in BAD:
-                return next((w for k, w in WHY if k in s["name"]), "作る準備の途中で止まりました")
+                return next((w for k, w in WHY if k in s["name"]), "作る作業が途中で止まりました")
     return "作る作業が途中で止まりました"
 
 
@@ -80,6 +80,14 @@ def _api(path: str):
 def _why(e: Exception) -> str:
     """例外の文には Webhook の住所が入ることがあるので、種類と HTTP の番号だけにする（Actions のログは公開）。"""
     return type(e).__name__ + (f"（HTTP {e.code}）" if isinstance(e, urllib.error.HTTPError) else "")
+
+
+def _runs(me: str) -> list[dict]:
+    return [r for r in _api("actions/workflows/fast-book.yml/runs?per_page=30").get("workflow_runs", []) if int(r["id"]) < int(me)]
+
+
+def _jobs(me: str) -> list[dict]:
+    return _api(f"actions/runs/{me}/jobs?per_page=30").get("jobs", [])
 
 
 def there_is(day: date, branch: str) -> bool | None:
@@ -122,7 +130,12 @@ def main(argv=None) -> int:
     day = date.fromisoformat(a.day) if a.day else night_of(now)
     me = os.environ.get("GITHUB_RUN_ID", "0")
     url = f"https://github.com/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{me}"
-    if a.test:
+    if a.test:                                            # GitHub を読むところも通して、結果だけログに出す
+        for name, read in (("一覧があるか", lambda: there_is(day, a.branch)), ("前の回の数", lambda: len(_runs(me))), ("この回の仕事の数", lambda: len(_jobs(me)))):
+            try:
+                print(f"{day} の晩: {name} =", read())
+            except Exception as e:
+                print(f"{name} を読めませんでした:", _why(e))
         title, text = words("まだ", day, "これは試しなので、わけはありません", url)
         done = send("🔔 これは試しの知らせです。何もしなくて大丈夫です", "一覧ができなかった晩は、下の形で届きます。\n\n" + "\n".join("> " + x for x in (title, *text.split("\n"))))
         print("試しの知らせを送った先:", "・".join(done) or "なし")
@@ -130,7 +143,7 @@ def main(argv=None) -> int:
     is_open = a.open == "yes" if a.open else maybe_open(day)
     today_open = a.today_open == "yes" if a.today_open else maybe_open(now.date())
     try:
-        others = [r for r in _api("actions/workflows/fast-book.yml/runs?per_page=30").get("workflow_runs", []) if int(r["id"]) < int(me)]
+        others = _runs(me)
     except Exception as e:                                # 読めなければ、二重になっても送る側
         print("前の回を読めませんでした:", _why(e))
         others = []
@@ -139,7 +152,7 @@ def main(argv=None) -> int:
         print(f"{day} の晩: 知らせることはありません")
         return 0
     try:
-        why = reason(_api(f"actions/runs/{me}/jobs?per_page=30").get("jobs", []))
+        why = reason(_jobs(me))
     except Exception:
         why = reason([])
     done = send(*words(kind, day, why, url))

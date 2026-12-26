@@ -72,7 +72,7 @@ def test_reason_reads_the_step_names_of_the_workflow():
         name = next(s for s in steps if key in s)
         jobs = [{"name": "miss", "steps": []}, {"name": "book", "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": name, "conclusion": "failure"}]}]
         assert m.reason(jobs) == why
-    assert m.reason([{"name": "book", "steps": [{"name": "Run pip install", "conclusion": "failure"}]}]) == "作る準備の途中で止まりました"
+    assert m.reason([{"name": "book", "steps": [{"name": "Run pip install", "conclusion": "failure"}]}]) == "作る作業が途中で止まりました"
     assert m.reason([]) == "作る作業が途中で止まりました"
 
 
@@ -155,8 +155,9 @@ def test_secrets_stay_out_of_the_log(web, capsys):
     assert "HTTP 404" in out and "SECRET" not in out and "TOPIC" not in out
 
 
-def test_trial_is_marked(web):
+def test_trial_is_marked(web, capsys):
     web.listed = True
     assert m.main(["--test", "--now", "2026-12-27T12:00"]) == 0
     c = json.loads(web.sent[0][2])["content"]
     assert "試しの知らせ" in c and "まだできていません" in c
+    assert "一覧があるか = True" in capsys.readouterr().out      # 本物の GitHub を読めるかも、試しの回で分かる

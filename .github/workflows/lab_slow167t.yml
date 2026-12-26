@@ -1,0 +1,62 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167 の弱点さがしのループのうち、クラウドにしか無いデータ（決算の日・適時開示）が要る試し。
+# 使うのは設計の期間（2018-12-31 まで）だけ。2019年以降の株価は読み込まない（trial_seed が確かめる）。
+# データは本番の 12/23 21:17 の実行が保存したキャッシュに固定し、復元するだけで保存しない。台帳・Web ページ・通知には触れない。
+name: lab-slow167t
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_slow167t.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-51330114754
+
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        seed: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: ls data data/prices && test -f data/tdnet.parquet && test -f data/earnings.parquet
+      - run: python research/slow_167.py trial --seed ${{ matrix.seed }} --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "slow167t-${{ matrix.seed }}", path: out}
+  compare:
+    needs: trial
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 10
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "slow167t-*", path: out, merge-multiple: true}
+      - run: python research/slow_167.py compare --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: compare-slow167t, path: out/compare.txt}

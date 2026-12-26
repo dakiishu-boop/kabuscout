@@ -1,0 +1,108 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167 の確かめ7: 短期の AI × S株から、後から直されうる値（予想との差 earn_surprise）だけを抜いて測る（seed・table）。
+# その後に確かめ10（参考）: 39本のまま、点を付けるときだけ、使い始めの晩の予想との差を欠けにして測る（blind・table_blind）。
+# div: 前向きの記録の最初の一覧（12/23 の晩）の銘柄の配当利回りを、一覧と同じ保存データから書き出す（確かめ9 の読み方2。表示だけ）。
+# 読み方は docs/JOURNAL.md §167 の確かめ7・確かめ10（どちらも結果の前に commit）。データは監査・確かめ3 と同じキャッシュを復元するだけで保存しない。台帳・Web ページ・通知には触れない。
+# 成果物は集計の数字だけ（株価の表は上げない）。動かし直してよいのは、表が出る前に機械の都合で落ちたときだけ。
+name: lab-short167f
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_short167f.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  seed:
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [0, 1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/short_167_audit.py seed --set ${{ matrix.set }} --drop earn_surprise --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "short167f-${{ matrix.set }}", path: out}
+  table:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "short167f-*", path: out, merge-multiple: true}
+      - run: python research/short_167_audit.py table --out out
+  blind:
+    needs: table                                  # 表が出てから始める（研究用の同時8本の上限に、1本の余裕を残す）
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [0, 1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/short_167_audit.py seed --set ${{ matrix.set }} --blind earn_surprise --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "short167g-${{ matrix.set }}", path: out}
+  table_blind:
+    needs: blind
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "short167g-*", path: out, merge-multiple: true}
+      - run: python research/short_167_audit.py table --out out
+  div:
+    needs: table_blind                            # いちばん最後（急がない）
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 15
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/slow_book.py div --book research/slow_book --end 2026-12-23

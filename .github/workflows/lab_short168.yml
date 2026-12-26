@@ -1,0 +1,50 @@
+# 研究用（作業ブランチだけ・読むだけ）。§168 の段2: 短期の AI × S株の版2の案（案1・3・4・6・7・8）を、38本の特徴量で 2012〜2018年だけ比べる。
+# 決まりと読み方は docs/JOURNAL.md §168（どの案の成績も見る前に commit）。2019年以降の株価は使わない（short_168.one_set が確かめて、混じっていれば止まる）。
+# データは §167 と同じキャッシュを復元するだけで保存しない。台帳・Web ページ・通知には触れない。成果物は集計の数字だけ（株価の表は上げない）。
+name: lab-short168
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_short168.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  seed:
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [0, 1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 60
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/short_168.py seed --set ${{ matrix.set }} --start 2012-01-04 --end 2018-12-31 --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "short168-${{ matrix.set }}", path: out}
+  table:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "short168-*", path: out, merge-multiple: true}
+      - run: python research/short_168.py table --out out

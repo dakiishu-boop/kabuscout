@@ -1,0 +1,31 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167 の確かめ5: Yahoo の決算の日付が、TDnet の本当の発表より早くないかを数える。
+# 読み方は docs/JOURNAL.md §167 の確かめ5（結果の前に commit）。データは監査と同じキャッシュを復元するだけで保存しない。出すのは件数と割合だけ。
+name: lab-short167d
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_short167d.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  dates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 12
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/short_167_audit.py dates

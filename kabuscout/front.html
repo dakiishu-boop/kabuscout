@@ -43,11 +43,11 @@ details.card{padding-block:4px}details.card[open]{padding-bottom:16px}
 /* 今夜の注文 */
 #order{display:grid;grid-template-columns:minmax(0,1fr);padding-bottom:24px}
 .hero{position:relative;overflow:hidden;border-radius:24px;color:#fff;background:linear-gradient(#0a1a3f,#1f4a86);padding:20px 20px 22px;min-height:172px;margin:0 0 26px;isolation:isolate}
-.hero.day{background:linear-gradient(#1b5fae,#3a83c9)}
-.hero svg{position:absolute;inset:auto 0 0 auto;height:172px;width:auto;z-index:-1}.hero .sun{display:none}.hero.day .sun{display:block}.hero.day .night{display:none}
+.hero.noon{background:linear-gradient(#1b5fae,#2f76bd)}
+.hero svg{position:absolute;inset:auto 0 0 auto;height:172px;width:auto;z-index:-1}.hero .sun{display:none}.hero.noon .sun{display:block}.hero.noon .night{display:none}
 #now{margin:0;font-size:15px;line-height:1.5;max-width:15.5em}#now b{display:block;font-size:25px;line-height:1.32;font-weight:700;margin:2px 0 6px}
 .stat{display:flex;gap:12px;align-items:center}.stat i{flex:none;width:28px;height:28px;border-radius:50%;background:var(--gray);display:grid;place-items:center}.stat i::before{content:"";width:12px;height:6px;border:solid #fff;border-width:0 0 2.5px 2.5px;transform:translateY(-1px) rotate(-45deg)}.stat p{margin:0}
-.stat i.no::before{width:0;height:12px;border-width:0 0 0 2.5px;transform:none}.stat i.yes{background:var(--ok)}
+.stat i.no::before{width:4px;height:4px;border:0;border-radius:50%;background:#fff;box-shadow:-7px 0 #fff,7px 0 #fff;transform:none}.stat i.yes{background:var(--ok)}
 :root .stat i.yes{background:light-dark(#248a3d,#1f8f3d)}
 .codes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.codes input{text-align:center;padding:10px 2px;text-transform:uppercase;font-weight:600}.codes small{display:block;text-align:center;font-size:13px;line-height:1.3;color:var(--soft);padding-top:4px;overflow:hidden;max-height:2.7em}
 .cell{display:flex;align-items:center;gap:12px;padding-block:6px!important}.cell label{white-space:nowrap}.cell input{flex:1 1 0;background:none;text-align:right;padding-inline:4px;font-size:18px}.cell span{color:var(--soft)}
@@ -244,7 +244,7 @@ function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}}
 function put(){for(const k of['list','cash','value'])$(k).value=S[k];S.codes.forEach((c,i)=>$('c'+i).value=c)}
 function head(){
   const c=clock(),[d,w,good]=c.fill;
-  $('hero').classList.toggle('day',!good);$('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}で売買</b>`+(good?'':'フクロウの注文は、今日の14:00 を過ぎてから出します。');
+  $('hero').classList.toggle('noon',!good);$('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}<span style="white-space:nowrap">で売買</span></b>`+(good?'':'フクロウの注文は、今日の14:00 を過ぎてから出します。');
   $('mark').hidden=!c.t;$('mark').style.top=`calc(var(--h)*${(c.h+10)%24})`;$('mark').firstElementChild.textContent=`いま ${Math.floor(c.h)}:${String(Math.floor(c.h%1*60)).padStart(2,'0')}`;
 }
 // 記録の画面: 期間の進み具合と、一覧の数（成績は読む日まで出さない）
@@ -271,7 +271,7 @@ function draw(){
   const P0=S.list.trim()?parse(S.list):null,r=$('read');r.className='hint';
   r.textContent=!P0?'':P0.list.length&&P0.keep.length?`読めました: ${P0.date?say(P0.date)+'の晩、':''}候補 ${P0.list.length}銘柄、持ち続けてよい ${P0.keep.length}銘柄`:P0.late?'今夜の一覧は、まだできていません。':'読めません。一覧のページの文を、全部コピーして貼ってください。';
   if(P0&&!(P0.list.length&&P0.keep.length))r.className='warn';
-  if(auto){$('autobox').hidden=false;const A=auto.text?parse(auto.text):null;$('light').className=A&&A.date===c.want&&A.list.length?'yes':'no';$('help').hidden=$('light').className==='yes';
+  if(auto){$('autobox').hidden=false;const A=auto.text?parse(auto.text):null;const ok=A&&A.date===c.want&&A.list.length;$('light').className=ok&&c.open?'yes':'no';$('help').hidden=!!ok;
     $('auto').innerHTML=auto.state==='wait'?'一覧を読んでいます。':A&&A.date===c.want&&A.list.length?`<b>${say(A.date)}の晩の一覧を、自動で読みました。</b>`:A?`一番新しい一覧は ${say(A.date||A.day||c.want)}の晩のものです。今夜の分ができると、自動で入れ替わります。`:auto.state==='none'?'一覧はまだ1つもできていません。できると、自動で読みます。':'一覧を自動で読めませんでした。下に貼ってください。';
     $('paste').hidden=!!(A&&A.list.length)&&!S.list.trim();}
   let h='';ORD=[];

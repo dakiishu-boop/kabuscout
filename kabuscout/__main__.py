@@ -7,7 +7,7 @@
   train        再学習だけ実行
   notify-test  通知チャネルのテスト送信
   status       データ・モデル・成績の状況
-  site         Webページだけ作り直す（site/index.html）
+  site         Webページだけ作り直す（site/index.html・old.html）
   research     研究ループ（過去データで戦略の条件を調整）→ 再学習 → 過去ペーパートレード → 通知
   backtest     過去ペーパートレードだけ実行
   backup --repo-dir DIR   取り直せないデータを private のバックアップ用リポジトリ（checkout 済み）に送る

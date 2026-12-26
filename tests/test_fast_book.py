@@ -205,3 +205,29 @@ def test_next_report_compares_common_nights_and_never_shows_an_order_table(monke
     assert "版2 の一覧もある晩 0回" in F.report_next({}, mine, base)
     with pytest.raises(SystemExit, match="別の形"):                         # 版3 の候補の一覧で、注文の表を作らない
         F.report({}, mine)
+
+
+def _night(folder, day="2026-12-30"):
+    t = pd.DataFrame(dict(code=["1111", "2222", "3333"], name=["甲", "乙", "丙"], small=0, elig=[1, 0, 1], **{c: [2, 1, 3] for c in F.COLS}))
+    folder.mkdir(exist_ok=True)
+    return B.write_list(t, {"day": day}, folder)
+
+
+def test_notice_says_the_deadline_after_the_holidays(tmp_path):
+    _night(tmp_path / "book")
+    t = B.read_lists(tmp_path / "book")[pd.Timestamp("2026-12-30")][0]
+    title, text = F.notice(t, pd.Timestamp("2026-12-30"), "https://example.test/")
+    assert "12/30（水）の晩" in title and "1/4（月）" in text and "https://example.test/" in text  # 12/31〜1/3 は休み
+    assert "1111 甲、3333 丙" in text and "2222" not in text  # 買えない銘柄は書かない
+
+
+def test_notify_sends_only_for_tonight(tmp_path, monkeypatch, capsys):
+    from kabuscout import notify
+    sent = []
+    monkeypatch.setattr(notify, "send_text", lambda cfg, title, text: sent.append(title) or ["discord"])
+    _night(tmp_path / "book")
+    assert F.main(["notify", "--book", str(tmp_path / "book"), "--end", "2026-12-30"]) == 0
+    assert len(sent) == 1 and "discord" in capsys.readouterr().out
+    with pytest.raises(SystemExit):  # 今夜の一覧が無いのに「できました」と送らない
+        F.main(["notify", "--book", str(tmp_path / "book"), "--end", "2027-01-04"])
+    assert len(sent) == 1

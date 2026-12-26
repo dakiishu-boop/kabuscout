@@ -1,4 +1,4 @@
-# 短期の AI の版2（ジャーナル §168）の毎晩の一覧と、前向きの記録（ペーパーだけで、注文は出さない）。
+# 短期の AI の版2（呼び名はフクロウ、ジャーナル §168）の毎晩の一覧と、前向きの記録（ペーパーだけで、注文は出さない）。
 # 平日の晩に一覧を1つ作り、口座を計算し直した表と一緒に fast-book ブランチに残す。その晩の一覧がもうあれば、何もしない。
 # そのあと、版3 の候補（§172。注文には使わない）の控えを、別の仕事で fast-book-v3 ブランチに残す。
 # 本番のデータ（キャッシュ）は読むだけで保存しない。本番の口座・台帳・Web ページ・通知には触れない。main にも書かない。
@@ -56,6 +56,11 @@ jobs:
       - name: fast-book ブランチに残す
         if: steps.due.outputs.work != 'none'
         run: bash .github/scripts/slow_book_branch.sh write book out/fast_book.md
+      - name: 一覧ができたことを知らせる（Discord・ntfy。送れなくても、一覧は成功のまま）
+        if: steps.due.outputs.work != 'none'
+        continue-on-error: true
+        run: python research/fast_book.py notify --book book --end ${{ steps.due.outputs.day }}
+        env: {DISCORD_WEBHOOK_URL: "${{ secrets.DISCORD_WEBHOOK_URL }}", NTFY_TOPIC: "${{ secrets.NTFY_TOPIC }}"}
 
   # 版3 の候補（ジャーナル §172）の控え。注文には使わない。版2 の一覧ができた後に、別の機械・別のブランチで動かす。ここが失敗しても、版2 の一覧には触れない
   next:

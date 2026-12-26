@@ -146,10 +146,10 @@ def test_due_command_says_none_when_late(monkeypatch, tmp_path, capsys):
             return pd.Timestamp(cls.at, tz=tz)
     monkeypatch.setattr(F.pd, "Timestamp", Now)
     F.main(["due", "--book", str(tmp_path)])
-    assert capsys.readouterr().out == "work=none\nday=2026-12-28\n"
+    assert capsys.readouterr().out == "work=none\nday=2026-12-28\nopen=yes\ntoday_open=yes\n"
     Now.at = "2026-12-29 04:43"
     F.main(["due", "--book", str(tmp_path)])
-    assert capsys.readouterr().out == "work=decide\nday=2026-12-28\n"
+    assert capsys.readouterr().out == "work=decide\nday=2026-12-28\nopen=yes\ntoday_open=yes\n"
 
 
 def test_next_form_learns_the_early_days_and_nothing_else_changes(monkeypatch):

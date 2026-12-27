@@ -18,7 +18,7 @@ h3{font-size:17px;line-height:1.45;margin:0 0 4px;font-weight:600}
 p{margin:0 0 10px}a{color:var(--tint);text-decoration:none}a:hover{text-decoration:underline}b{font-weight:600}
 .hint{color:var(--soft);font-size:14px;line-height:1.55}
 .top{padding-top:20px;margin-bottom:14px}.top .w{display:flex;align-items:center;gap:12px}
-.icon{width:44px;height:44px;flex:none;border-radius:10.5px;display:block}
+
 /* 画面の切り替え: スマホは下のタブ、広い画面は上の切り替え */
 nav{position:fixed;z-index:5;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:var(--bar);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
 nav a{display:grid;justify-items:center;gap:2px;padding:8px 4px 7px;font-size:13px;line-height:1.3;font-weight:500;color:var(--soft);min-height:56px}nav a:hover{text-decoration:none}
@@ -74,7 +74,8 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{padding:9px 6px;b
 .day .b{position:relative;padding:11px 16px;color:#fff;border-radius:14px;line-height:1.45;border:solid var(--card);border-width:0 0 4px;background-clip:padding-box}
 .day .b b{display:block;font-size:18px;font-weight:600}.day .b .e{position:absolute;left:16px;right:12px;font-size:14px;border-top:1px solid rgb(255 255 255/.4);padding-top:4px}
 .b1{height:calc(var(--h)*17);background:linear-gradient(#1f4a86,#0a1a3f)}.b2,.b3{height:calc(var(--h)*3.5);background:var(--gray);font-size:14px}
-#mark{position:absolute;margin-top:25px;left:72px;right:18px;border-top:2px solid #ffcc00;height:0;z-index:2}#mark span{position:absolute;right:0;top:-13px;background:#ffcc00;color:#1d1d1f;font-weight:600;font-size:14px;line-height:24px;border-radius:12px;padding:0 10px}
+#mark{position:absolute;margin-top:25px;left:12px;width:66px;border-top:2px solid #ffcc00;height:0;z-index:2}#mark::after{content:'';position:absolute;right:-5px;top:-6px;width:10px;height:10px;border-radius:50%;background:#ffcc00}
+#mark span{position:absolute;left:0;top:-19px;width:50px;text-align:center;background:#ffcc00;color:#1d1d1f;font-weight:600;font-size:13px;line-height:1.25;border-radius:10px;padding:2px 0}
 .rank>div{display:grid;grid-template-columns:104px minmax(0,1fr);gap:12px;align-items:center;padding-block:15px}.rank b{color:#fff;border-radius:980px;text-align:center;font-size:15px;padding:5px 0;white-space:nowrap}.rank>*+*::before{left:134px!important}
 dl{margin:0}dt{font-weight:600}dd{margin:0;color:var(--soft);font-size:15px;line-height:1.6}
 .bar{display:flex;font-size:14px;font-weight:600;color:#fff;margin:4px 0 16px;line-height:1.35;border-radius:12px;overflow:hidden}.bar span{padding:11px 12px;background:light-dark(#d70015,#b8202a)}.bar .x{background:var(--gray)}
@@ -85,7 +86,7 @@ ol.n{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:10px}ol.n li{bac
 .yr{display:grid;gap:16px}.yr div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:baseline}.yr b{font-size:19px;font-weight:700}.yr u{grid-column:1/-1;height:12px;border-radius:6px;background:var(--gray)}.yr small{grid-column:1/-1;font-size:14px;color:var(--soft)}
 @media(max-width:374px){#now b{font-size:22px}.t{gap:10px}.t .q{font-size:25px}.head h2{font-size:23px}.sum b{font-size:19px}}
 @media(min-width:700px){
-body{padding-bottom:32px}.top{position:sticky;top:0;z-index:5;padding-block:12px;margin-bottom:20px;background:var(--bar);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}h1{font-size:22px}.icon{width:38px;height:38px;border-radius:9px}
+body{padding-bottom:32px}.top{position:sticky;top:0;z-index:5;padding-block:12px;margin-bottom:20px;background:var(--bar);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}h1{font-size:22px}
 nav{position:static;margin-left:auto;display:flex;background:var(--fill);border:0;border-radius:980px;padding:3px;backdrop-filter:none;-webkit-backdrop-filter:none}nav a{display:block;padding:8px 20px;min-height:0;font-size:15px;line-height:24px;color:var(--ink);border-radius:980px}nav a[aria-current]{background:light-dark(#fff,#636366);color:var(--ink);box-shadow:0 1px 4px rgb(0 0 0/.14)}nav svg{display:none}
 #order{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:28px;align-items:start}.g{grid-template-columns:repeat(2,minmax(0,1fr))}
 ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -93,7 +94,7 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(min-width:700px) and (max-width:899px){#order{gap:18px}#now b{font-size:21px}.hero{min-height:150px}.hero svg{height:132px}.t .q span{display:block;margin:0}.sum{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<header class="top"><div class="w"><svg class="icon" viewBox="0 0 120 120" aria-hidden="true"><defs><linearGradient id="g1" x2="0" y2="1"><stop stop-color="#2f6bc0"/><stop offset="1" stop-color="#0a1a3f"/></linearGradient></defs><path d="M0 0h120v120H0z" fill="url(#g1)"/><path d="M24 26 42 35Q60 28 78 35L96 26Q103 48 101 74 100 124 60 126 20 124 19 74 17 48 24 26Z" fill="#fff"/><circle cx="43" cy="59" r="17" fill="#0f2c5c"/><circle cx="77" cy="59" r="17" fill="#0f2c5c"/><circle cx="43" cy="59" r="11.5" fill="#fc0"/><circle cx="77" cy="59" r="11.5" fill="#fc0"/><circle cx="44" cy="59" r="5.5" fill="#1d1d1f"/><circle cx="76" cy="59" r="5.5" fill="#1d1d1f"/><path d="m60 67 6.500 8-6.500 10-6.500-10Z" fill="#ff9500"/></svg><h1>フクロウの注文票</h1>
+<header class="top"><div class="w"><h1>フクロウの注文票</h1>
 <nav aria-label="画面"><a href="#order" id="t-order"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4 8.500 8.500 0 1 0 20 14.500Z"/></svg>今夜の注文</a><a href="#how" id="t-how"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500C10 5 7 4.500 3.500 4.800v13.400c3.500-.3 6.500.2 8.500 1.700 2-1.500 5-2 8.500-1.700V4.800C17 4.500 14 5 12 6.500Zm0 0v13.400"/></svg>しくみ</a><a href="#record" id="t-record"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11m5.300 9V5m5.400 15v-6M20 20V8"/></svg>記録</a></nav></div></header>
 
 <main class="w" id="order">
@@ -126,7 +127,7 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 <section><h2>夜に出した注文は、<wbr>次の朝9時の値段で<wbr>売買される</h2>
 <div class="g"><div class="card day" aria-label="1日の流れ">
 <time>14:00</time><div class="b b1"><b>ここで出すと、次の朝9時の値段</b>フクロウの注文は、必ずこの時間に出す
-<div class="e" style="top:calc(var(--h)*8.25)">22:15ごろ　一覧ができる → 注文を出す</div><div class="e" style="top:calc(var(--h)*14.4)">7:00　締め切り</div></div>
+<div class="e" style="top:calc(var(--h)*8.25)">22:15ごろ　一覧ができる</div><div class="e" style="top:calc(var(--h)*14.4)">7:00　締め切り</div></div>
 <time>7:00</time><div class="b b2"><b>昼12時半の値段になる</b>9:00 に、夜の注文が売買される</div>
 <time>10:30</time><div class="b b3"><b>夕方の終わりの値段になる</b>フクロウでは使わない</div>
 <time>14:00</time><div></div><div id="mark" hidden><span></span></div></div>

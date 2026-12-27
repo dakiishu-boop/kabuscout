@@ -21,10 +21,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {key: "51583223281", cmd: "a2"}
-          - {key: "51583223281", cmd: "b1"}
-          - {key: "51583223281", cmd: "watch"}
-          - {key: "51583223281", cmd: "hold 42 hyp"}
+          - {key: "52050342495-seeds", cmd: "a2"}
+          - {key: "52050342495-seeds", cmd: "watch"}
+          - {key: "52050342495-seeds", cmd: "hold 42"}
+          - {key: "52050342495-seeds", cmd: "hold 43"}
+          - {key: "52050342495-seeds", cmd: "hold 44"}
+          - {key: "52050342495-seeds", cmd: "hold 45"}
+          - {key: "52050342495-seeds", cmd: "hold 46"}
+          - {key: "52050342495-seeds", cmd: "hold 47"}
+          - {key: "52050342495-seeds", cmd: "hold 48"}
     name: ${{ matrix.cmd }} ${{ matrix.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 75

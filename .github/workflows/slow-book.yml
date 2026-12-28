@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      # 特徴量・データの読み方・ライブラリの版を、最初の一覧と同じ中身に固定する（main が変わっても、形が黙って変わらないように）
+      - name: 本番のコードを固定する
+        run: bash .github/scripts/slow_book_code.sh ac35c517277e1552085ce8d36d04d0af5c6bc740
       - uses: actions/setup-python@v6
         with: {python-version: "3.11"}
       - run: pip install --require-hashes -r requirements.lock

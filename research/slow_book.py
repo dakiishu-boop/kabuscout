@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -48,18 +49,20 @@ def last_full_day(seen: np.ndarray, share: float = 0.97) -> int:
 
 
 def do_not_buy(cfg: dict, day: pd.Timestamp) -> dict[str, str]:
-    """新しく買わない銘柄（本番と同じ）: 監理・整理銘柄と上場廃止予定、買収（TOB・MBO）の発表があった銘柄。"""
+    """新しく買わない銘柄（本番と同じ）: 監理・整理銘柄と上場廃止予定、買収（TOB・MBO）の発表があった銘柄。
+    ファイルがあるのに読めないときは、除外なしで続けずに失敗で止まる（コードを固定したので、保存データの形が変わると読めなくなることがある）。"""
     out: dict[str, str] = {}
+    from kabuscout import tdnet
     p = Path(cfg["data"]["db_path"]).parent / "alerts.json"
-    try:
+    if p.exists():
         out.update(json.loads(p.read_text())["codes"])
-    except Exception as e:
-        log.warning("監理・整理銘柄の一覧が読めません（除外なしで続けます）: %s", type(e).__name__)
-    try:
-        from kabuscout import tdnet
-        out.update(tdnet.pending_buyouts(tdnet.load(cfg), day))
-    except Exception as e:
-        log.warning("買収の発表の一覧が読めません（除外なしで続けます）: %s", type(e).__name__)
+    else:
+        log.warning("監理・整理銘柄の一覧がありません（除外なしで続けます）")
+    td = tdnet.load(cfg)
+    if td is None:
+        log.warning("買収の発表の一覧がありません（除外なしで続けます）")
+    else:
+        out.update(tdnet.pending_buyouts(td, day))
     return out
 
 
@@ -123,6 +126,7 @@ def decide(cfg: dict, end: str | None = None, seeds=SEEDS, since: pd.Timestamp |
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()),
                 skipped={c: w for c, w in bad.items() if c in set(m.codes[elig[i]])}, spec=asdict(S.FINAL),
                 fixes=[x for x in S._plain(d["fixes"]) if x[2] >= str(m.cal[max(i - 60, 0)].date())])
+    info["code"] = os.environ.get("CODE_COMMIT", "?")                # 固定した本番のコード（slow_book_code.sh）
     if since is not None and since < day:
         info["ew"] = [[k, round(v, 6)] for k, v in S._ser(S.ew_monthly(m, elig, str(since.date()), str(day.date())))]
     return t, info
@@ -416,7 +420,6 @@ def report(cfg: dict, folder: Path, end: str | None = None, tonight: pd.Timestam
 
 def main(argv=None) -> int:
     import argparse
-    import os
 
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")

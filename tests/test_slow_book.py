@@ -121,6 +121,17 @@ def test_skip_supervised_and_takeover_names(tmp_path):
     assert set(B.do_not_buy(cfg, pd.Timestamp("2026-12-23"))) == {"1234", "5678"}
 
 
+def test_unreadable_exclusion_files_stop_instead_of_being_ignored(tmp_path):
+    cfg = {"data": {"db_path": tmp_path / "kabuscout.db", "price_dir": tmp_path}}
+    (tmp_path / "alerts.json").write_text("{壊れた")
+    with pytest.raises(ValueError):
+        B.do_not_buy(cfg, pd.Timestamp("2027-01-25"))
+    (tmp_path / "alerts.json").write_text(json.dumps({"codes": {}}))
+    pd.DataFrame({"別の列": [1]}).to_parquet(tmp_path / "tdnet.parquet")
+    with pytest.raises(KeyError):
+        B.do_not_buy(cfg, pd.Timestamp("2027-01-25"))
+
+
 def test_last_full_day_ignores_a_day_with_few_prices():
     seen = np.ones((30, 100), bool)
     seen[-1, 10:] = False

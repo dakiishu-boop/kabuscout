@@ -1,0 +1,71 @@
+# 一時的な確かめ（読むだけ。この後のコミットで消す）: 固定したコード（ac35c51）で、今の保存データを読めるか・一覧が前と同じになるか
+name: lab-slowpin
+
+on:
+  push:
+    branches: [claude/project-thread-bo19o8]
+    paths: [.github/workflows/lab_slowpin.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  pin:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: first-pinned, code: pinned, key: kabuscout-data-51330114754, end: "2026-12-23"}
+          - {name: now-pinned-1223, code: pinned, key: kabuscout-data-, end: "2026-12-23"}
+          - {name: now-main-1223, code: main, key: kabuscout-data-, end: "2026-12-23"}
+          - {name: now-pinned-1228, code: pinned, key: kabuscout-data-, end: "2026-12-28"}
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 .github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - if: matrix.code == 'pinned'
+        run: bash .github/scripts/slow_book_code.sh ac35c517277e1552085ce8d36d04d0af5c6bc740
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ matrix.key }}", restore-keys: "${{ matrix.key }}", fail-on-cache-miss: true}
+      - name: 一覧を作って、最初の一覧とくらべる
+        run: |
+          bash .github/scripts/slow_book_branch.sh read book
+          mkdir -p list && mv book list/ && mkdir made
+          python research/slow_book.py decide --book list/book --out made --end ${{ matrix.end }} > decide.log 2>&1 || { tail -40 decide.log; exit 1; }
+          python - <<'P'
+          import sys, hashlib
+          from pathlib import Path
+          sys.path.insert(0, ".")
+          from research import slow_book as B
+          f = next(Path("made").glob("20*.csv"))
+          print("LIST", f.name, "sha", hashlib.sha256(f.read_text().split("\n", 1)[1].encode()).hexdigest()[:16])
+          (n, ni), = B.read_lists(Path("made")).values()
+          print("INFO", {k: ni.get(k) for k in ("day", "last_price", "stocks", "can_buy", "made_at", "late", "data", "code")}, "skipped", len(ni["skipped"]))
+          o, oi = B.read_lists(Path("research/slow_book"))[B.pd.Timestamp("2026-12-23")]
+          if ni["day"] == "2026-12-23":
+              m = o.merge(n, on="code", how="outer", suffixes=("_o", "_n"), indicator=True)
+              cols = [c for c in o.columns if c != "code"]
+              both = m[m["_merge"] == "both"]
+              print("ROWS", len(o), len(n), "both", len(both), "same order of codes", o["code"].tolist() == n["code"].tolist())
+              for c in cols:
+                  a, b = both[c + "_o"], both[c + "_n"]
+                  bad = ~((a == b) | (a.isna() & b.isna()))
+                  print("COL", c, "different rows", int(bad.sum()))
+              top = lambda t: t[(t["elig"] == 1) & (t[B.AVG] >= 0)].sort_values(B.AVG)["code"].head(20).tolist()
+              x, y = top(o), top(n)
+              print("TOP20 common", len(set(x) & set(y)), "same order", x == y, "out", sorted(set(x) - set(y)), "in", sorted(set(y) - set(x)))
+              print("META", {k: (oi.get(k), ni.get(k)) for k in ("stocks", "can_buy")}, "spec same", oi["spec"] == ni["spec"])
+          P
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}
+      - name: 口座の表も作れるか
+        run: |
+          python research/slow_book.py report --book list/book --out out > report.log 2>&1 || { tail -40 report.log; exit 1; }
+          head -8 out/slow_book.md | cut -c1-200; grep -n "見直しの線\|配当の値の点検" out/slow_book.md | cut -c1-300

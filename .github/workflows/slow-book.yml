@@ -35,12 +35,14 @@ jobs:
         run: python3 .github/scripts/research_gate.py --minutes 40
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       # 本番のデータを読むだけで戻す。保存（save）はしない
-      - uses: actions/cache/restore@v5
+      - id: c
+        uses: actions/cache/restore@v5
         if: steps.due.outputs.work != 'none'
         with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
       - name: 一覧を作る（入れ替えの晩だけ。その日の株価が揃っていなければ失敗で止まり、次の予備の実行でやり直す）
         if: steps.due.outputs.work == 'decide'
         run: python research/slow_book.py decide --out book --end ${{ steps.due.outputs.day }}
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}      # 使ったデータの名前を、一覧の先頭の行に残す
       - name: 口座を計算し直して表にする
         if: steps.due.outputs.work != 'none'
         run: python research/slow_book.py report --book book --out out && cat out/slow_book.md >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,44 @@
+# 研究用（作業ブランチだけ・読むだけ）。PR 98（夜の回の保存をやめる。2026-12-28 22:58 に main へ）で、フクロウの一覧の順位が変わるかを見る。
+# 夕方の回のデータと夜の回のデータで、同じ晩の一覧を作り、順番をログに出す（公開の一覧と同じ、コードの並びだけ）。
+# 読み方（結果の前に決めた）: 見られた晩の全部で、上位25の順番と「持ち続けてよい」50位以内の顔ぶれが同じなら、影響なし。1つでも違えば、ユーザーに相談する。
+name: lab-save157
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_save157.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  one:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {day: "2026-12-28", when: early, run: "52250756005"}
+          - {day: "2026-12-28", when: late, run: "52298287866"}
+          - {day: "2026-12-25", when: early, run: "51749970336"}
+          - {day: "2026-12-25", when: late, run: "51783712591"}
+          - {day: "2026-12-24", when: early, run: "51539075511"}
+          - {day: "2026-12-24", when: late, run: "51583223281"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 75
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-${{ matrix.run }}", fail-on-cache-miss: true}
+      - run: python research/fast_book.py decide --out book --end ${{ matrix.day }}
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}
+      - run: |
+          echo "LIST ${{ matrix.day }} ${{ matrix.when }}"
+          grep -v '^#' "book/${{ matrix.day }}.csv" | cut -d, -f1,4,12

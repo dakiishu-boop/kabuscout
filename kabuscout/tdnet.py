@@ -41,7 +41,12 @@ EXCLUDE = re.compile(r"訂正|取得状況|取得終了|結果|中止|延期|お
 # Claude で分類した 2010〜2026年の題名1.6万件と比べて、案件単位で 2024年以降の 84% を拾い、当たりの 85% が本物
 TOB_TARGET = re.compile(r"(当社|当社の)(普通)?(株式|株券)(等)?(に対する|の)公開買付|ＭＢＯ|MBO|マネジメント・バイアウト|株式等売渡請求|"
                         r"単元株式数の定めの廃止|当社株式の上場廃止")
-TOB_NOT = re.compile(r"訂正|不成立|撤回|中止|自己株式|公開買付けへの応募|子会社(?!化)|名古屋|札幌|福岡|プロマーケット|PRO Market|上場廃止申請|反対")
+_TOB_NOT = r"訂正|不成立|撤回|中止|自己株式|公開買付けへの応募|名古屋|札幌|福岡|プロマーケット|PRO ?Market|上場廃止申請|反対"
+TOB_NOT = re.compile(_TOB_NOT + r"|子会社(?!化)")
+# 「○○の子会社である△△による当社株式に対する公開買付け」「ＭＢＯの実施及び応募の推奨並びに子会社における…」は、買う側や別の話に「子会社」の字があるだけで、
+# 買われるのは自社なので、「子会社」の字では外さない。間の（証券コード：1234）もゆるす。市場の外などでの買い集め（公開買付けに準ずる行為）は含めない（§175）
+TOB_SELF = re.compile(r"当社の?(普通)?(株式|株券)等?(（証券コード[:：]?[0-9A-Z]{4}）)?(に対する|の)公開買付(?!けに準ずる)|(ＭＢＯ|MBO)の実施及び応募")
+TOB_SELF_NOT = re.compile(_TOB_NOT)
 TOB_END = re.compile(r"(当社|当社の)(普通)?(株式|株券).{0,30}公開買付.{0,40}(不成立|撤回|中止)")
 # 業績予想の修正・予想と実績の差異（研究の「修正好反応」と同じ拾い方。訂正だけ除く）。将来の検証（前向きテスト）のために題名を残すだけで、
 # events.EVENT_TYPES には入れないので AI の特徴量・戦略は変わらない（§84）
@@ -52,11 +57,20 @@ RESCANS = ["tdnet_rescan_tob_v1"]   # 買収の発表（tob_target/tob_end）
 BACKFILL = "tdnet_rev_backfill.json"   # {"until": 取り直す最後の日, "done": [取り直した日]}
 
 
+def _tob(title: str) -> list[str]:
+    """買収の発表（tob_target）か、その終わり（tob_end）か。「当社株式に対する 公開買付け」のように間に空白が入る題名があるので、空白は除いて見る（§175）。"""
+    s = re.sub(r"\s", "", title)
+    if TOB_END.search(s) and "訂正" not in s and "自己株式" not in s:
+        return ["tob_end"]
+    hit = (TOB_TARGET.search(s) and not TOB_NOT.search(s)) or (TOB_SELF.search(s) and not TOB_SELF_NOT.search(s))
+    return ["tob_target"] if hit else []
+
+
 def classify(title: str) -> list[str]:
     t = title or ""
     if TOB_END.search(t) and "訂正" not in t and "自己株式" not in t:
         return ["tob_end"]
-    out = ["tob_target"] if TOB_TARGET.search(t) and not TOB_NOT.search(t) else []
+    out = _tob(t)                                       # ほかの分類（AI の材料）は、今までどおり元の題名のまま見る
     rev = ["revision"] if REVISION.search(t) and "訂正" not in t else []
     if EXCLUDE.search(t):
         return out + rev

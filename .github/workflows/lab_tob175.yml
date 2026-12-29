@@ -1,0 +1,31 @@
+# 研究用（作業ブランチだけ・読むだけ）。§175: 買収の会社の見分け方を強くするために、買収に関わる言葉のある適時開示の題名を集めてログに出す。
+# 出すのは公開の開示の日付・コード・会社名・題名だけ。株価・点数は使わない（保存データも読まない）。
+name: lab-tob175
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_tob175.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  titles:
+    strategy:
+      fail-fast: false
+      max-parallel: 1        # 相手は有志の無料の API なので、同時には読まない
+      matrix:
+        part: [{start: "2024-07-01", end: "2025-10-03"}, {start: "2025-10-06", end: "2026-12-29"}]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 60
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - run: python research/tob_175.py titles --start ${{ matrix.part.start }} --end ${{ matrix.part.end }}

@@ -4,6 +4,7 @@
   python research/tob_175.py count --data DIR              # 数だけ（騰落は計算しない）
   python research/tob_175.py blind --data DIR              # 道具の確かめ（本物の騰落の代わりに乱数を入れる）
   python research/tob_175.py run --data DIR --out FILE     # 1回だけ
+  python research/tob_175.py titles --start 日付 --end 日付   # 買収に関わる言葉のある題名を集める（クラウドだけ。株価は使わない）
 
 - DIR には prices/・kabuscout.db・jquants/ がある。買収の発表は research/delist_result/tob.csv（公開の開示の日付とコード）。
 - 会社は、上場が続いた会社（不成立・一部だけの買付も）と、上場をやめた会社（J-Quants の無料の2年分）の両方。
@@ -187,13 +188,50 @@ def study(m, gone: np.ndarray, td: pd.DataFrame, r: np.ndarray | None) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- 見分け方を強くするための題名集め
+WIDE = r"公開買付|ＭＢＯ|MBO|バイアウト|売渡請求|単元株式数|上場廃止|非公開化|株式交換|株式併合|完全子会社|合併|経営統合|株式移転|買収|意見表明|TOB|ＴＯＢ"
+
+
+def titles(start: str, end: str, wait: float = 1.0) -> None:
+    """日ごとの適時開示から、WIDE の言葉がある題名を1行ずつ出す（時刻|コード|会社名|題名）。公開の開示の題名だけ。
+    土曜の日付の開示もあるので（§174 で取り直した734件のうち17件）、日曜だけを飛ばす。"""
+    import re
+    import time
+
+    import requests
+
+    from kabuscout import tdnet
+    n, bad = 0, []
+    for d in (x for x in pd.date_range(start, end) if x.weekday() != 6):
+        for again in (0, 1):
+            try:
+                x = requests.get(tdnet.API.format(d=d.strftime("%Y%m%d")), headers=tdnet.UA, timeout=30)
+                x.raise_for_status()
+                for t in tdnet.items(x.json()):
+                    n += 1
+                    if re.search(WIDE, t["title"] or ""):
+                        print("|".join(str(t.get(k) or "").replace("|", "／").replace("\n", " ") for k in ("pubdate", "company_code", "company_name", "title")), flush=False)
+                break
+            except Exception as e:
+                log.warning("適時開示 %s: %s", d.date(), type(e).__name__)
+                time.sleep(10)
+        else:
+            bad.append(str(d.date()))
+        time.sleep(wait)
+    print(f"#題名の合計 {n} 取れなかった日 {bad}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=("count", "blind", "run"))
-    ap.add_argument("--data", type=Path, required=True)
+    ap.add_argument("what", choices=("count", "blind", "run", "titles"))
+    ap.add_argument("--data", type=Path)
+    ap.add_argument("--start", default="2024-07-01")
+    ap.add_argument("--end", default="2026-12-29")
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if a.what == "titles":
+        return titles(a.start, a.end)
     from kabuscout.config import load_config
     cfg = load_config()
     cfg["data"]["price_dir"], cfg["data"]["db_path"] = a.data / "prices", a.data / "kabuscout.db"

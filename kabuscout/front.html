@@ -330,7 +330,7 @@ function draw(){
   else if(wait&&!demo)h='<h2>今夜の注文</h2><p class="card">先に、前の晩に出した注文を片づけてください（「持っている銘柄に入れる」のボタン）。そのあと、今夜の注文が出ます。</p>';
   else{
     const live=demo||L.date===c.want&&c.open,P=plan(L,held,cash,value),need=held.length&&!value&&P.free>0,buys=need?[]:P.buys;
-    ORD=[...P.sells.flatMap(x=>orders(L.date,'売',{code:x,name:names[x],n:qty[x],why:(L.gone?.[x]?`${esc(L.gone[x])} のため`:'50位より下がった')+(qty[x]==null?'。100株以上なら、普通と S株の2件に分ける':'')})),...buys.flatMap(b=>orders(L.date,'買',{...b,why:''}))];
+    ORD=[...P.sells.flatMap(x=>orders(L.date,'売',{code:x,name:names[x],n:qty[x],why:(L.gone?.[x]?`${L.gone[x]} のため`:'50位より下がった')+(qty[x]==null?'。100株以上なら、普通と S株の2件に分ける':'')})),...buys.flatMap(b=>orders(L.date,'買',{...b,why:''}))];
     for(const o of ORD)if(o.side==='買')o.why=`およそ ${yen(o.n*o.px)}・押さえ ${yen(o.n*(o.px+width(o.px)))}`;
     if(demo)h+=`<div class="card"><b>見本です。作り物の銘柄なので、注文しないでください。</b><p class="hint">持っている銘柄 0003・0009、現金 60,000円、株の時価 40,000円のとき。</p></div>`;
     if(!demo&&!L.date)h+='<p class="warn">貼った文に日付がありません。今夜の一覧かを、ページで確かめてください。</p>';

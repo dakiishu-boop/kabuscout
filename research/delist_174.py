@@ -243,7 +243,7 @@ def scored(cfg: dict, ks, add: bool, y0: int = 2025, y1: int = 2026, end: str = 
         raise RuntimeError("消えた会社の業種か列が、表に正しく入っていません")
     q = V.widen(d, m, V.V2.horizons)
     scs = V.form_scores(q, m, V.V2, list(ks), y0, y1, [c for c in d["names"] if c not in V.DROP])
-    return q, m, g, gone, S.elig_wide(q, m), scs
+    return m, g, gone, S.elig_wide(q, m), scs                    # 学習の表（約2GB）は、ここで手放す
 
 
 def rows(t: pd.DataFrame) -> list[dict]:
@@ -252,7 +252,7 @@ def rows(t: pd.DataFrame) -> list[dict]:
 
 def run(cfg: dict, add: bool, ks=V.SETS, workers: int = 4, use_pin: bool = False, start: str = START, split: str = SPLIT, end: str = END, y=(2025, 2026), data_end: str = DATA_END) -> dict:
     ks = list(ks)
-    _, m, g, gone, el, scs = scored(cfg, ks, add, *y, end=data_end)
+    m, g, gone, el, scs = scored(cfg, ks, add, *y, end=data_end)
     i0, i1 = int(m.cal.searchsorted(pd.Timestamp(start))), int(m.cal.searchsorted(pd.Timestamp(end), side="right"))
     nights, early = np.arange(i0, i1), m.cal[i0:i1] <= pd.Timestamp(split)
     ban = banned(disclosures(cfg), m, i0, i1)

@@ -125,20 +125,22 @@ def test_report_shows_orders_and_the_hand_list(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- 買収の発表があった銘柄は、持っていても売る（手で回す人の一覧だけ）
 def test_bought_out_waits_for_five_trading_days_after_the_first_news(monkeypatch):
-    """最初の発表の次の営業日から数えて5日目の晩から入る。続きの発表では数え直さず、不成立の後の新しい話は数え直す。"""
+    """最初の発表の次の営業日から数えて5日目の晩から入る。続きの発表では数え直さない。不成立の後と、半年より空いた後の新しい話は数え直す。"""
     from kabuscout import tdnet
     from kabuscout.pipeline import is_trading_day
     cal = pd.DatetimeIndex([d for d in pd.date_range("2026-11-02", "2027-01-08") if is_trading_day(d)])
     ev = [("A", "2026-12-15 15:30", "tob_target"), ("A", "2026-12-21 16:00", "tob_target"),
           ("C", "2026-11-10 15:30", "tob_target"), ("C", "2026-11-20 15:30", "tob_end"), ("C", "2026-12-21 15:30", "buyback,tob_target"),
           ("D", "2026-12-01 15:30", "tob_target"), ("D", "2026-12-18 15:30", "tob_end"), ("E", "2026-12-01 15:30", "earnings"),
+          ("B", "2026-01-29 15:30", "tob_target"), ("B", "2026-12-21 15:30", "tob_target"), ("B", "2026-12-24 15:30", "tob_target"),   # 前の話が、不成立の発表なしで残っている
           ("G", "2026-12-25 15:30", "tob_target")]                                                  # 年末年始をはさむ
     td = pd.DataFrame([dict(code=c, pubdate=pd.Timestamp(d), events=e) for c, d, e in ev])
     monkeypatch.setattr(tdnet, "load", lambda cfg: td)
     on = lambda day: F.bought_out({}, cal, int(cal.get_loc(pd.Timestamp(day))))  # noqa: E731
-    assert on("2026-12-21") == {} and on("2026-12-22") == {"A": "買収の発表 12/21"} and on("2026-12-28") == {"A": "買収の発表 12/21", "C": "買収の発表 12/21"}
+    assert on("2026-12-21") == {} and on("2026-12-22") == {"A": "買収の発表 12/21"} and on("2026-12-28") == {"A": "買収の発表 12/21", "C": "買収の発表 12/21", "B": "買収の発表 12/24"}
     assert "G" not in on("2027-01-04") and on("2027-01-05")["G"] == "買収の発表 12/25"
-    assert on("2026-12-17") == {"D": "買収の発表 12/1"} and set(on("2027-01-08")) == {"A", "C", "G"}     # D は、不成立の後は入らない
+    assert on("2026-12-17") == {"D": "買収の発表 12/1", "B": "買収の発表 1/29"} and "B" not in on("2026-12-25")          # B は、新しい発表から数え直す
+    assert set(on("2027-01-08")) == {"A", "B", "C", "G"}                                                # D は、不成立の後は入らない
     monkeypatch.setattr(tdnet, "load", lambda cfg: None)
     assert on("2026-12-28") == {}
 

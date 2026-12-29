@@ -50,9 +50,10 @@ def bought_out(cfg: dict, cal: pd.DatetimeIndex, i: int) -> dict[str, str]:
     ev = td[td["code"].isin(list(now)) & (td["pubdate"] >= day - pd.Timedelta(days=365)) & (td["pubdate"] <= day + pd.Timedelta(days=1))]
     end = ev[ev["events"].str.contains("tob_end")].groupby("code")["pubdate"].max()
     st = ev[ev["events"].str.contains("tob_target")]
-    st = st[~(st["pubdate"] <= pd.to_datetime(st["code"].map(end)))]         # 不成立・撤回で終わった前の話は数えない
-    told = st.groupby("code")["pubdate"].agg(["min", "max"])                  # 日数は最初の発表から数え、理由にはいちばん新しい発表の日を書く
-    return {x.Index: f"買収の発表 {x.max.month}/{x.max.day}" for x in told.itertuples() if i + 1 - int(cal.searchsorted(x.min.normalize(), side="right")) >= WAIT}
+    st = st[~(st["pubdate"] <= pd.to_datetime(st["code"].map(end)))].sort_values("pubdate")     # 不成立・撤回で終わった前の話は数えない
+    new = ~(st.groupby("code")["pubdate"].diff() <= pd.Timedelta(days=180))                     # 前の発表から半年より空いたら、別の話として数え直す
+    first, last = (x.groupby("code")["pubdate"].max() for x in (st[new], st))                   # 日数は、いまの話の最初の発表から数える。理由には、いちばん新しい発表の日を書く
+    return {c: f"買収の発表 {last[c].month}/{last[c].day}" for c, d in first.items() if i + 1 - int(cal.searchsorted(d.normalize(), side="right")) >= WAIT}
 
 
 # ---------------------------------------------------------------- その晩の一覧

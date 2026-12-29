@@ -49,8 +49,9 @@ details.card{padding-block:4px}details.card[open]{padding-bottom:16px}
 .stat{display:flex;gap:12px;align-items:center}.stat i{flex:none;width:28px;height:28px;border-radius:50%;background:var(--gray);display:grid;place-items:center}.stat i::before{content:"";width:12px;height:6px;border:solid #fff;border-width:0 0 2.5px 2.5px;transform:translateY(-1px) rotate(-45deg)}.stat p{margin:0}
 .stat i.no::before{width:4px;height:4px;border:0;border-radius:50%;background:#fff;box-shadow:-7px 0 #fff,7px 0 #fff;transform:none}.stat i.yes{background:var(--ok)}
 :root .stat i.yes{background:light-dark(#248a3d,#1f8f3d)}
-.codes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.codes input{text-align:center;padding:10px 2px;text-transform:uppercase;font-weight:600}.codes small{display:block;text-align:center;font-size:13px;line-height:1.3;color:var(--soft);padding-top:4px;overflow:hidden;max-height:2.7em}
-.cell{display:flex;align-items:center;gap:12px;padding-block:6px!important}.cell label{white-space:nowrap}.cell input{flex:1 1 0;background:none;text-align:right;padding-inline:4px;font-size:18px}.cell span{color:var(--soft)}
+.own{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:10px;align-items:center;padding-block:8px!important}.own>input{text-align:center;padding:8px 2px;text-transform:uppercase;font-weight:600}.own>span{line-height:1.35}.own b{display:block;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.own small{display:block;font-size:13px;color:var(--soft)}.own em{font-style:normal;white-space:nowrap}.own label{display:flex;align-items:center;gap:6px;color:var(--soft)}.own label input{width:66px;text-align:right;padding:8px;font-size:18px;color:var(--ink)}
+.note{background:light-dark(#fff1dc,#3d2a08);color:light-dark(#8a4b00,#ffb340);font-size:14px;line-height:1.55;margin:0}.note b{font-weight:700}#value.auto::placeholder{color:var(--ink)}.cell small{display:block;font-size:13px;line-height:1.35;color:var(--soft);white-space:normal}
+.cell{display:flex;align-items:center;gap:12px;padding-block:6px!important;min-height:58px}.cell label{white-space:nowrap}.cell input{flex:1 1 0;background:none;text-align:right;padding-inline:4px;font-size:18px}.cell span{color:var(--soft)}
 input[type=checkbox]{appearance:none;-webkit-appearance:none;width:30px;height:30px;min-height:0;padding:0;flex:none;margin:0;border-radius:50%;background:none;border:2px solid light-dark(#aeaeb2,#7c7c80);display:grid;place-items:center;cursor:pointer;transition:background .15s,border-color .15s}
 input[type=checkbox]::before{content:"";width:13px;height:7px;border:solid #fff;border-width:0 0 3px 3px;transform:translateY(-2px) rotate(-45deg) scale(0);transition:transform .18s}
 input[type=checkbox]:checked{background:light-dark(#248a3d,#1f8f3d);border-color:light-dark(#248a3d,#1f8f3d)}input[type=checkbox]:checked::before{transform:translateY(-2px) rotate(-45deg)}input[type=checkbox]:focus-visible{border-radius:50%}
@@ -114,11 +115,12 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 <p>リンクを押しても何も起きないときは、住所をコピーして、ブラウザに貼ります。</p>
 <div class="row"><button id="copy" type="button">一覧の住所をコピー</button></div><p id="copied" class="hint" role="status" style="overflow-wrap:anywhere"></p></details>
 <h2 style="margin-top:26px">持っている銘柄</h2>
-<div class="card"><div class="codes" id="codes"></div></div>
-<p class="hint foot">フクロウで買った銘柄のコードだけ、5つまで。無ければ空のままにします。</p>
+<div class="rows" id="codes"></div>
+<div id="odd"></div>
+<p class="hint foot">フクロウで買った銘柄だけ、5つまで。無ければ空のままにします。</p>
 <h2>お金</h2>
-<div class="rows"><div class="cell"><label for="cash">使える現金</label><input id="cash" inputmode="numeric" placeholder="例 100000" autocomplete="off"><span>円</span></div><div class="cell"><label for="value">持っている株の時価</label><input id="value" inputmode="numeric" placeholder="例 0" autocomplete="off"><span>円</span></div></div>
-<p class="hint foot">現金は、SBI の「買付余力」のうちフクロウに使う分。時価は、持っている銘柄の評価額の合計です。入れた内容は、このブラウザの中だけに残ります。</p>
+<div class="rows"><div class="cell"><label for="cash">使える現金<small id="cn"></small></label><input id="cash" inputmode="numeric" placeholder="例 100000" autocomplete="off"><span>円</span></div><p class="note" id="cw" role="status" hidden></p><div class="cell"><label for="value">持っている株の時価<small id="vn"></small></label><input id="value" inputmode="numeric" placeholder="例 0" autocomplete="off"><span>円</span></div></div>
+<p class="hint foot">現金は、SBI の「買付余力」のうちフクロウに使う分。時価は、株数 × 終値で自動で出ます。手で入れた額は、その晩だけ使います。入れた内容は、このブラウザの中だけに残ります。</p>
 </section>
 <section id="out" aria-live="polite"></section>
 </main>
@@ -152,7 +154,7 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 <div class="card"><h3>例: 612円の株を32株</h3><p style="margin:0">実際に使う金額（終値で）</p><div class="bar"><span style="width:86%">612円 × 32株 = 19,584円</span></div><p style="margin:0">押さえられる金額</p><div class="bar"><span style="width:86%">（612円 ＋ 上限までの100円）× 32株 = 22,784円</span><span class="x" style="width:14%">戻る</span></div></div></div></section>
 
 <section><h2>困ったとき</h2>
-<dl class="g"><div class="card"><dt>まちがえて出した</dt><dd>S株は直せません。朝7:00 までに取り消して、出し直します。</dd></div><div class="card"><dt>朝9時に売買されなかった</dt><dd>S株は昼の始値に回り、それでもだめなら消えます。その晩の一覧で、もう一度やり直します。</dd></div><div class="card"><dt>「買付余力が足りない」と出た</dt><dd>その注文は出さず、次の晩に回します。株数を自分で変えません。</dd></div><div class="card"><dt>一覧が出ない・日付が古い</dt><dd>その晩は何もしません。持っているものは、そのまま持ちます。</dd></div><div class="card"><dt>買う銘柄に、今日の発表があった</dt><dd><a href="https://www.release.tdnet.info/inbs/I_main_00.html">適時開示</a>に買収・増資・大きな業績の修正が出ていたら、その晩は見送ってかまいません。</dd></div><div class="card"><dt>「小さい」の印がある</dt><dd>1日の売買が1億円より少ない銘柄です。始値からずれやすいので、最初の5件は、始値の近くで買えたかを見ます。</dd></div><div class="card"><dt>利確や損切はどうする</dt><dd>置きません。売るのは、50位より下がったときだけです。</dd></div><div class="card"><dt>いつやめる</dt><dd>選ぶ力の12か月の平均が0以下なら、全部やめて戻りません。元手から30% 減ったら、新しい買いを止めて、次に読む日（6月末・12月末の後）まで待ちます。どちらも案です。</dd></div></dl>
+<dl class="g"><div class="card"><dt>まちがえて出した</dt><dd>S株は直せません。朝7:00 までに取り消して、出し直します。</dd></div><div class="card"><dt>朝9時に売買されなかった</dt><dd>S株は昼の始値に回り、それでもだめなら消えます。その晩の一覧で、もう一度やり直します。</dd></div><div class="card"><dt>「買付余力が足りない」と出た</dt><dd>その注文は出さず、次の晩に回します。株数を自分で変えません。</dd></div><div class="card"><dt>現金に「目安」と出る</dt><dd>買えた分を引き、売れた分を足した計算です。朝の本当の値段は入っていないので、注文を出す前に SBI の「買付余力」に直します。</dd></div><div class="card"><dt>一覧が出ない・日付が古い</dt><dd>その晩は何もしません。持っているものは、そのまま持ちます。</dd></div><div class="card"><dt>買う銘柄に、今日の発表があった</dt><dd><a href="https://www.release.tdnet.info/inbs/I_main_00.html">適時開示</a>に買収・増資・大きな業績の修正が出ていたら、その晩は見送ってかまいません。</dd></div><div class="card"><dt>「小さい」の印がある</dt><dd>1日の売買が1億円より少ない銘柄です。始値からずれやすいので、最初の5件は、始値の近くで買えたかを見ます。</dd></div><div class="card"><dt>利確や損切はどうする</dt><dd>置きません。売るのは、50位より下がったときだけです。</dd></div><div class="card"><dt>いつやめる</dt><dd>選ぶ力の12か月の平均が0以下なら、全部やめて戻りません。元手から30% 減ったら、新しい買いを止めて、次に読む日（6月末・12月末の後）まで待ちます。どちらも案です。</dd></div></dl>
 <p class="hint" style="margin:18px 0 0">SBI の画面のボタンの名前は、まだ確かめていません。記録と計算のためのページで、投資をすすめるものではなく、成績を約束するものでもありません。</p></section>
 </main>
 
@@ -213,11 +215,26 @@ function plan(L,held,cash,value){
   }
   return{sells,buys,free,one,more,left:slots};
 }
+// 時価の自動: 株数 × 最後に分かった終値。1つでも分からない銘柄があれば、合計は出さない
+function worth(held,qty,px,odd){
+  let v=0;const miss=held.filter(c=>!(qty[c]>0&&px[c]&&!odd[c]));
+  for(const c of held)if(!miss.includes(c))v+=qty[c]*px[c][0];
+  return{v:miss.length?null:Math.round(v),miss};
+}
+// 現金の目安: 買えた分を引き、売れた分を足す。買いは注文した晩の終値、売りは最後に分かった終値で数える（本当の始値は、この票からは見えない）。分からなければ出さない
+function settle(cash,orders,px){
+  let v=cash;
+  for(const o of orders){const p=o.side==='買'&&o.px||px[o.code]?.[0];if(!(o.n>0&&p>0))return null;v+=(o.side==='買'?-1:1)*o.n*p}
+  return v<0?null:Math.round(v);
+}
+// k 日つづけて値幅の上限（下限）まで動いても届かない値段か。株式分割などのしるし
+function jumped(a,b,k){let hi=a,lo=a;for(;k>0;k--){hi+=width(hi);lo=Math.max(1,lo-width(lo))}return b>hi+1||b<lo-1}
 // 日本時間と、東証の休みの日（kabuscout の is_trading_day で作った。2028年1月10日まで）
 const HOL=new Set('2026-12-31 2027-01-01 2027-01-11 2027-02-11 2027-02-23 2027-03-22 2027-04-29 2027-05-03 2027-05-04 2027-05-05 2027-07-19 2027-08-11 2027-09-20 2027-09-23 2027-10-11 2027-11-03 2027-11-23 2027-12-31 2028-01-03 2028-01-10'.split(' '));
 const jst=()=>new Date(Date.now()+9*36e5),iso=d=>d.toISOString().slice(0,10),add=(s,n)=>iso(new Date(Date.parse(s)+n*864e5));
 const trade=s=>![0,6].includes(new Date(s).getUTCDay())&&!HOL.has(s);
 const next=s=>{do s=add(s,1);while(!trade(s));return s},prev=s=>{do s=add(s,-1);while(!trade(s));return s};
+const md=s=>{const d=new Date(s);return`${d.getUTCMonth()+1}/${d.getUTCDate()}`},CODE=/^[0-9][0-9A-Z]{3}$/;
 const say=s=>{const d=new Date(s);return`${d.getUTCMonth()+1}月${d.getUTCDate()}日（${'日月火水木金土'[d.getUTCDay()]}）`};
 // いま: 使う一覧の日付 want、注文を出してよい時間か open、いま出すといつの値段か fill
 function clock(){
@@ -227,7 +244,7 @@ function clock(){
   return{day,h,t,want,open,due:next(want),fill};
 }
 const opened=date=>{const c=clock(),n=next(date);return c.day>n||c.day===n&&c.h>=9};
-let S={list:'',codes:['','','','',''],cash:'',value:'',done:{},qty:{},names:{},pend:null},demo=false,auto=null,ORD=[];
+let S={list:'',codes:['','','','',''],cash:'',value:'',done:{},qty:{},names:{},pend:null,px:{},odd:{},ct:0,est:'',vd:''},demo=false,auto=null,ORD=[];
 const DEMO=()=>{const c=[['0001','見本の電子',188,1],['0002','見本の食品',612,0],['0003','見本の運輸',3380,0],['0004','見本の工業',1240,0],['0005','見本の商事',2455,0],['0006','見本の建設',905,1]];
   return{date:clock().want,keep:c.map(x=>x[0]),list:c.map((x,i)=>({r:i+1,code:x[0],name:x[1],px:x[2],small:!!x[3]}))}};
 const DEMOIN={held:['0003','0009'],cash:60000,value:40000,qty:{'0009':14},names:{'0009':'見本の化学','0003':'見本の運輸'}};
@@ -242,7 +259,18 @@ function source(){ // 自動で読めた一覧と貼った一覧の、新しい�
   return a&&(!p||a.date>=p.date)?a:p;
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}}
-function put(){for(const k of['list','cash','value'])$(k).value=S[k];S.codes.forEach((c,i)=>$('c'+i).value=c)}
+function put(){for(const k of['list','cash','value'])$(k).value=S[k];S.codes.forEach((c,i)=>{$('c'+i).value=c;$('q'+i).value=S.qty[norm(c)]||''})}
+// 持っている銘柄と、出した注文の銘柄の終値を、一覧から日付つきで覚える（新しい日付のときだけ）
+function learn(L){
+  if(!L.date)return;let hit=false;
+  const mine=new Set([...heldNow(),...(S.pend?.orders||[]).map(o=>o.code)]);
+  for(const x of L.list){
+    const p=S.px[x.code];if(!mine.has(x.code)||p&&p[1]>=L.date)continue;
+    if(p){let k=0,d=p[1];while(d<L.date&&k<10){d=next(d);k++}if(d>=L.date&&jumped(p[0],x.px,k))S.odd[x.code]=[p[0],x.px]}
+    S.px[x.code]=[x.px,L.date];hit=true;
+  }
+  if(hit)save();
+}
 function head(){
   const c=clock(),[d,w,good]=c.fill;
   $('hero').classList.toggle('noon',!good);$('now').innerHTML=`いま注文を出すと<b>${say(d)}の${w}<span style="white-space:nowrap">で売買</span></b>`+(good?'':'フクロウの注文は、今日の14:00 を過ぎてから出します。');
@@ -261,13 +289,32 @@ function drawPend(){
   $('pend').innerHTML=!due?'':`<h2>${say(p.date)}の晩に出した注文</h2><div class="card pend" style="margin-bottom:26px"><p class="hint">SBI の画面で売買できたかを見て、できなかったものはチェックを外します。</p>${p.orders.map((o,i)=>`<label><input type="checkbox" id="p${i}" checked>${o.side==='買'?'買った':'売った'}　${esc(o.code)} ${esc(o.name)} ${o.n==null?'全部':int(o.n)+'株'}</label>`).join('')}<div class="row" style="margin-top:8px"><button class="go" id="apply" type="button">持っている銘柄に入れる</button><button id="drop" type="button">入れずに消す</button></div></div>`;
   return due;
 }
+// 持っている銘柄の行と、現金・時価の欄。使う時価を返す（分からなければ 0）
+function money(c){
+  const held=heldNow().filter(x=>CODE.test(x)),W=worth(held,S.qty,S.px,S.odd),first=S.codes.findIndex(x=>!norm(x));
+  if(S.value.trim()&&S.vd!==c.want){S.value='';$('value').value='';save()} // 前の晩に手で入れた時価は使わない
+  S.codes.forEach((x,i)=>{
+    const k=norm(x),p=S.px[k],n=S.qty[k],good=CODE.test(k);
+    $('r'+i).hidden=!k&&i!==first;$('q'+i).parentElement.hidden=!good;$('n'+i).textContent=S.names[k]||'';
+    $('w'+i).innerHTML=!good?'':!n?'株数を入れてください':!p?'終値がまだ分かりません':`<em>${yen(p[0])}${p[1]<c.want?`（${md(p[1])}）`:''}</em>・<em>計 ${yen(n*p[0])}</em>`;
+  });
+  const odd=held.filter(x=>S.odd[x]);
+  $('odd').innerHTML=odd.map(x=>`<div class="card"><p class="warn">${esc(x)} の終値が、${yen(S.odd[x][0])} から ${yen(S.odd[x][1])} に変わりました。株式分割かもしれません。</p><p>SBI で株数を見て、変わっていたら上の株数を直します。それまで、時価は自動で出しません。</p><button type="button" data-ok="${esc(x)}">株数は合っている</button></div>`).join('');
+  const hand=S.value.trim()!=='',old=held.some(x=>S.px[x]&&S.px[x][1]<c.want),sent=S.pend?.orders.length&&!opened(S.pend.date);
+  $('value').placeholder=W.v==null?'手で入れる':int(W.v);$('value').classList.toggle('auto',W.v!=null);
+  $('vn').textContent=hand?W.v==null?'手で入れた額':'手で入れた額（消すと自動）':W.v==null?'自動で出せません':!held.length?'':old?'自動（前の終値を含む）':`自動（${md(c.want)} の終値）`;
+  $('cn').textContent=S.est?'目安':'';$('cw').hidden=!(sent||S.est);
+  $('cw').innerHTML=sent?'注文を出した後の「買付余力」は、押さえられた分だけ小さく見えます。ここは直しません。':`計算した目安です。<b>注文を出す前に</b> SBI の「買付余力」を見て、違っていたら直してください。${S.est==='売'?'<b>売れた分は古い値段で数えているので、ずれやすい晩です。</b>':''}`;
+  return hand?num(S.value):W.v||0;
+}
 function draw(){
   head();record();
-  const c=clock(),wait=drawPend(),L=demo?DEMO():source(),ok=L&&L.list.length&&L.keep.length,all=heldNow(),bad=all.filter(x=>!/^[0-9][0-9A-Z]{3}$/.test(x));
-  const held=demo?DEMOIN.held:all.filter(x=>!bad.includes(x)),cash=demo?DEMOIN.cash:num(S.cash),value=demo?DEMOIN.value:num(S.value),qty=demo?DEMOIN.qty:S.qty;
+  const c=clock(),wait=drawPend(),L=demo?DEMO():source(),ok=L&&L.list.length&&L.keep.length,all=heldNow(),bad=all.filter(x=>!CODE.test(x));
+  const held=demo?DEMOIN.held:all.filter(x=>!bad.includes(x)),cash=demo?DEMOIN.cash:num(S.cash);
   if(L&&!demo)for(const x of L.list)if(all.includes(x.code))S.names[x.code]=x.name;
+  if(L&&!demo)learn(L);
+  const mine=money(c),value=demo?DEMOIN.value:mine,qty=demo?DEMOIN.qty:Object.fromEntries(Object.entries(S.qty).filter(([k])=>!S.odd[k]));
   const names=demo?DEMOIN.names:S.names;
-  S.codes.forEach((x,i)=>$('n'+i).textContent=S.names[norm(x)]||'');
   $('demo').textContent=demo?'見本をやめる':'見本で動きを見る';
   const P0=S.list.trim()?parse(S.list):null,r=$('read');r.className='hint';
   r.textContent=!P0?'':P0.list.length&&P0.keep.length?`読めました: ${P0.date?say(P0.date)+'の晩、':''}候補 ${P0.list.length}銘柄、持ち続けてよい ${P0.keep.length}銘柄`:P0.late?'今夜の一覧は、まだできていません。':'読めません。一覧のページの文を、全部コピーして貼ってください。';
@@ -292,9 +339,9 @@ function draw(){
       if(held.length>SLOTS)h+='<p class="warn">持っている銘柄が5つを超えています。</p>';
       if(ORD.length)h+=`<div class="rows">${ORD.map(ticket).join('')}</div>`;
       if(!P.sells.length)h+=`<p class="hint" style="padding:0 18px">売りはありません。${held.length?'持っている銘柄は、どれもそのまま持ちます。':''}</p>`;
-      if(!buys.length)h+=`<p class="card">${P.free<=0?'買いはありません。5つの枠が全部うまっています'+(P.sells.length?'（売れた後の買いは、次の晩に決めます）':'')+'。':need?'<span class="warn">「持っている株の時価」を入れると、買いの株数が出ます。</span>':cash?'買いはありません。この現金では、1株も買えません。':'「使える現金」を入れると、買いが出ます。'}</p>`;
+      if(!buys.length)h+=`<p class="card">${P.free<=0?'買いはありません。5つの枠が全部うまっています'+(P.sells.length?'（売れた後の買いは、次の晩に決めます）':'')+'。':need?'<span class="warn">持っている銘柄の株数か、「持っている株の時価」を入れると、買いの株数が出ます。</span>':cash?'買いはありません。この現金では、1株も買えません。':'「使える現金」を入れると、買いが出ます。'}</p>`;
       if(buys.length){const spend=buys.reduce((a,b)=>a+b.n*b.px,0),hold=buys.reduce((a,b)=>a+b.need,0);h+=`<div class="sum"><div><span>買う金額 およそ</span><b>${yen(spend)}</b></div><div><span>押さえられるお金</span><b>${yen(hold)}</b></div></div><p class="hint" style="padding:0 18px">朝に売買されると、差額は戻ります。</p>${P.more?'<p class="hint" style="padding:0 18px">現金に入り切らないので、残りの枠は次の晩に、新しい一覧で買います。</p>':''}`}
-      if(ORD.length)h+='<p class="hint" style="padding:0 18px;margin-bottom:18px">出したら、右の丸にチェック。次の朝9時を過ぎると、持っている銘柄に入れるボタンが上に出ます。</p>';
+      if(ORD.length)h+='<p class="hint" style="padding:0 18px;margin-bottom:18px">出したら、右の丸にチェック。次の朝9時を過ぎると、持っている銘柄に入れるボタンが上に出ます。押すと、株数・現金・時価も直ります。</p>';
     }
     const buying=new Set(buys.map(b=>b.code));
     h+=`<details class="card"><summary>一覧を見る（買ってよい上の${L.list.length}銘柄）</summary><table><thead><tr><th class="n">順位</th><th>銘柄</th><th class="n">終値</th><th>今夜</th></tr></thead><tbody>${L.list.map(x=>`<tr><td class="n">${x.r}</td><td><b>${esc(x.code)}</b> ${esc(x.name)}${x.small?'（小さい）':''}</td><td class="n">${yen(x.px)}</td><td>${held.includes(x.code)?'持っている':live&&buying.has(x.code)?'買う':''}</td></tr>`).join('')}</tbody></table></details>`;
@@ -302,29 +349,40 @@ function draw(){
   const was=$('out').querySelector('details')?.open;$('out').innerHTML=h;if(was&&$('out').querySelector('details'))$('out').querySelector('details').open=true;
 }
 const change=()=>{save();draw()};
-$('codes').innerHTML=S.codes.map((_,i)=>`<div><input id="c${i}" aria-label="持っている銘柄 ${i+1}" maxlength="4" autocomplete="off" autocapitalize="characters"><small id="n${i}"></small></div>`).join('');
+$('codes').innerHTML=S.codes.map((_,i)=>`<div class="own" id="r${i}"><input id="c${i}" aria-label="持っている銘柄 ${i+1} のコード" placeholder="コード" maxlength="4" autocomplete="off" autocapitalize="characters"><span><b id="n${i}"></b><small id="w${i}"></small></span><label><input id="q${i}" aria-label="持っている銘柄 ${i+1} の株数" inputmode="numeric" autocomplete="off">株</label></div>`).join('');
 $('list').addEventListener('input',e=>{S.list=e.target.value;demo=false;change()});
-for(const k of['cash','value'])$(k).addEventListener('input',e=>{S[k]=e.target.value;change()});
-S.codes.forEach((_,i)=>$('c'+i).addEventListener('input',e=>{const old=norm(S.codes[i]);S.codes[i]=e.target.value;if(old!==norm(e.target.value))delete S.qty[old];change()}));
+$('cash').addEventListener('input',e=>{S.cash=e.target.value;S.ct=Date.now();S.est='';change()});
+$('value').addEventListener('input',e=>{S.value=e.target.value;S.vd=clock().want;change()});
+const forget=c=>{for(const k of['qty','px','odd'])delete S[k][c]},tidy=()=>{const h=heldNow();for(const c of new Set([...Object.keys(S.px),...Object.keys(S.qty)]))if(!h.includes(c))forget(c)};
+S.codes.forEach((_,i)=>{
+  $('c'+i).addEventListener('input',e=>{const old=norm(S.codes[i]);S.codes[i]=e.target.value;if(old!==norm(e.target.value)){if(!heldNow().includes(old))forget(old);$('q'+i).value=S.qty[norm(e.target.value)]||''}change()});
+  $('q'+i).addEventListener('input',e=>{const k=norm(S.codes[i]),n=Math.floor(num(e.target.value));if(n>0)S.qty[k]=n;else delete S.qty[k];delete S.odd[k];change()});
+});
+$('odd').addEventListener('click',e=>{const k=e.target.dataset.ok;if(k){delete S.odd[k];change()}});
 $('out').addEventListener('change',e=>{
   const k=e.target.dataset.k;if(!k||demo)return;
   S.done[k]=e.target.checked;const date=k.split('|')[0],o=ORD.find(x=>x.k===k);
   if(S.pend?.date!==date)S.pend={date,orders:[]};
   S.pend.orders=S.pend.orders.filter(x=>x.k!==k);
-  if(e.target.checked&&o)S.pend.orders.push({k,side:o.side,code:o.code,name:o.name,n:o.n});
-  save();$('ring').innerHTML=ring();
+  if(e.target.checked&&o){S.pend.orders.push({k,side:o.side,code:o.code,name:o.name,n:o.n,px:o.px});if(o.side==='買')S.px[o.code]=[o.px,date]}
+  save();$('ring').innerHTML=ring();money(clock());
 });
 $('pend').addEventListener('click',e=>{
-  if(e.target.id==='drop'){S.pend=null;change();return}
+  if(e.target.id==='drop'){S.pend=null;tidy();change();return}
   if(e.target.id!=='apply')return;
   let held=heldNow();
-  S.pend.orders.forEach((o,i)=>{
-    if(!$('p'+i).checked)return;
+  const got=S.pend.orders.filter((o,i)=>$('p'+i).checked);
+  // 売買の時刻（次の取引の日の9時）より前に入れた現金だけを直す。後に入れた現金は、もう直っている
+  if(got.length&&!(S.ct>=Date.parse(next(S.pend.date)+'T09:00:00+09:00'))){
+    const v=S.ct&&S.cash.trim()?settle(num(S.cash),got,S.px):null;
+    S.est=v==null?'':S.est==='売'||got.some(o=>o.side==='売')?'売':'買';S.cash=v==null?'':int(v);S.ct=Date.now();
+  }
+  got.forEach(o=>{
     if(o.name)S.names[o.code]=o.name;
-    if(o.side==='売'){const left=o.n==null?0:(S.qty[o.code]||0)-o.n;if(left>0)S.qty[o.code]=left;else{delete S.qty[o.code];held=held.filter(c=>c!==o.code)}}
+    if(o.side==='売'){const left=o.n==null?0:(S.qty[o.code]||0)-o.n;if(left>0)S.qty[o.code]=left;else{forget(o.code);held=held.filter(c=>c!==o.code)}}
     else{S.qty[o.code]=(held.includes(o.code)?S.qty[o.code]||0:0)+o.n;if(!held.includes(o.code))held.push(o.code)}
   });
-  S.codes=[...held,'','','','',''].slice(0,Math.max(5,held.length)).slice(0,5);S.cash='';S.value='';S.done={};S.pend=null;put();change();
+  S.codes=[...held,'','','','',''].slice(0,Math.max(5,held.length)).slice(0,5);S.value='';S.done={};S.pend=null;tidy();put();change();
 });
 $('demo').addEventListener('click',()=>{demo=!demo;draw();if(demo&&innerWidth<900)$('out').scrollIntoView()});
 $('clear').addEventListener('click',()=>{S.list='';put();change()});

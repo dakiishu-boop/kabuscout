@@ -121,6 +121,17 @@ def test_skip_supervised_and_takeover_names(tmp_path):
     assert set(B.do_not_buy(cfg, pd.Timestamp("2026-12-23"))) == {"1234", "5678"}
 
 
+def test_unreadable_exclusion_files_stop_instead_of_being_ignored(tmp_path):
+    cfg = {"data": {"db_path": tmp_path / "kabuscout.db", "price_dir": tmp_path}}
+    (tmp_path / "alerts.json").write_text("{壊れた")
+    with pytest.raises(ValueError):
+        B.do_not_buy(cfg, pd.Timestamp("2027-01-25"))
+    (tmp_path / "alerts.json").write_text(json.dumps({"codes": {}}))
+    pd.DataFrame({"別の列": [1]}).to_parquet(tmp_path / "tdnet.parquet")
+    with pytest.raises(KeyError):
+        B.do_not_buy(cfg, pd.Timestamp("2027-01-25"))
+
+
 def test_last_full_day_ignores_a_day_with_few_prices():
     seen = np.ones((30, 100), bool)
     seen[-1, 10:] = False
@@ -248,3 +259,64 @@ def test_dividend_yield_is_kept_with_the_list_and_checked_later(tmp_path, monkey
     back = B.read_lists(tmp_path)
     assert list(back) == [pd.Timestamp("2026-12-23")] and back[pd.Timestamp("2026-12-23")][0]["code"].tolist() == t["code"].tolist()
     assert "変わったもの 0件" in B.dividend_check(m, back)[0]
+
+
+def test_only_a_missed_decision_night_can_be_made_later():
+    """手動で指定できるのは、もう来ている入れ替えの晩で、一覧がまだ無いものだけ。"""
+    ls = {pd.Timestamp("2026-12-23"): None}
+    pick = lambda night, now, x=ls: B.pick_night(x, night, pd.Timestamp(now), 20)  # noqa: E731
+    assert pick("2027-01-25", "2027-01-26 10:00") == pick(" 2027-01-25 ", "2027-01-25 22:00") == pd.Timestamp("2027-01-25")
+    assert pick("2027-01-25", "2027-02-25 22:41") == pd.Timestamp("2027-01-25")         # 次の回が過ぎた後でも作れる
+    for night, now in (("2027-01-26", "2027-01-27 10:00"), ("2027-01-23", "2027-01-27 10:00"), ("2026-12-23", "2027-01-27 10:00"), ("2026-11-24", "2027-01-27 10:00"),
+                       ("2027-01-25", "2027-01-25 12:00"), ("2027-02-24", "2027-01-27 10:00"), ("あした", "2027-01-27 10:00")):
+        with pytest.raises(SystemExit):
+            pick(night, now)
+    with pytest.raises(SystemExit):
+        pick("2027-01-25", "2027-01-26 10:00", {**ls, pd.Timestamp("2027-01-25"): None})
+
+
+def test_list_made_after_the_next_open_is_marked_late():
+    late = lambda day, now: B.made_late(pd.Timestamp(day), pd.Timestamp(now))  # noqa: E731
+    assert not late("2027-01-25", "2027-01-25 22:41") and not late("2027-01-25", "2027-01-26 09:00") and late("2027-01-25", "2027-01-26 09:01")
+    assert not late("2026-12-30", "2027-01-04 08:00") and late("2026-12-30", "2027-01-04 09:30")          # 年末年始をはさむ
+
+
+def test_missed_night_gets_a_table_the_next_night():
+    """一覧を作れなかった晩の次の晩にも、表（と警告）を作り直す。"""
+    ls = {pd.Timestamp("2026-12-23"): None}
+    assert B.missed_nights(ls, pd.Timestamp("2027-01-25"), 20) == [] and B.missed_nights(ls, pd.Timestamp("2027-01-26"), 20) == [pd.Timestamp("2027-01-25")]
+    assert B.missed_nights(ls, pd.Timestamp("2027-03-01"), 20) == [pd.Timestamp("2027-01-25"), pd.Timestamp("2027-02-24")]
+    assert [B.work_tonight(ls, pd.Timestamp(f"2027-01-{d}"), 20) for d in (25, 26, 27, 28, 29)] == ["decide"] + ["report"] * 4
+    assert B.work_tonight(ls, pd.Timestamp("2027-02-01"), 20) == "none"
+
+
+def test_warnings_come_before_everything_in_the_table(tmp_path, monkeypatch):
+    from kabuscout.pipeline import is_trading_day
+    _, _, m, score, elig = _market(T=80, seed=3)
+    m.cal = pd.DatetimeIndex([d for d in pd.date_range("2026-10-01", "2027-03-31") if is_trading_day(d)][:80])
+    i = m.cal.get_loc(pd.Timestamp("2026-12-23"))
+    t = B.shortlist({**{f"s{k}": score[i] for k in B.SEEDS}, B.AVG: score[i]}, elig[i], m.codes)
+    t.insert(1, "name", "")
+    t.insert(2, "close", 1000.0)
+    B.write_list(t, dict(day="2026-12-23"), tmp_path)
+    monkeypatch.setattr(B, "market", lambda cfg, start, end=None: m)
+    monkeypatch.setattr(B, "names", lambda cfg: {})
+    monkeypatch.setattr(B, "since_start", lambda cfg, cal: [])
+    assert B.report({}, tmp_path, tonight=pd.Timestamp("2027-01-25")).startswith("## カメ")
+    txt = B.report({}, tmp_path, tonight=pd.Timestamp("2027-01-26"))
+    assert txt.startswith("**警告: 入れ替えの晩 2027-01-25 の一覧がありません。**")
+    B.write_list(t, dict(day="2027-01-25", made_at="2027-01-27 22:50 JST", late=True), tmp_path)
+    txt = B.report({}, tmp_path, tonight=pd.Timestamp("2027-01-27"))
+    assert txt.startswith("**後から作成: 2027-01-25 の晩の一覧は、2027-01-27 22:50 JST に作りました。**") and "警告" not in txt
+
+
+def test_due_prints_the_chosen_night_or_fails(tmp_path, monkeypatch, capsys):
+    t = pd.DataFrame({"code": ["1111"], "name": ["あ"], "close": [1000.0], "elig": [1], B.AVG: [0]})
+    B.write_list(t, dict(day="2026-12-23"), tmp_path)
+    monkeypatch.setattr(B, "now_jst", lambda: pd.Timestamp("2027-01-27 22:50"))
+    B.main(["due", "--book", str(tmp_path), "--night", "2027-01-25"])
+    assert capsys.readouterr().out == "work=decide\nday=2027-01-25\n"
+    B.main(["due", "--book", str(tmp_path), "--night", ""])
+    assert capsys.readouterr().out == "work=report\nday=2027-01-27\n"
+    with pytest.raises(SystemExit):
+        B.main(["due", "--book", str(tmp_path), "--night", "2027-01-26"])

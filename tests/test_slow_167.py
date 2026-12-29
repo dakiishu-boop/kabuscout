@@ -215,6 +215,26 @@ def test_repair_dividends_only_fixes_the_unit_of_a_split():
     assert [x[:3] for x in S.repair_dividends(d, fac)] == [(0, 20, 5.0)] and d[20, 0] == 12.0
 
 
+def test_repairs_do_nothing_to_data_that_is_already_right():
+    """本番の保存データが先に直されても、二重には直さない。直した後の表をもう一度入れても、初めから正しい表を入れても、1件も変わらない。"""
+    n = 30
+    c = [11000, 11050, 11030, 11040, 3713, 3628, 3537] + [3550] * (n - 7)              # 株価の古い分だけが3分割の前の単位（しまむらの形）
+    fac = np.r_[[3.0] * 4, [1.0] * (n - 4)].reshape(-1, 1)
+    div = np.zeros((n, 1))
+    div[[0, 2], 0], div[4, 0] = 33.3, 100.0                                             # 分割の日の配当も前の単位（正しくは 33.3円）
+    b = list(_bars(c))
+    b[5] = fac.copy()
+    d = div.copy()
+    assert S.repair_prices(*b, d) and S.repair_dividends(d, b[5])
+    right = [11000 / 3, 11050 / 3, 11030 / 3, 11040 / 3] + c[4:]
+    r, rd = list(_bars(right)), div.copy()
+    r[5], rd[4, 0] = fac.copy(), 33.3
+    for x, y in ((b, d), (r, rd)):
+        was = [z.copy() for z in (*x, y)]
+        assert S.repair_prices(*x, y) == [] and S.repair_dividends(y, x[5]) == []
+        assert all(np.array_equal(p, q, equal_nan=True) for p, q in zip(was, (*x, y)))
+
+
 def test_nw_t_and_monthly():
     rng = np.random.default_rng(0)
     x = rng.normal(0.01, 0.02, 600)

@@ -8,7 +8,12 @@ on:
     - cron: "41 13 * * 1-5"   # 22:41 JST（本番の 21:17 の実行の後）
     - cron: "41 16 * * 1-5"   # 翌 1:41 JST（予備。GitHub の定時実行は遅れたり飛んだりする）
     - cron: "41 19 * * 1-5"   # 翌 4:41 JST（予備）
-  workflow_dispatch:
+  workflow_dispatch:          # 何も入れなければ、定時と同じ（今夜することがあるかを見る）
+    inputs:
+      night:
+        description: "作りそこねた入れ替えの晩（例 2027-01-25）。空なら今夜。入れ替えの晩でない・もう一覧がある晩は、失敗で止まる"
+        required: false
+        default: ""
 
 concurrency: slow-book
 
@@ -22,6 +27,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      # 特徴量・データの読み方・ライブラリの版を、最初の一覧と同じ中身に固定する（main が変わっても、形が黙って変わらないように）
+      - name: 本番のコードを固定する
+        run: bash .github/scripts/slow_book_code.sh ac35c517277e1552085ce8d36d04d0af5c6bc740
       - uses: actions/setup-python@v6
         with: {python-version: "3.11"}
       - run: pip install --require-hashes -r requirements.lock
@@ -29,18 +37,22 @@ jobs:
         run: bash .github/scripts/slow_book_branch.sh read book
       - id: due
         name: 今夜することがあるか
-        run: python research/slow_book.py due --book book | tee -a "$GITHUB_OUTPUT"
+        shell: bash                 # tee の前で失敗したら、ここで止める（pipefail）
+        run: python research/slow_book.py due --book book --night "$NIGHT" | tee -a "$GITHUB_OUTPUT"
+        env: {NIGHT: "${{ github.event.inputs.night }}"}
       - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
         if: steps.due.outputs.work != 'none'
         run: python3 .github/scripts/research_gate.py --minutes 40
         env: {GITHUB_TOKEN: "${{ github.token }}"}
       # 本番のデータを読むだけで戻す。保存（save）はしない
-      - uses: actions/cache/restore@v5
+      - id: c
+        uses: actions/cache/restore@v5
         if: steps.due.outputs.work != 'none'
         with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
       - name: 一覧を作る（入れ替えの晩だけ。その日の株価が揃っていなければ失敗で止まり、次の予備の実行でやり直す）
         if: steps.due.outputs.work == 'decide'
         run: python research/slow_book.py decide --out book --end ${{ steps.due.outputs.day }}
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}      # 使ったデータの名前を、一覧の先頭の行に残す
       - name: 口座を計算し直して表にする
         if: steps.due.outputs.work != 'none'
         run: python research/slow_book.py report --book book --out out && cat out/slow_book.md >> "$GITHUB_STEP_SUMMARY"

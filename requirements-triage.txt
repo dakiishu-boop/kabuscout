@@ -1,0 +1,9 @@
+# upkeep.yml の triage で、requirements.lock が入らないときに「失敗を知らせる」のに要る分だけ（JOURNAL §159）。
+# クラウドでは requirements-triage.lock（版とハッシュを固定）から入れる。版は requirements.lock・requirements-upkeep.lock にそろえる:
+#   python scripts/make_lock.py requirements-triage.txt requirements-triage.lock --keep requirements.lock --keep requirements-upkeep.lock
+numpy
+pandas
+requests
+pyyaml
+jpholiday
+packaging

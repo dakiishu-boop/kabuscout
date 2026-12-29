@@ -3,6 +3,7 @@
   python research/slow_book.py decide --out out                             # 点数を付けて、その晩の一覧を1つ書き出す（クラウドで約6分）
   python research/slow_book.py report --book research/slow_book --out out   # 一覧と株価から口座を計算し直し、今夜の注文と成績を出す（約1分）
   python research/slow_book.py due --book research/slow_book                # 今夜することがあるか（ワークフロー用）
+  python research/slow_book.py due --book research/slow_book --night 2027-01-25    # 作りそこねた入れ替えの晩を、後から作れるか
   python research/slow_book.py div --book research/slow_book --end 2026-12-23    # その晩の一覧の銘柄の、配当利回りを書き出す（最初の一覧には列が無いので）
 
 決まり（docs/JOURNAL.md §167「前向きの記録」）:
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -47,18 +49,20 @@ def last_full_day(seen: np.ndarray, share: float = 0.97) -> int:
 
 
 def do_not_buy(cfg: dict, day: pd.Timestamp) -> dict[str, str]:
-    """新しく買わない銘柄（本番と同じ）: 監理・整理銘柄と上場廃止予定、買収（TOB・MBO）の発表があった銘柄。"""
+    """新しく買わない銘柄（本番と同じ）: 監理・整理銘柄と上場廃止予定、買収（TOB・MBO）の発表があった銘柄。
+    ファイルがあるのに読めないときは、除外なしで続けずに失敗で止まる（コードを固定したので、保存データの形が変わると読めなくなることがある）。"""
     out: dict[str, str] = {}
+    from kabuscout import tdnet
     p = Path(cfg["data"]["db_path"]).parent / "alerts.json"
-    try:
+    if p.exists():
         out.update(json.loads(p.read_text())["codes"])
-    except Exception as e:
-        log.warning("監理・整理銘柄の一覧が読めません（除外なしで続けます）: %s", type(e).__name__)
-    try:
-        from kabuscout import tdnet
-        out.update(tdnet.pending_buyouts(tdnet.load(cfg), day))
-    except Exception as e:
-        log.warning("買収の発表の一覧が読めません（除外なしで続けます）: %s", type(e).__name__)
+    else:
+        log.warning("監理・整理銘柄の一覧がありません（除外なしで続けます）")
+    td = tdnet.load(cfg)
+    if td is None:
+        log.warning("買収の発表の一覧がありません（除外なしで続けます）")
+    else:
+        out.update(tdnet.pending_buyouts(td, day))
     return out
 
 
@@ -122,6 +126,7 @@ def decide(cfg: dict, end: str | None = None, seeds=SEEDS, since: pd.Timestamp |
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()),
                 skipped={c: w for c, w in bad.items() if c in set(m.codes[elig[i]])}, spec=asdict(S.FINAL),
                 fixes=[x for x in S._plain(d["fixes"]) if x[2] >= str(m.cal[max(i - 60, 0)].date())])
+    info["code"] = os.environ.get("CODE_COMMIT", "?")                # 固定した本番のコード（slow_book_code.sh）
     if since is not None and since < day:
         info["ew"] = [[k, round(v, 6)] for k, v in S._ser(S.ew_monthly(m, elig, str(since.date()), str(day.date())))]
     return t, info
@@ -202,6 +207,10 @@ def replay(m: S.Mkt, lists: dict, col: str, rule: S.Rule = None) -> dict:
     return dict(eq=eq, sell=sell[n], buy=buy[n], sell2=sell[n + 1], buy2=buy[n + 1], held=now, trades=tr[tr["i1"] < n], bought=res["bought"])
 
 
+def now_jst() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None)
+
+
 def night_of(now: pd.Timestamp) -> pd.Timestamp:
     """どの日の晩か。場が閉まる 15:30 より前は、前の日の晩として数える（夜中や朝に遅れて動いたとき。本番の数え方と同じ）。"""
     return (now - pd.Timedelta(hours=15, minutes=30)).normalize()
@@ -222,8 +231,56 @@ def next_decision(first: pd.Timestamp, day: pd.Timestamp, every: int) -> tuple[b
     return today, n
 
 
+def decision_nights(first: pd.Timestamp, before: pd.Timestamp, every: int) -> list[pd.Timestamp]:
+    """最初の晩から、before より前までの、入れ替えの晩の全部（一覧があるかは見ない）。"""
+    out, d = [], pd.Timestamp(first)
+    while d < before:
+        out.append(d)
+        d = next_decision(d, d, every)[1]
+    return out
+
+
+def missed_nights(lists, tonight: pd.Timestamp, every: int) -> list[pd.Timestamp]:
+    """一覧が無いまま過ぎた入れ替えの晩。tonight（今の晩）はまだ作れるので入れない。"""
+    return [d for d in decision_nights(min(lists), tonight, every) if d not in lists]
+
+
+def pick_night(lists, night: str, now: pd.Timestamp, every: int) -> pd.Timestamp:
+    """手動で指定された晩を確かめて返す。作れるのは、もう来ている入れ替えの晩で、一覧がまだ無いものだけ。"""
+    try:
+        day = pd.Timestamp(pd.to_datetime(night.strip(), format="%Y-%m-%d"))
+    except ValueError:
+        raise SystemExit(f"晩は 2027-01-25 の形で指定してください（{night}）")
+    if not lists or day < min(lists) or not next_decision(min(lists), day, every)[0]:
+        raise SystemExit(f"{day.date()} は入れ替えの晩ではありません。一覧は作りません")
+    if day in lists:
+        raise SystemExit(f"{day.date()} の一覧はもうあります。決めた晩の一覧は書き換えません")
+    if day > night_of(now):
+        raise SystemExit(f"{day.date()} の晩はまだ来ていません")
+    return day
+
+
+def made_late(day: pd.Timestamp, now: pd.Timestamp) -> bool:
+    """次の営業日の 9:00（一覧どおりに買うはずだった寄付）より後に作ったか。"""
+    from kabuscout.pipeline import is_trading_day
+    n = pd.Timestamp(day) + pd.Timedelta(days=1)
+    while not is_trading_day(n):
+        n += pd.Timedelta(days=1)
+    return now > n + pd.Timedelta(hours=9)
+
+
+def warnings_on_top(lists: dict, tonight: pd.Timestamp, every: int) -> list[str]:
+    """表の一番上に出すこと: 一覧が無いまま過ぎた入れ替えの晩と、後から作った一覧。"""
+    L = [f"**警告: 入れ替えの晩 {d.date()} の一覧がありません。** この回の入れ替えは、下の口座に入っていません。GitHub の Actions の slow-book を手動で起動し、"
+         f"night に {d.date()} を入れると、後から作れます（「後から作成」の印が付きます）。" for d in missed_nights(lists, tonight, every)]
+    L += [f"**後から作成: {d.date()} の晩の一覧は、{i.get('made_at', '?')} に作りました。** 下の口座は、その晩に注文したものとして計算しています。"
+          "「前の晩の注文どおりに買えたか」の確かめには数えません。監理・整理銘柄の一覧と配当の値は、作った時点のものです。" for d, (_, i) in lists.items() if i.get("late")]
+    return [x for line in L for x in (line, "")]
+
+
 def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
-    """その晩にすること: decide=一覧を作る（入れ替えの晩） / report=表だけ作り直す（買いの晩が続くことのある4晩と、週の最後の営業日） / none=何もしない。"""
+    """その晩にすること: decide=一覧を作る（入れ替えの晩） / report=表だけ作り直す（入れ替えの晩の次からの4晩と、週の最後の営業日） / none=何もしない。
+    4晩は、一覧を作れなかった入れ替えの晩からも数える（次の晩に、表の一番上に警告を出すため）。"""
     from kabuscout.pipeline import is_trading_day
     if not lists:
         return "decide"
@@ -231,8 +288,8 @@ def work_tonight(lists, day: pd.Timestamp, every: int) -> str:
         return "none"
     if next_decision(min(lists), day, every)[0]:
         return "none" if day in lists else "decide"
-    k, before = 0, day                                             # k: 一番新しい一覧の晩から何営業日目か
-    while before > max(lists) and k <= BUY_NIGHTS:
+    k, before, newest = 0, day, decision_nights(min(lists), day, every)[-1]      # k: 一番新しい入れ替えの晩から何営業日目か
+    while before > newest and k <= BUY_NIGHTS:
         k += is_trading_day(before)
         before -= pd.Timedelta(days=1)
     after = day + pd.Timedelta(days=1)
@@ -316,7 +373,7 @@ def dividend_check(m: S.Mkt, lists: dict, rel: float = 0.01) -> list[str]:
     return L
 
 
-def report(cfg: dict, folder: Path, end: str | None = None) -> str:
+def report(cfg: dict, folder: Path, end: str | None = None, tonight: pd.Timestamp | None = None) -> str:
     lists = read_lists(folder)
     if not lists:
         raise SystemExit("一覧が1つもありません")
@@ -327,7 +384,9 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     R = {c: replay(m, lists, c) for c in cols}
     a, nm, px = R[AVG], names(cfg), dict(zip(m.codes, m.c[-1] * m.fac[-1]))
     day = m.cal[-1]
-    L = [f"## カメ（ゆっくり持つ AI、§167）の前向きの記録（ペーパー、元手100万円）　株価 {day.date()} まで",
+    tonight = tonight if tonight is not None else pd.Timestamp(end) if end else night_of(now_jst())
+    L = warnings_on_top(lists, tonight, every)
+    L += [f"## カメ（ゆっくり持つ AI、§167）の前向きの記録（ペーパー、元手100万円）　株価 {day.date()} まで",
          f"最初の晩 {first.date()}、一覧 {len(lists)}回、次の入れ替えの晩 {next_decision(first, day, every)[1].date()}（その次の晩に買う）", ""]
     if gone:                                                       # 上場廃止の銘柄の列は保存データに残る。消えるのは、保存データを一から作り直したときだけ
         L += [f"**注意: 一覧にあるのに株価のデータに無い銘柄が {len(gone)}件あります（{' '.join(gone[:20])}）。この銘柄を買った分が計算から消えるので、下の口座の数字は正しくありません。**", ""]
@@ -354,14 +413,13 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     newest = max(lists)
     L.extend(["", review(a["eq"], lists[newest][1].get("ew")), "", *dividend_check(m, lists)])
     if (day - newest).days <= 6:                                   # 一覧ができてから1週間だけ載せる（古い一覧で売買しないように）
-        L.extend(["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], RULE)])
+        L.extend(["", f"### {newest.date()} の晩の一覧" + ("（後から作成）" if lists[newest][1].get("late") else ""), *by_hand(lists[newest][0], RULE)])
     L.extend(["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.2%のコストを引いています。"])
     return "\n".join(L)
 
 
 def main(argv=None) -> int:
     import argparse
-    import os
 
     from kabuscout.config import load_config
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -370,14 +428,18 @@ def main(argv=None) -> int:
     p.add_argument("--book", default=str(ROOT / "research" / "slow_book"))
     p.add_argument("--out", default="out")
     p.add_argument("--end", default=None)
+    p.add_argument("--night", default="", help="due: 作りそこねた入れ替えの晩（例 2027-01-25）。空なら今夜")
     p.add_argument("--data", default=None, help="data フォルダ（手元の試し用）")
     a = p.parse_args(argv)
     cfg = load_config()
     if a.data:
         cfg["data"]["price_dir"], cfg["data"]["db_path"] = Path(a.data) / "prices", Path(a.data) / "kabuscout.db"
     if a.cmd == "due":                                              # 今夜の仕事（重い計算の前に見る）。GitHub Actions の出力の形で書く
-        day = pd.Timestamp(a.end) if a.end else night_of(pd.Timestamp.now(tz="Asia/Tokyo").tz_localize(None))
         ls = read_lists(Path(a.book))
+        if a.night.strip():                                         # 手動の指定。作れない晩なら、ここで失敗で止まる
+            print(f"work=decide\nday={pick_night(ls, a.night, now_jst(), RULE.every).date()}")
+            return 0
+        day = pd.Timestamp(a.end) if a.end else night_of(now_jst())
         print(f"work={work_tonight(ls, day, RULE.every)}\nday={day.date()}")
         return 0
     if a.cmd == "div":
@@ -392,7 +454,8 @@ def main(argv=None) -> int:
         t, info = decide(cfg, a.end, since=min(read_lists(Path(a.book)), default=None))
         if a.end and info["day"] != str(pd.Timestamp(a.end).date()):
             raise SystemExit(f"{a.end} の株価がまだ揃っていません（揃っているのは {info['day']} まで）。一覧は作りません")
-        info.update(made_at=pd.Timestamp.now(tz="Asia/Tokyo").strftime("%Y-%m-%d %H:%M JST"), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
+        now = now_jst()
+        info.update(made_at=now.strftime("%Y-%m-%d %H:%M JST"), late=made_late(pd.Timestamp(info["day"]), now), commit=os.environ.get("GITHUB_SHA", "?"), data=os.environ.get("CACHE_KEY", "?"))
         f = write_list(t, info, Path(a.out))
         print(f"=====SLOWBOOK {f.name}=====\n{f.read_text(encoding='utf-8')}=====END=====")
         return 0

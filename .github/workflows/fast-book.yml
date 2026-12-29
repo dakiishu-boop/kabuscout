@@ -12,6 +12,11 @@ on:
     - cron: "43 16 * * 1-5"   # 翌 1:43 JST（予備。GitHub の定時実行は遅れたり飛んだりする）
     - cron: "43 19 * * 1-5"   # 翌 4:43 JST（予備）
   workflow_dispatch:
+    inputs:
+      test_notice:
+        description: "「一覧ができなかった」の知らせを、試しに1回送る（一覧は作らない）"
+        type: boolean
+        default: false
 
 concurrency: fast-book
 
@@ -25,8 +30,10 @@ env:
 
 jobs:
   book:
+    if: ${{ github.event.inputs.test_notice != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    outputs: {day: "${{ steps.due.outputs.day }}", open: "${{ steps.due.outputs.open }}", today_open: "${{ steps.due.outputs.today_open }}"}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -62,10 +69,32 @@ jobs:
         run: python research/fast_book.py notify --book book --end ${{ steps.due.outputs.day }}
         env: {DISCORD_WEBHOOK_URL: "${{ secrets.DISCORD_WEBHOOK_URL }}", NTFY_TOPIC: "${{ secrets.NTFY_TOPIC }}"}
 
+  # 一覧が無いまま終わった晩だけ、Discord・ntfy に知らせる（一覧がある晩・休みの晩は何も送らない）。前の仕事がどこで止まっても動くように、部品は入れない
+  miss:
+    needs: book
+    if: ${{ always() }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {actions: read, contents: read}
+    steps:
+      - uses: actions/checkout@v5
+      - name: 一覧ができなかったことを知らせる
+        run: python3 .github/scripts/fast_book_miss.py --result "$RESULT" --day "$DAY" --open "$OPEN" --today-open "$TODAY" $TEST
+        env:
+          RESULT: ${{ needs.book.result }}
+          DAY: ${{ needs.book.outputs.day }}
+          OPEN: ${{ needs.book.outputs.open }}
+          TODAY: ${{ needs.book.outputs.today_open }}
+          TEST: ${{ github.event.inputs.test_notice == 'true' && '--test' || '' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+
   # 版3 の候補（ジャーナル §172）の控え。注文には使わない。版2 の一覧ができた後に、別の機械・別のブランチで動かす。ここが失敗しても、版2 の一覧には触れない
   next:
     needs: book
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.inputs.test_notice != 'true' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 75

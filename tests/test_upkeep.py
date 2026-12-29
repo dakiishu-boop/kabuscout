@@ -124,6 +124,14 @@ def test_canary_regressions_ignore_sources_already_down():
     (["screen: Run screening"], "RuntimeError: JPXの銘柄一覧ファイルが見つかりません", "source", False),
     (["screen: Run screening"], "Traceback (most recent call last):\n  KeyError: 'x'", "code", False),
     (["screen: Run screening"], "something odd", "unknown", False),
+    # §159: lock から入れるときのハッシュの不一致・固定の漏れは、新しい版を試さない（インストールの失敗より先に見る）
+    (["screen: Run pip install --require-hashes -r requirements.lock"],
+     "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES FROM THE REQUIREMENTS FILE. If you have updated the package versions, please update the hashes.\n"
+     "    idna==3.22 from https://files.pythonhosted.org/x/idna-3.22-py3-none-any.whl:\n        Expected sha256 00\n             Got        31", "hash", False),
+    (["screen: Run pip install --require-hashes -r requirements.lock"],
+     "ERROR: In --require-hashes mode, all requirements must have their versions pinned with ==. These do not:\n    charset_normalizer<4,>=2", "lock", False),
+    (["screen: Run pip install --require-hashes -r requirements.lock"],
+     "ERROR: No matching distribution found for numpy==2.0.2", "install", True),
 ])
 def test_classify_failure(steps, tail, kind, repair):
     c = u.classify_failure(steps, tail)
@@ -328,6 +336,7 @@ def test_propose_update_pushes_a_branch_and_returns(tmp_path):
     git("config", "user.email", "t@t")
     git("config", "user.name", "t")
     (tmp_path / "work" / "requirements.txt").write_text(REQ)
+    (tmp_path / "work" / "requirements.lock").write_text("yfinance==1.2.0 \\\n    --hash=sha256:aa\n")
     git("add", ".")
     git("commit", "-q", "-m", "init")
     git("remote", "add", "origin", str(tmp_path / "origin.git"))
@@ -341,12 +350,39 @@ def test_propose_update_pushes_a_branch_and_returns(tmp_path):
 
     gh = NoPR({}, dry_run=False)
     cands = [dict(name="yfinance", line=1, frm="1.2.0", to="1.8.0")]
-    v = dict(ok=True, steps=[dict(name="自動テスト（pytest）", ok=True, tail="")])
+    new_lock = "yfinance==1.8.0 \\\n    --hash=sha256:bb\n"
+    v = dict(ok=True, steps=[dict(name="自動テスト（pytest）", ok=True, tail="")],
+             lock=dict(text=new_lock, loose=False, changes=["yfinance 1.2.0 → 1.8.0"]))
+    with pytest.raises(RuntimeError, match="lock が無い"):   # §159: lock の無い提案は本番に効かないので作らない
+        u.propose_update(gh, tmp_path / "work", u.apply_candidates(REQ, cands), cands, {**v, "lock": None}, "一致")
     out = u.propose_update(gh, tmp_path / "work", u.apply_candidates(REQ, cands), cands, v, "一致")
     assert out["created"] and out["url"] is None and "Allow GitHub Actions to create" in out["note"]
     assert git("rev-parse", "HEAD") == head and "yfinance==1.2.0" in (tmp_path / "work" / "requirements.txt").read_text()
     shown = subprocess.run(["git", "--git-dir", str(tmp_path / "origin.git"), "show", "upkeep/deps-yfinance-1.8.0:requirements.txt"],
                            check=True, capture_output=True, text=True).stdout
     assert "yfinance==1.8.0" in shown
+    shown_lock = subprocess.run(["git", "--git-dir", str(tmp_path / "origin.git"), "show", "upkeep/deps-yfinance-1.8.0:requirements.lock"],
+                                check=True, capture_output=True, text=True).stdout
+    assert shown_lock == new_lock and "sha256:aa" in (tmp_path / "work" / "requirements.lock").read_text()
     again = u.propose_update(gh, tmp_path / "work", u.apply_candidates(REQ, cands), cands, v, "一致")
     assert again["note"].startswith("同じ提案のブランチがもうある")
+
+
+def test_triage_repair_with_hash_drift_notifies_and_makes_no_pr(cfg, monkeypatch):
+    """§159 の直し: 修復で lock を作り直すとき、同じ版でハッシュが違えば PR を作らず、🚨 の通知を別に出す。"""
+    gh = FakeGH({
+        "repos/o/r/actions/runs/8": dict(name="daily-screening", html_url="https://x/8", conclusion="failure", created_at="t"),
+        "repos/o/r/actions/runs/8/jobs": dict(jobs=[dict(id=3, name="screen", conclusion="failure", steps=[dict(name="Run screening", conclusion="failure")])]),
+        "repos/o/r/issues": [],
+    }, texts={"repos/o/r/actions/jobs/3/logs": "##[group]Run python -m kabuscout daily\nyfinance.exceptions.YFRateLimitError: Too Many Requests\n##[error]exit 1"})
+    monkeypatch.setattr(u, "GitHub", lambda dry_run=False: gh)
+    sent = []
+    monkeypatch.setattr(u, "_notify", lambda c, t, x, d: sent.append((t, x)))
+    monkeypatch.setattr(u, "canary", lambda c: dict(ok=False, yahoo_ok=False, probes=[]))
+    monkeypatch.setattr(u, "canary_item", lambda c: dict(summary="Yahoo から取れない"))
+    drift_item = dict(key="deps", status="alert", summary="🚨 ハッシュが今の lock と違う（版は同じ）: protobuf 7.37.0", action="人が確かめる",
+                      details=["ハッシュの違い: protobuf"], hash_drift=[dict(name="protobuf")])
+    monkeypatch.setattr(u, "run_deps", lambda *a, **k: (drift_item, None))
+    res = u.triage_cmd(cfg, 8, dry_run=True)
+    assert res["proposal"] is None and not any(w["method"] == "PR" for w in gh.writes)
+    assert any(t.startswith("🚨 KabuScout: ハッシュが今の lock と違う") and "protobuf 7.37.0" in x for t, x in sent)

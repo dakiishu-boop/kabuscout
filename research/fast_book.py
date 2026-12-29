@@ -216,7 +216,9 @@ def main(argv=None) -> int:
         day, late = (pd.Timestamp(a.end), False) if a.end else (B.night_of(now), too_late(now, a.form))
         if late:
             log.warning("%s に始まったので、%s の晩の一覧は作りません（寄付の注文に間に合わない）", now.strftime("%H:%M"), day.date())
-        print(f"work={'none' if late else due(B.read_lists(Path(a.book)), day)}\nday={day.date()}")
+        from kabuscout.pipeline import is_trading_day
+        yes = lambda d: "yes" if is_trading_day(d) else "no"  # noqa: E731
+        print(f"work={'none' if late else due(B.read_lists(Path(a.book)), day)}\nday={day.date()}\nopen={yes(day)}\ntoday_open={yes(now.normalize())}")
         return 0
     cfg = load_config()
     if a.data:

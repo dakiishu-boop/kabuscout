@@ -86,13 +86,13 @@ def test_list_uses_the_same_scores_as_the_reference_run(monkeypatch, tmp_path):
         return (q["X"][:, 3] + 0.01 * seed * q["X"][:, 0]).astype("float32")
     monkeypatch.setattr(S, "walk_forward", fake)
     monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m) if events and not fund else None)
-    monkeypatch.setattr(B, "do_not_buy", lambda cfg, day: {m.codes[7]: "監理"})
+    monkeypatch.setattr(B, "do_not_buy", lambda cfg, day: {m.codes[7]: "監理・整理銘柄"})
     monkeypatch.setattr(B, "names", lambda cfg: {m.codes[0]: "会社"})
     monkeypatch.setattr(F, "bought_out", lambda cfg, cal, i: {m.codes[3]: "買収の発表 12/15", "9999": "買収の発表 12/15"} if cal is m.cal and i == len(cal) - 1 else None)
     f = V.Form(label="res", low=True, five=RULE, wide=V.LOW_WIDE)
     t, info = F.decide({}, f=f)
     assert sorted(seeds) == list(range(21)) and info["day"] == str(m.cal[-1].date()) and info["can_buy"] == 59
-    assert info["sell"] == {m.codes[3]: "買収の発表 12/15"} and t.set_index("code").loc[m.codes[3], "elig"] == 1          # 一覧にある銘柄だけを残し、点数と買ってよい印には触れない
+    assert info["sell"] == {m.codes[7]: "上場廃止のおそれ", m.codes[3]: "買収の発表 12/15"} and t.set_index("code").loc[m.codes[3], "elig"] == 1   # 一覧にある銘柄だけを残し、点数と買ってよい印には触れない
     X = d["X"][d["ii"] == len(m.cal) - 1]
     s2 = X[:, 3] + 0.01 * 7 * X[:, 0]                                     # 組2 = 種 6・7・8 の平均
     got = t.sort_values("s2")["code"].tolist()
@@ -143,6 +143,12 @@ def test_bought_out_waits_for_five_trading_days_after_the_first_news(monkeypatch
     assert set(on("2027-01-08")) == {"A", "B", "C", "G"}                                                # D は、不成立の後は入らない
     monkeypatch.setattr(tdnet, "load", lambda cfg: None)
     assert on("2026-12-28") == {}
+
+
+def test_delisting_risk_is_sold_at_once_but_a_buyout_waits():
+    """監理・整理銘柄と上場廃止予定は、その晩から売る。買収の発表があるものは、日数を待つ方（bought_out）にまかせる。"""
+    bad = {"1": "監理・整理銘柄", "2": "上場廃止予定（2027/01/27・上場維持基準への不適合）", "3": "買収の発表あり（2026/12/15）"}
+    assert F.delisting(bad) == {"1": "上場廃止のおそれ", "2": "上場廃止のおそれ"} and F.delisting({}) == {}
 
 
 def test_bought_out_companies_leave_only_the_hand_list(monkeypatch, tmp_path):

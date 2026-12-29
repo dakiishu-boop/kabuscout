@@ -77,7 +77,7 @@ def test_front_sells_a_held_company_that_was_bought_out():
     codes = [f"{1300 + i}" for i in range(60)]
     t = pd.DataFrame(dict(code=codes, name="会社", small=0, elig=[0 if i in (0, 7) else 1 for i in range(60)], **{F.AVG: range(60)}))
     made = {k: "\n".join(["## 株価 2026-12-29 まで", "", "### 2026-12-29 の晩の一覧", *F.by_hand(t, dict.fromkeys(codes, 500.0), V.V2.five, out=out), "", "※ 記録だけです。注文は出しません。2026 1999"])
-            for k, out in (("old", {}), ("new", {"1300": "買収の発表 12/15", "1307": "買収の発表 12/1"}))}
+            for k, out in (("old", {}), ("new", {"1300": "買収の発表 12/15", "1307": "上場廃止のおそれ"}))}
     made["copied"] = re.sub(r"[|*#]", "", made["new"])
     code = "".join(FRONT[FRONT.index(a):FRONT.index(b, FRONT.index(a)) + len(b)] for a, b in (("const LIM=", ";\n"), ("const width=", ";\n"), ("function parse(", "\n}\n"), ("function plan(", "\n}\n")))
     code = "const SLOTS=5,DEPTH=25;" + code + f"const T={json.dumps(made)};" + """
@@ -86,6 +86,6 @@ console.log(JSON.stringify(Object.fromEntries(Object.entries(T).map(([k,x])=>{co
     got = json.loads(subprocess.run(["node", "-"], input=code, capture_output=True, text=True, check=True, timeout=30).stdout)
     assert got["old"]["keep"] == codes[:52] and got["old"]["gone"] == {} and got["old"]["sells"] == ["1359"]      # 買ってよい50銘柄と、外した2社
     want = [c for c in codes[:52] if c not in ("1300", "1307")]
-    assert got["new"]["keep"] == want and got["new"]["gone"] == {"1300": "買収の発表 12/15", "1307": "買収の発表 12/1"} and got["new"]["sells"] == ["1300", "1307", "1359"]
+    assert got["new"]["keep"] == want and got["new"]["gone"] == {"1300": "買収の発表 12/15", "1307": "上場廃止のおそれ"} and got["new"]["sells"] == ["1300", "1307", "1359"]
     assert got["copied"] == got["new"] and got["new"]["date"] == "2026-12-29" and got["new"]["n"] == 25
     assert "※ 順位に関係なく売る銘柄" in FRONT and "※ 順位に関係なく売る銘柄（" in (site.ROOT / "research" / "fast_book.py").read_text()

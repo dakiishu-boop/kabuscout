@@ -88,9 +88,11 @@ def test_list_uses_the_same_scores_as_the_reference_run(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m) if events and not fund else None)
     monkeypatch.setattr(B, "do_not_buy", lambda cfg, day: {m.codes[7]: "監理"})
     monkeypatch.setattr(B, "names", lambda cfg: {m.codes[0]: "会社"})
+    monkeypatch.setattr(F, "bought_out", lambda cfg, cal, i: {m.codes[3]: "買収の発表 12/15", "9999": "買収の発表 12/15"} if cal is m.cal and i == len(cal) - 1 else None)
     f = V.Form(label="res", low=True, five=RULE, wide=V.LOW_WIDE)
     t, info = F.decide({}, f=f)
     assert sorted(seeds) == list(range(21)) and info["day"] == str(m.cal[-1].date()) and info["can_buy"] == 59
+    assert info["sell"] == {m.codes[3]: "買収の発表 12/15"} and t.set_index("code").loc[m.codes[3], "elig"] == 1          # 一覧にある銘柄だけを残し、点数と買ってよい印には触れない
     X = d["X"][d["ii"] == len(m.cal) - 1]
     s2 = X[:, 3] + 0.01 * 7 * X[:, 0]                                     # 組2 = 種 6・7・8 の平均
     got = t.sort_values("s2")["code"].tolist()
@@ -119,6 +121,53 @@ def test_report_shows_orders_and_the_hand_list(monkeypatch, tmp_path):
     (tmp_path / f"{m.cal[119].date()}.csv").unlink()
     late = F.report({}, tmp_path)
     assert "晩の一覧がまだありません" in late and "自分の口座で回すとき" not in late and "一覧の無い晩 1回" in late
+
+
+# ---------------------------------------------------------------- 買収の発表があった銘柄は、持っていても売る（手で回す人の一覧だけ）
+def test_bought_out_waits_for_five_trading_days_after_the_first_news(monkeypatch):
+    """最初の発表の次の営業日から数えて5日目の晩から入る。続きの発表では数え直さない。不成立の後と、半年より空いた後の新しい話は数え直す。"""
+    from kabuscout import tdnet
+    from kabuscout.pipeline import is_trading_day
+    cal = pd.DatetimeIndex([d for d in pd.date_range("2026-11-02", "2027-01-08") if is_trading_day(d)])
+    ev = [("A", "2026-12-15 15:30", "tob_target"), ("A", "2026-12-21 16:00", "tob_target"),
+          ("C", "2026-11-10 15:30", "tob_target"), ("C", "2026-11-20 15:30", "tob_end"), ("C", "2026-12-21 15:30", "buyback,tob_target"),
+          ("D", "2026-12-01 15:30", "tob_target"), ("D", "2026-12-18 15:30", "tob_end"), ("E", "2026-12-01 15:30", "earnings"),
+          ("B", "2026-01-29 15:30", "tob_target"), ("B", "2026-12-21 15:30", "tob_target"), ("B", "2026-12-24 15:30", "tob_target"),   # 前の話が、不成立の発表なしで残っている
+          ("G", "2026-12-25 15:30", "tob_target")]                                                  # 年末年始をはさむ
+    td = pd.DataFrame([dict(code=c, pubdate=pd.Timestamp(d), events=e) for c, d, e in ev])
+    monkeypatch.setattr(tdnet, "load", lambda cfg: td)
+    on = lambda day: F.bought_out({}, cal, int(cal.get_loc(pd.Timestamp(day))))  # noqa: E731
+    assert on("2026-12-21") == {} and on("2026-12-22") == {"A": "買収の発表 12/21"} and on("2026-12-28") == {"A": "買収の発表 12/21", "C": "買収の発表 12/21", "B": "買収の発表 12/24"}
+    assert "G" not in on("2027-01-04") and on("2027-01-05")["G"] == "買収の発表 12/25"
+    assert on("2026-12-17") == {"D": "買収の発表 12/1", "B": "買収の発表 1/29"} and "B" not in on("2026-12-25")          # B は、新しい発表から数え直す
+    assert set(on("2027-01-08")) == {"A", "B", "C", "G"}                                                # D は、不成立の後は入らない
+    monkeypatch.setattr(tdnet, "load", lambda cfg: None)
+    assert on("2026-12-28") == {}
+
+
+def test_bought_out_companies_leave_only_the_hand_list(monkeypatch, tmp_path):
+    """手で回す人の「持ち続けてよい銘柄」からだけ抜く。候補の順番と、ペーパーの口座は変わらない。"""
+    m, score, elig = _data(T=120, seed=2)
+    monkeypatch.setattr(F, "COLS", ["s0", B.AVG])
+    monkeypatch.setattr(V, "V2", V.Form(five=RULE))
+    monkeypatch.setattr(B, "market", lambda cfg, start, end: m)
+    monkeypatch.setattr(B, "names", lambda cfg: {})
+    monkeypatch.setattr(B, "since_start", lambda cfg, cal: [])
+    lists = _lists(m, score, elig, range(100, 120))
+    last = max(lists)
+    t = lists[last][0]
+    keep = t[(t[B.AVG] >= 0) & (t["elig"] == 1)].sort_values(B.AVG)["code"].tolist()[:12]
+    far = t.sort_values(B.AVG)["code"].tolist()[-1]                                                  # 12位より下の銘柄は、もともと「持ち続けてよい」に無い
+    texts = []
+    for name, sell in (("a", None), ("b", {keep[0]: "買収の発表 12/15", keep[5]: "買収の発表 12/1", far: "買収の発表 12/1"})):
+        for day, (x, _) in lists.items():
+            B.write_list(x, dict(day=str(day.date()), **({"sell": sell} if sell and day == last else {})), tmp_path / name)
+        texts.append(F.report({}, tmp_path / name).split("持ち続けてよい銘柄（"))
+    (top0, end0), (top1, end1) = texts
+    assert top0 == top1 and "※ 順位に関係なく売る銘柄" not in end0
+    line = lambda s: s.split("\n")[0].split(": ")[1].split()  # noqa: E731
+    assert [c for c in line(end0) if c not in (keep[0], keep[5])] == line(end1)
+    assert f"※ 順位に関係なく売る銘柄（持っていたら）: {keep[0]}（買収の発表 12/15） {keep[5]}（買収の発表 12/1）\n" in end1 and far not in end1
 
 
 # ---------------------------------------------------------------- 版2 の凍結・朝おそい回・版3 の候補（§172）
@@ -165,6 +214,7 @@ def test_next_form_learns_the_early_days_and_nothing_else_changes(monkeypatch):
     monkeypatch.setattr(S, "walk_forward", fake)
     monkeypatch.setattr(S, "build", lambda cfg, horizons, end, events, fund: (d, m))
     monkeypatch.setattr(B, "do_not_buy", lambda cfg, day: {})
+    monkeypatch.setattr(F, "bought_out", lambda cfg, cal, i: {})
     monkeypatch.setattr(B, "names", lambda cfg: {})
     info = {}
     for name in ("v2", "v3"):

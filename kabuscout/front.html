@@ -140,7 +140,7 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
 <section><h2>何を売って、<wbr>何を買うかは、<wbr>順位だけで決まる</h2>
 <div class="g"><div class="rows rank"><div><b style="background:light-dark(#d70015,#b8202a)">1〜25位</b>空きがあれば、上から新しく買う</div><div><b style="background:var(--gray)">26〜50位</b>持っていれば、そのまま持つ</div><div><b style="background:light-dark(#0058b8,#1a5fb4)">51位〜</b>持っていれば、売る</div></div>
-<div class="card"><p>AI が毎晩、約2,200の銘柄に順位を付け直します。持つのは5銘柄までです。</p><p>自分で考えて選ぶところはありません。例外は、持っている銘柄に買収の発表が出たときです。順位に関係なく売ります。</p></div></div>
+<div class="card"><p>AI が毎晩、約2,200の銘柄に順位を付け直します。持つのは5銘柄までです。</p><p>自分で考えて選ぶところはありません。持っている銘柄に買収の発表が出たときも、値段が上がり切ったころ（発表から5営業日後）に、注文票が「売」と出します。</p></div></div>
 <h3 style="margin:26px 0 0">例: 5銘柄のうち1つが、63位に落ちた</h3>
 <ol class="n"><li><h3>1日目の夜</h3><div class="slots"><i>A</i><i>B</i><i>C</i><i>D</i><i class="s">E 売る</i></div>E の売りだけを出す。まだ空きが無いので、買いは出さない。</li><li><h3>2日目の朝9時</h3><div class="slots"><i>A</i><i>B</i><i>C</i><i>D</i><i class="o">空き</i></div>E が売れて、お金が買付余力に戻る。</li><li><h3>2日目の夜</h3><div class="slots"><i>A</i><i>B</i><i>C</i><i>D</i><i class="y">F 買う</i></div>その晩の新しい一覧で、いちばん上の銘柄を買う。</li></ol></section>
 
@@ -154,7 +154,7 @@ ol.n,.g3{grid-template-columns:repeat(3,minmax(0,1fr))}}
 <div class="card"><h3>例: 612円の株を32株</h3><p style="margin:0">実際に使う金額（終値で）</p><div class="bar"><span style="width:86%">612円 × 32株 = 19,584円</span></div><p style="margin:0">押さえられる金額</p><div class="bar"><span style="width:86%">（612円 ＋ 上限までの100円）× 32株 = 22,784円</span><span class="x" style="width:14%">戻る</span></div></div></div></section>
 
 <section><h2>困ったとき</h2>
-<dl class="g"><div class="card"><dt>まちがえて出した</dt><dd>S株は直せません。朝7:00 までに取り消して、出し直します。</dd></div><div class="card"><dt>朝9時に売買されなかった</dt><dd>S株は昼の始値に回り、それでもだめなら消えます。その晩の一覧で、もう一度やり直します。</dd></div><div class="card"><dt>「買付余力が足りない」と出た</dt><dd>その注文は出さず、次の晩に回します。株数を自分で変えません。</dd></div><div class="card"><dt>現金に「目安」と出る</dt><dd>買えた分を引き、売れた分を足した計算です。朝の本当の値段は入っていないので、注文を出す前に SBI の「買付余力」に直します。</dd></div><div class="card"><dt>一覧が出ない・日付が古い</dt><dd>その晩は何もしません。持っているものは、そのまま持ちます。</dd></div><div class="card"><dt>買う銘柄に、今日の発表があった</dt><dd><a href="https://www.release.tdnet.info/inbs/I_main_00.html">適時開示</a>に買収・増資・大きな業績の修正が出ていたら、その晩は見送ってかまいません。</dd></div><div class="card"><dt>「小さい」の印がある</dt><dd>1日の売買が1億円より少ない銘柄です。始値からずれやすいので、最初の5件は、始値の近くで買えたかを見ます。</dd></div><div class="card"><dt>利確や損切はどうする</dt><dd>置きません。売るのは、50位より下がったときだけです。</dd></div><div class="card"><dt>いつやめる</dt><dd>選ぶ力の12か月の平均が0以下なら、全部やめて戻りません。元手から30% 減ったら、新しい買いを止めて、次に読む日（6月末・12月末の後）まで待ちます。どちらも案です。</dd></div></dl>
+<dl class="g"><div class="card"><dt>まちがえて出した</dt><dd>S株は直せません。朝7:00 までに取り消して、出し直します。</dd></div><div class="card"><dt>朝9時に売買されなかった</dt><dd>S株は昼の始値に回り、それでもだめなら消えます。その晩の一覧で、もう一度やり直します。</dd></div><div class="card"><dt>「買付余力が足りない」と出た</dt><dd>その注文は出さず、次の晩に回します。株数を自分で変えません。</dd></div><div class="card"><dt>現金に「目安」と出る</dt><dd>買えた分を引き、売れた分を足した計算です。朝の本当の値段は入っていないので、注文を出す前に SBI の「買付余力」に直します。</dd></div><div class="card"><dt>一覧が出ない・日付が古い</dt><dd>その晩は何もしません。持っているものは、そのまま持ちます。</dd></div><div class="card"><dt>買う銘柄に、今日の発表があった</dt><dd><a href="https://www.release.tdnet.info/inbs/I_main_00.html">適時開示</a>に買収・増資・大きな業績の修正が出ていたら、その晩は見送ってかまいません。</dd></div><div class="card"><dt>「小さい」の印がある</dt><dd>1日の売買が1億円より少ない銘柄です。始値からずれやすいので、最初の5件は、始値の近くで買えたかを見ます。</dd></div><div class="card"><dt>利確や損切はどうする</dt><dd>置きません。売るのは、50位より下がったときと、買収の発表が出たときだけです。</dd></div><div class="card"><dt>いつやめる</dt><dd>選ぶ力の12か月の平均が0以下なら、全部やめて戻りません。元手から30% 減ったら、新しい買いを止めて、次に読む日（6月末・12月末の後）まで待ちます。どちらも案です。</dd></div></dl>
 <p class="hint" style="margin:18px 0 0">SBI の画面のボタンの名前は、まだ確かめていません。記録と計算のためのページで、投資をすすめるものではなく、成績を約束するものでもありません。</p></section>
 </main>
 
@@ -188,7 +188,7 @@ function parse(raw){
   const t=raw.replace(/\|/g,' ').replace(/[ \t\r\n]+/g,' ');
   const a=t.indexOf('新しく買う候補'),k=t.indexOf('持ち続けてよい銘柄（');
   const d=(t.match(/(\d{4}-\d{2}-\d{2}) の晩の一覧/g)||[]).pop()||(t.match(/株価 (\d{4}-\d{2}-\d{2}) まで/)||[''])[0];
-  const out={date:(d.match(/\d{4}-\d{2}-\d{2}/)||[''])[0],list:[],keep:[],late:/一覧がまだありません/.test(t)};
+  const out={date:(d.match(/\d{4}-\d{2}-\d{2}/)||[''])[0],list:[],keep:[],gone:{},late:/一覧がまだありません/.test(t)};
   if(a<0||k<0)return out;
   let body=t.slice(a,k);
   for(let r=1;r<=DEPTH;r++){
@@ -197,7 +197,9 @@ function parse(raw){
     out.list.push({r,code:m[1],name:m[2].replace(/（小さい）/,'').trim(),small:/（小さい）/.test(m[2]),px:+m[3].replace(/,/g,'')});
     body=body.slice(m.index+m[0].length);
   }
-  out.keep=t.slice(t.indexOf('）',k)+1).split('※')[0].match(/\b[0-9][0-9A-Z]{3}\b/g)||[];
+  const codes=x=>x.split('※')[0].match(/\b[0-9][0-9A-Z]{3}\b/g)||[],g=t.indexOf('※ 順位に関係なく売る銘柄');
+  out.keep=codes(t.slice(t.indexOf('）',k)+1));
+  if(g>k)for(const m of t.slice(g+1).split('※')[0].matchAll(/\b([0-9][0-9A-Z]{3})（([^）]+)）/g))out.gone[m[1]]=m[2]; // コード（理由）。「持ち続けてよい」には入っていない
   return out;
 }
 // 決まりは research/short_168.py の simulate と同じ（売り: 50位より下。買い: 空いた枠の数だけ上から。押さえは値幅の上限の値段）
@@ -328,7 +330,7 @@ function draw(){
   else if(wait&&!demo)h='<h2>今夜の注文</h2><p class="card">先に、前の晩に出した注文を片づけてください（「持っている銘柄に入れる」のボタン）。そのあと、今夜の注文が出ます。</p>';
   else{
     const live=demo||L.date===c.want&&c.open,P=plan(L,held,cash,value),need=held.length&&!value&&P.free>0,buys=need?[]:P.buys;
-    ORD=[...P.sells.flatMap(x=>orders(L.date,'売',{code:x,name:names[x],n:qty[x],why:'50位より下がった'+(qty[x]==null?'。100株以上なら、普通と S株の2件に分ける':'')})),...buys.flatMap(b=>orders(L.date,'買',{...b,why:''}))];
+    ORD=[...P.sells.flatMap(x=>orders(L.date,'売',{code:x,name:names[x],n:qty[x],why:(L.gone?.[x]?`${L.gone[x]} のため`:'50位より下がった')+(qty[x]==null?'。100株以上なら、普通と S株の2件に分ける':'')})),...buys.flatMap(b=>orders(L.date,'買',{...b,why:''}))];
     for(const o of ORD)if(o.side==='買')o.why=`およそ ${yen(o.n*o.px)}・押さえ ${yen(o.n*(o.px+width(o.px)))}`;
     if(demo)h+=`<div class="card"><b>見本です。作り物の銘柄なので、注文しないでください。</b><p class="hint">持っている銘柄 0003・0009、現金 60,000円、株の時価 40,000円のとき。</p></div>`;
     if(!demo&&!L.date)h+='<p class="warn">貼った文に日付がありません。今夜の一覧かを、ページで確かめてください。</p>';

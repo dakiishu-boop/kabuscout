@@ -33,7 +33,27 @@ AVG = B.AVG
 COLS = [f"s{k}" for k in V.SETS] + [AVG]
 V3 = replace(V.V2, label="front")                 # 版3 の候補（§172）: 学ぶ答えだけを「1〜5営業日後の騰落の平均の残り」に変える。2026-12-25 に固定した。変えない
 LATE = {"v2": pd.Timedelta(hours=6), "v3": pd.Timedelta(hours=6, minutes=45)}      # この時刻より後に始まった回では作らない（計算に約30分、注文は 7:00 まで。版3 の候補は、研究用の時間帯の確認に合わせる）
+WAIT = 5                                          # 買収の発表から何営業日たったら、持っている銘柄を売りに出すか
 KEEP_ROWS = 200                                   # 一覧に残す深さ（買ってよい銘柄の中の順位）。持ち続ける幅（50位）より広く
+
+
+# ---------------------------------------------------------------- 買収の発表があった銘柄（手で回す人のための一覧だけに使う。ペーパーの口座と点数は変えない）
+def bought_out(cfg: dict, cal: pd.DatetimeIndex, i: int) -> dict[str, str]:
+    """持っていたら、順位に関係なく売る銘柄 → {コード: 理由}。いま続いている買収の話（tdnet.pending_buyouts）のうち、最初の発表から WAIT 営業日たったもの。
+    値幅の上限があるので、買付の値段まで上がり切るのに何日かかかる。発表のすぐ後は入れない。上場廃止が決まる（整理銘柄になる）と、
+    SBI の S株では売れなくなるので、その前に売る（PR 104 のブランチの JOURNAL §176）。"""
+    from kabuscout import tdnet
+    td, day = tdnet.load(cfg), cal[i]
+    now = tdnet.pending_buyouts(td, day)
+    if not now:
+        return {}
+    ev = td[td["code"].isin(list(now)) & (td["pubdate"] >= day - pd.Timedelta(days=365)) & (td["pubdate"] <= day + pd.Timedelta(days=1))]
+    end = ev[ev["events"].str.contains("tob_end")].groupby("code")["pubdate"].max()
+    st = ev[ev["events"].str.contains("tob_target")]
+    st = st[~(st["pubdate"] <= pd.to_datetime(st["code"].map(end)))].sort_values("pubdate")     # 不成立・撤回で終わった前の話は数えない
+    new = ~(st.groupby("code")["pubdate"].diff() <= pd.Timedelta(days=180))                     # 前の発表から半年より空いたら、別の話として数え直す
+    first, last = (x.groupby("code")["pubdate"].max() for x in (st[new], st))                   # 日数は、いまの話の最初の発表から数える。理由には、いちばん新しい発表の日を書く
+    return {c: f"買収の発表 {last[c].month}/{last[c].day}" for c, d in first.items() if i + 1 - int(cal.searchsorted(d.normalize(), side="right")) >= WAIT}
 
 
 # ---------------------------------------------------------------- その晩の一覧
@@ -53,7 +73,7 @@ def decide(cfg: dict, end: str | None = None, f: V.Form | None = None) -> tuple[
     t.insert(1, "name", [nm.get(c, "") for c in t["code"]])
     t.insert(2, "small", (~(m.turn20[i, at] >= V.SMALL)).astype(int))              # 売買代金1億円未満（コストを上乗せする）。株価と売買代金の数字は、公開の一覧に残さない
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()), cols=len(cols),
-                skipped={c: w for c, w in bad.items() if c in set(m.codes[elig])}, form=repr(f))
+                skipped={c: w for c, w in bad.items() if c in set(m.codes[elig])}, sell={c: w for c, w in bought_out(cfg, m.cal, i).items() if c in set(t["code"])}, form=repr(f))
     return t, info
 
 
@@ -109,10 +129,11 @@ def due(lists, day: pd.Timestamp) -> str:
     return "decide" if is_trading_day(day) and day not in lists else "none"
 
 
-def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG) -> list[str]:
-    """自分の口座で回す人のための一覧（ペーパーの口座と持ち高が違っていても使える）。px: その晩の終値。"""
+def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG, out: dict[str, str] = {}) -> list[str]:
+    """自分の口座で回す人のための一覧（ペーパーの口座と持ち高が違っていても使える）。px: その晩の終値。out: 順位に関係なく売る銘柄と、その理由（「持ち続けてよい銘柄」から抜く）。"""
     ok = t[(t[col] >= 0) & (t["elig"] == 1)].sort_values(col).reset_index(drop=True)
     keep = t[(t[col] >= 0) & (t[col] <= ok[col].iloc[min(r.keep, len(ok)) - 1])].sort_values(col)["code"]
+    gone, keep = [c for c in keep if c in out], [c for c in keep if c not in out]
     one = r.capital / r.n
     L = [f"**自分の口座で回すとき**（{r.n}銘柄。注文は翌朝 7:00 まで）",
          "1. 持っている銘柄のうち、下の「持ち続けてよい銘柄」に無いものを売る。",
@@ -123,7 +144,8 @@ def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG) ->
     cell = lambda yen, px: f"{B.shares(yen // px)} | {B.held(yen // px, px):,.0f}円" if yen >= px else "0 | —"  # noqa: E731
     L += [f"| {i + 1} | {w.code} | {w.name_}{'（小さい）' if w.small else ''} | {px[w.code]:,.0f}円 | {cell(one, px[w.code])} | {cell(one / 2, px[w.code])} |"
           for i, w in enumerate(ok.rename(columns={"name": "name_"}).head(r.depth).itertuples())]
-    return L + ["", "（小さい）= 1日の売買代金が1億円未満。100株以上をふつうの成行で出すと、自分の注文で値段が動くことがある。", "", f"持ち続けてよい銘柄（{r.keep}位以内、上から順）: " + " ".join(keep), ""]
+    return L + ["", "（小さい）= 1日の売買代金が1億円未満。100株以上をふつうの成行で出すと、自分の注文で値段が動くことがある。", "", f"持ち続けてよい銘柄（{r.keep}位以内、上から順）: " + " ".join(keep), "",
+                *(["※ 順位に関係なく売る銘柄（持っていたら）: " + " ".join(f"{c}（{out[c]}）" for c in gone), ""] if gone else [])]
 
 
 def report(cfg: dict, folder: Path, end: str | None = None) -> str:
@@ -152,7 +174,7 @@ def report(cfg: dict, folder: Path, end: str | None = None) -> str:
     if len(a["eq"]) > 1:
         L += B.since_start(cfg, a["eq"].index)
     if newest == day:
-        L += ["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], px, r)]
+        L += ["", f"### {newest.date()} の晩の一覧", *by_hand(lists[newest][0], px, r, out=lists[newest][1].get("sell", {}))]
     return "\n".join(L + ["", "※ 記録だけです。注文は出しません。過去の成績は将来を約束しません。往復0.1%（売買代金1億円未満の銘柄は0.3%）のコストを引いています。"])
 
 

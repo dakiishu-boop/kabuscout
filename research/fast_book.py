@@ -73,7 +73,8 @@ def decide(cfg: dict, end: str | None = None, f: V.Form | None = None) -> tuple[
     t.insert(1, "name", [nm.get(c, "") for c in t["code"]])
     t.insert(2, "small", (~(m.turn20[i, at] >= V.SMALL)).astype(int))              # 売買代金1億円未満（コストを上乗せする）。株価と売買代金の数字は、公開の一覧に残さない
     info = dict(day=str(day.date()), last_price=str(m.cal[-1].date()), stocks=int(np.isfinite(sc[AVG]).sum()), can_buy=int(ok.sum()), cols=len(cols),
-                skipped={c: w for c, w in bad.items() if c in set(m.codes[elig])}, sell={c: w for c, w in bought_out(cfg, m.cal, i).items() if c in set(t["code"])}, form=repr(f))
+                skipped={c: w for c, w in bad.items() if c in set(m.codes[elig])},
+                sell={c: w for c, w in {**delisting(bad), **bought_out(cfg, m.cal, i)}.items() if c in set(t["code"])}, form=repr(f))
     return t, info
 
 
@@ -127,6 +128,12 @@ def due(lists, day: pd.Timestamp) -> str:
     """その晩にすること: decide=一覧を作る / none=何もしない（休みの日と、もう一覧のある晩）。"""
     from kabuscout.pipeline import is_trading_day
     return "decide" if is_trading_day(day) and day not in lists else "none"
+
+
+def delisting(bad: dict[str, str]) -> dict[str, str]:
+    """持っていたら、その晩から売る銘柄 → {コード: 理由}。東証の監理・整理銘柄と上場廃止予定（B.do_not_buy の一覧）のうち、買収の発表が無いもの。
+    買収なら買付の値段で落ち着くので WAIT だけ待つ（bought_out）。それ以外は待つ理由が無い。整理銘柄になると、SBI の S株では売れなくなる。"""
+    return {c: "上場廃止のおそれ" for c, w in bad.items() if not w.startswith("買収の発表")}
 
 
 def by_hand(t: pd.DataFrame, px: dict[str, float], r: V.Rule, col: str = AVG, out: dict[str, str] = {}) -> list[str]:

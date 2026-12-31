@@ -109,6 +109,16 @@ def test_the_whole_reading_runs_on_made_up_data():
     assert Q.read(*early, lists) == txt
 
 
+def test_holding_less_in_a_rising_market_is_not_a_loss_of_skill():
+    day = pd.bdate_range("2027-01-01", "2027-03-31")
+    ew = pd.Series({pd.Period("2027-01", "M"): 0.10, pd.Period("2027-02", "M"): -0.05, pd.Period("2027-03", "M"): 0.02})
+    for share in (1.0, 0.6):                                          # 対象と同じ動きの株を、違う割合だけ持つ → 上乗せはどちらも 0
+        end = (1 + share * ew).cumprod()
+        eq = pd.Series([end[d.to_period("M")] for d in day], day)
+        eq.iloc[0] = 1.0
+        np.testing.assert_allclose(Q.over(dict(eq=eq, inv=pd.Series(share, day)), ew).to_numpy(), 0, atol=1e-12)
+
+
 def test_nothing_is_read_before_the_day(monkeypatch):
     m = _mkt()
     r = _react(m, {})

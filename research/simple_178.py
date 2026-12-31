@@ -24,7 +24,6 @@ sys.path.insert(0, str(ROOT))
 from research import fast_book as F  # noqa: E402
 from research import short_168 as V  # noqa: E402
 from research import slow_167 as S  # noqa: E402
-from research import slow_book as B  # noqa: E402
 
 log = logging.getLogger("simple_178")
 REACT, HOLD = 0.05, 20                             # 反応の下限、持つ営業日
@@ -86,6 +85,12 @@ def by_month(p: pd.DataFrame) -> tuple[float, float, int, int]:
     return float(mean), float(mean / se) if se else np.nan, len(p), k
 
 
+def over(res: dict, ew: pd.Series) -> pd.Series:
+    """口座の月の騰落 − 株を持っていた割合 × 対象の等金額の月の騰落。決まりの口座は枠が空きやすいので、そのまま引き算すると、相場が上がったか下がったかで勝ち負けが決まってしまう。"""
+    mo, inv = S.monthly(res["eq"]), res["inv"].groupby(res["inv"].index.to_period("M")).mean()
+    return mo - inv * ew.reindex(mo.index)
+
+
 def t_of(x: pd.Series) -> float:
     return float(x.mean() / x.std(ddof=1) * sqrt(len(x))) if len(x) > 1 else np.nan
 
@@ -111,7 +116,7 @@ def verdict1(mean: float, t: float, n: int) -> str:
 
 
 def verdict2(d: dict[float, pd.Series], n: int) -> str:
-    """d: コスト → 月ごとの（フクロウ − 決まり）。3つのコストで向きがそろわなければ、見分けられないと読む。"""
+    """d: コスト → 月ごとの、上乗せの差（フクロウ − 決まり）。3つのコストで向きがそろわなければ、見分けられないと読む。"""
     if n == 0:
         return "参考（まだ判定しない）"
     t, sign = t_of(d[MAIN]), {np.sign(x.mean()) for x in d.values()}
@@ -155,19 +160,21 @@ def read(m: S.Mkt, el, react, q, lists: dict) -> str:
          "| 往復のコスト | 物差し1: 決まりの1候補の平均 | t | 候補 | 月 |", "|---|---|---|---|---|"]
     P = {c: by_month(power(m, react, el, q, c)) for c in COSTS}
     L += [f"| {c:.1%} | {x[0]:+.2%} | {x[1]:+.2f} | {x[2]} | {x[3]} |" for c, x in P.items()]
+    ew = S.ew_monthly(m, el, start, str(last.date()))
     L += [f"→ **{verdict1(P[MAIN][0], P[MAIN][1], n)}**（往復 {MAIN:.1%}、線 t={LINE1}）", "",
-          "| 口座 | 往復のコスト | フクロウ 月 | 決まり 月 | 差 月 | 差の t | 決まりの株の割合 |", "|---|---|---|---|---|---|---|"]
+          "| 口座 | 往復のコスト | フクロウ 月 | 決まり 月 | フクロウの上乗せ | 決まりの上乗せ | 上乗せの差 | 差の t | 株の割合 |", "|---|---|---|---|---|---|---|---|---|"]
     D = {}
     for name, wide, cap in (("25銘柄（物差し2）", True, None), ("5銘柄・100万円（参考）", False, None), ("5銘柄・10万円（参考）", False, 100_000.0)):
         for c in COSTS:
             ro, rs = rules(c, wide, cap)
             x = V.simulate(replace(m, turn20=tv), osc, ook, ro, start, str(last.date()))
             y = V.simulate(m, sc, q, rs, start, str(last.date()))
-            mo = pd.DataFrame({"o": S.monthly(x["eq"]), "s": S.monthly(y["eq"])}).loc[MONTH:]
-            d = mo["o"] - mo["s"]
+            mo = pd.DataFrame({"o": S.monthly(x["eq"]), "s": S.monthly(y["eq"]), "eo": over(x, ew), "es": over(y, ew)}).loc[MONTH:]
+            d = mo["eo"] - mo["es"]
             if wide:
                 D[c] = d
-            L.append(f"| {name} | {c:.1%} | {mo['o'].mean():+.2%} | {mo['s'].mean():+.2%} | {d.mean():+.2%} | {t_of(d):+.2f} | {y['inv'].loc[str(MONTH.start_time.date()):].mean():.0%} |")
+            share = "・".join(f"{r['inv'].loc[str(MONTH.start_time.date()):].mean():.0%}" for r in (x, y))
+            L.append(f"| {name} | {c:.1%} | " + " | ".join(f"{mo[k].mean():+.2%}" for k in ("o", "s", "eo", "es")) + f" | {d.mean():+.2%} | {t_of(d):+.2f} | {share} |")
     return "\n".join(L + [f"→ **{verdict2(D, n)}**（25銘柄、往復 {MAIN:.1%}、線 t=±{LINE2}、{len(D[MAIN])}か月）"])
 
 

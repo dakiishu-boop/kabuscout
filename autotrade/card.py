@@ -18,7 +18,7 @@ ACCOUNTS = {  # 比較用の口座（autotrade/config.yaml の shadow_accounts�
     "blend_sp500": "S&P500と半々", "blend_acwi": "全世界株と半々",
     "index_sp500": "S&P500だけ", "index_acwi": "全世界株だけ",
 }
-NOTICE_ORDER = ["halted", "review", "stale", "data", "proxy", "late", "index", "rebalance"]  # 注意を並べる順（止めた注文は最後）
+NOTICE_ORDER = ["new", "halted", "review", "stale", "data", "proxy", "late", "alerts", "moved", "unsent", "index", "rebalance"]  # 注意を並べる順（止めた注文は最後）
 
 
 # ---------------------------------------------------------------- 書き方
@@ -126,6 +126,8 @@ def _events(rep: dict) -> list[str]:
             head = "現金化" if k == "cash_out" else _side(e["side"])
             pnl = f"{SEP}損益 {_yen(e['pnl'])}（{_pct(e['net'])}）" if e["side"] == "sell" else ""
             out.append(f"{day}**{head}** {_stock(e['code'], names.get(e['code']))}{SEP}{e['shares']:,}株 × {e['px']:,.1f}円{pnl}{SEP}{_esc(e['reason'])}")
+        elif k == "unfilled":
+            out.append(f"{day}⚠️ **{_side(e['side'])}** {_stock(e['code'], names.get(e['code']))}{SEP}{e['shares']:,}株{SEP}{_esc(e['text'])}")
         elif k == "dividend":
             who = "、".join(_stock(c, names.get(c)) for c in e["codes"])
             out.append(f"{day}**配当** {who}{SEP}{_yen(e['yen'])}（税引き後）")

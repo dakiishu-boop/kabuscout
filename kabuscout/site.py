@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import regimes, report
+from . import duel, regimes, report
 from .config import ROOT
 from .risk import stop_lines
 from .strategies import STRATEGIES
@@ -99,6 +99,7 @@ def collect(con, cfg: dict) -> dict:
         backtest=_without(load_json("backtest.json"), "expect"), seeds=seeds, research=load_json("research.json"), events=regimes.events_table(),
         data_sources=_sources(cfg),
         generated=datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M"),
+        duel=duel.collect(con, cfg, signals),  # 「直感 vs AI」タブ（公開の株価だけ。見る人の選択は含まない）
         summaries=summaries, signals=_records(signals), answers=report._safe_answers(con, cfg),
         prob_name=report.prob_name(cfg), prob_note=report.prob_note(cfg), positions=_records(positions),
         models=_records(models), stats=_records(stats), prices=prices, last_close=last_close, paper_dd=paper_dd, paper_health=paper_health, core_state=core_state,

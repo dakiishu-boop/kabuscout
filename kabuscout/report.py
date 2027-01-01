@@ -327,7 +327,8 @@ def discord_payload(rep: dict, max_picks: int = 10) -> dict:
                     + (f"{coverage_line(rep)}\n" if coverage_line(rep) else "")
                     + f"**{rep['n_scanned']:,}** 銘柄を走査 → シグナル **{rep['n_signals']}** 件"
                     + (f"\n{rep['prob_note']}" if rep.get("prob_note") else "")
-                    + (f"\n🌐 [Webで詳しく見る（チャート・過去の結果）]({url})" if url else ""),
+                    + (f"\n🌐 [Webで詳しく見る（チャート・過去の結果）]({url})"
+                       f"\n🎯 [AIの順位を見る前に、自分で2つ選ぶ（直感 vs AI）]({url}#duel)" if url else ""),
         fields=[
             dict(name="地合い", value=f"**{m['mood']}**", inline=True),
             dict(name="日経平均 75日線", value=f"{m['mkt_dev75']:+.1%}", inline=True),

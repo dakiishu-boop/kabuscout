@@ -137,7 +137,7 @@ def test_no_holdings_no_prev_no_names(monkeypatch):
 def test_halted_is_red_and_review_is_yellow(monkeypatch):
     P = parts(make(monkeypatch, halted=True, peak=2_500_000, blocked={"5016": "停止中: 最高値から -60.0%"}, asked=[Order("5016", "buy", 100, 1995.0, "順位1")]))
     L = P["head"]["description"].split("\n")
-    assert P["head"]["color"] == card.RED and L[0].startswith("⚠️ **新規の買いを停止中（2段目）") and "guard.halted" in L[0]
+    assert P["head"]["color"] == card.RED and L[0].startswith("⚠️ **新規の買いを停止中（2段目）") and "人が戻すまで止まったまま" in L[0]
     assert L[1] == "⚠️ **安全装置で止めた注文: 買い 5016 ＪＸ金属 100株（停止中: 最高値から -60.0%）**"
     P = parts(make(monkeypatch, peak=2_000_000))
     assert P["head"]["color"] == card.YELLOW and "（1段目）" in P["head"]["description"]
@@ -240,7 +240,7 @@ def test_send_card_once(monkeypatch):
 def test_send_text_only_rep_as_before(monkeypatch):
     calls = post_with(monkeypatch, 204)
     live.send(CFG, {"text": "x" * 3000})
-    assert calls == [{"content": "x" * 1990}]
+    assert len(calls) == 1 and len(calls[0]["content"]) == 1990 and calls[0]["content"].endswith("（長いので、ここまで）")
 
 
 @pytest.mark.parametrize("second", [204, 400])

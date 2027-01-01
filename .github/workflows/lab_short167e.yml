@@ -1,0 +1,77 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167 の確かめ3: 短期の AI × S株が、決算・適時開示の9本にどれだけ頼っているかと、9本に先の情報が入っていないかを調べる。
+# 読み方は docs/JOURNAL.md §167 の確かめ3（結果の前に commit）。データは続き B の監査と同じキャッシュに固定し、復元するだけで保存しない。台帳・Web ページ・通知には触れない。
+# 成果物は集計の数字だけ（株価の表は上げない）。動かし直してよいのは、表が出る前に機械の都合で落ちたときだけ。
+name: lab-short167e
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_short167e.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-51330114754
+
+jobs:
+  peek:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/short_167_audit.py peek --cut 2024-06-28
+  seed:
+    strategy:
+      fail-fast: false
+      max-parallel: 7            # peek と合わせて8本まで
+      matrix:
+        form: [noev, ev]         # 9本を抜いた形を先に
+        set: [0, 1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - run: python research/short_167_audit.py seed --set ${{ matrix.set }} ${{ matrix.form == 'noev' && '--no-events' || '' }} --out out/${{ matrix.form }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "short167e-${{ matrix.form }}-${{ matrix.set }}", path: out}
+  table:
+    needs: seed
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "short167e-*", path: out, merge-multiple: true}
+      - run: |
+          for f in noev ev; do
+            n=$(ls out/$f/audit*.json 2>/dev/null | wc -l)
+            echo "##### $f（$n組）"
+            if [ "$n" = 7 ]; then python research/short_167_audit.py table --out out/$f; else echo "7組そろっていないので、表は出しません"; fi
+          done

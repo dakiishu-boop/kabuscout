@@ -1,0 +1,68 @@
+# 研究用（作業ブランチだけ・読むだけ）。§172: 版3 の候補の最初の一覧（12/25 の晩）と、順位の相関の基準（版2、設計の期間 2012〜2018年だけ）。
+# 決まりと読み方は docs/JOURNAL.md §172（結果の前に commit）。本番のデータ（キャッシュ）は復元するだけで保存しない。成果物は集計の数字だけ。
+name: lab-watch172
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_watch172.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  DAY: "2026-12-25"
+
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 75
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: python research/fast_book.py decide --form v3 --out book --end "$DAY"
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}
+      - run: |
+          BOOK_BRANCH=fast-book BOOK_DIR=research/fast_book bash .github/scripts/slow_book_branch.sh read peer
+          python research/fast_book.py report --form v3 --book book --peer peer --out out
+  base:
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 75
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-51330114754, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: python research/watch_172.py set --set ${{ matrix.set }} --start 2012-01-04 --end 2018-12-31 --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "watch172-${{ matrix.set }}", path: out}
+  table:
+    needs: base
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "watch172-*", path: out, merge-multiple: true}
+      - run: python research/watch_172.py table --out out

@@ -1,0 +1,49 @@
+# 研究用（作業ブランチだけ・読むだけ）。§174: 上場をやめた会社も入れて、フクロウ（版2、凍結したまま）の 2025-07〜2026-07 を測り直す。読み方は結果の前に JOURNAL §174 に書いた。
+# --pin: 買収の発表の取れ方が79%で、決めた8割に届かなかったので、控えの決まりも使う（JOURNAL §174 の数の確かめ）。
+# with = 消えた会社も入れた表（B と C）、without = 今までどおりの表（A）。成果物とログに出すのは、数えた数と平均だけ（株価・銘柄ごとの点数や騰落は出さない）。
+name: lab-delist174
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_delist174.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix: {arm: [with, without]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 120
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-none, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: echo "使ったデータ ${{ steps.c.outputs.cache-matched-key }}"
+      - run: python research/delist_174.py run --arm ${{ matrix.arm }} --pin --out out
+      - uses: actions/upload-artifact@v6
+        with: {name: "d174-${{ matrix.arm }}", path: out, retention-days: 30}
+  table:
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v7
+        with: {path: out, merge-multiple: true}
+      - run: python research/delist_174.py table --out out
+      - run: cat out/d174_with.json; echo; cat out/d174_without.json

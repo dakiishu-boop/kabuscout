@@ -1,0 +1,31 @@
+# 研究用（作業ブランチだけ・読むだけ）。§174 の計算の前に、材料の数だけを確かめる（成績は出さない）。
+# 出すもの: 材料があるか、買収の発表の取れ方、東証の「上場廃止銘柄一覧」の年ごと・理由ごとの社数。株価は出さない（J-Quants の元データは再配布できない）。
+# 「TOB,」の行は、手元の適時開示の表に無い昔の買収の発表（公開の開示の、日付とコード）。research/delist_result/tob.csv に写す。
+name: lab-delist174-count
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_delist174_count.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 45
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-none, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: echo "使ったデータ ${{ steps.c.outputs.cache-matched-key }}"
+      - run: python research/delist_174.py count --out out

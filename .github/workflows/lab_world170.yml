@@ -1,0 +1,72 @@
+# 研究用（作業ブランチだけ・読むだけ）。§170: まだ誰も見ていない7か国の株で、短期の AI の「版2」をそのまま試す。
+# 決まりと読み方は docs/JOURNAL.md §170（海外の成績を1つも見る前に commit）。株価は実行の中だけで使い、成果物は国ごとの集計の数字だけ。
+# 本番のデータ（キャッシュ）・台帳・Web ページ・通知には触れない（japan は、キャッシュを読むだけ）。
+name: lab-world170
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_world170.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  OMP_NUM_THREADS: "1"
+
+jobs:
+  country:
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [us, kr, tw, cn, hk, uk, ca]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 150
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - run: python research/world_170.py fetch --cc ${{ matrix.cc }} --dir "$RUNNER_TEMP/w"
+      - run: python research/world_170.py build --cc ${{ matrix.cc }} --dir "$RUNNER_TEMP/w"
+      - name: 学ぶ（種の組ごとに、元の形3つ → 版2の3つ。6:05 を過ぎたら新しく始めない）
+        run: |
+          for k in 0 1 2; do for f in base v2; do for z in 0 1 2; do echo "$f:$((3 * k + z))"; done; done; done |
+            xargs -P 4 -I{} python research/world_170.py train --cc ${{ matrix.cc }} --dir "$RUNNER_TEMP/w" --job {} --until 06:05
+      - run: python research/world_170.py read --cc ${{ matrix.cc }} --dir "$RUNNER_TEMP/w" --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "world170-${{ matrix.cc }}", path: out}
+  japan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認
+        run: python3 .github/scripts/research_gate.py --minutes 30
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "kabuscout-data-51330114754", fail-on-cache-miss: true}
+      - run: python research/world_170.py japan
+  table:
+    needs: country
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "world170-*", path: out, merge-multiple: true}
+      - run: python research/world_170.py table --out out

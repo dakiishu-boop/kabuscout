@@ -1,0 +1,63 @@
+# 研究用（作業ブランチだけ・読むだけ）。§167: 夜だけ・1株単位の「ゆっくり持つ AI」を、2019年以降の株価で1回だけ計算し、先に決めた線で判定する。
+# データは本番の 12/23 21:17 の実行が保存したキャッシュに固定し、復元するだけで保存しない。台帳・Web ページ・通知には触れない。
+# 成果物は集計の数字だけ（株価は上げない）。判定は1回だけ。動かし直してよいのは、判定の表が出る前に機械の都合で落ちたときだけ。
+name: lab-slow167
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_slow167.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CACHE_KEY: kabuscout-data-51330114754
+
+jobs:
+  seed:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        seed: [0, 1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 40
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 本番のデータを読むだけで戻す。保存（save）はしない
+      - uses: actions/cache/restore@v5
+        with: {path: data, key: "${{ env.CACHE_KEY }}", fail-on-cache-miss: true}
+      - name: 株価と今の AI の結果があるか
+        run: ls data data/prices && test -f data/stop_seeds.json
+      - run: python research/slow_167.py seed --seed ${{ matrix.seed }} --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: "slow167-${{ matrix.seed }}", path: out}
+  verdict:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: {path: _gate, sparse-checkout: .github/scripts}
+      - name: 研究用の時間帯の確認（本番の時間帯・本番の実行中・研究用の同時実行8本、§130）
+        run: python3 _gate/.github/scripts/research_gate.py --minutes 10
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      - uses: actions/download-artifact@v4
+        with: {pattern: "slow167-*", path: out, merge-multiple: true}
+      - run: python research/slow_167.py verdict --out out
+      - uses: actions/upload-artifact@v4
+        with: {name: verdict-slow167, path: out/verdict.md}

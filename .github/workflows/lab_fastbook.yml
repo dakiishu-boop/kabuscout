@@ -1,0 +1,35 @@
+# 研究用（作業ブランチだけ・読むだけ）。§168 の版2 の、最初の晩の一覧を1つ作る（前向きの記録の始まり。注文は出さない）。
+# 本番のデータ（キャッシュ）は復元するだけで保存しない。一覧はジョブのログに出し、手で commit する。
+name: lab-fastbook
+
+on:
+  push:
+    branches: ["claude/fervent-planck-tap3hg"]
+    paths: [".github/workflows/lab_fastbook.yml"]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  DAY: "2026-12-24"
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - name: 研究用の時間帯の確認（§130）
+        run: python3 .github/scripts/research_gate.py --minutes 75
+        env: {GITHUB_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11"}
+      - run: pip install --require-hashes -r requirements.lock
+      # 一番新しい本番のデータを読むだけで戻す。保存（save）はしない
+      - id: c
+        uses: actions/cache/restore@v5
+        with: {path: data, key: kabuscout-data-, restore-keys: kabuscout-data-, fail-on-cache-miss: true}
+      - run: python research/fast_book.py decide --out book --end "$DAY"
+        env: {CACHE_KEY: "${{ steps.c.outputs.cache-matched-key }}"}
+      - run: python research/fast_book.py report --book book --out out --end "$DAY"
